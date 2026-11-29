@@ -1,0 +1,135 @@
+import uuid
+from datetime import datetime
+from decimal import Decimal
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ProductCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=180)
+    sku: str | None = Field(default=None, max_length=64)
+    category: str = Field(default="General", min_length=1, max_length=80)
+    unit_type: str = Field(default="pcs", min_length=1, max_length=24)
+    unit_price: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+    cost_price: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=12, decimal_places=2)
+    stock_qty: int = Field(default=0, ge=0)
+    low_stock_threshold: int = Field(default=5, ge=0)
+
+
+class ProductUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=180)
+    sku: str | None = Field(default=None, max_length=64)
+    category: str | None = Field(default=None, min_length=1, max_length=80)
+    unit_type: str | None = Field(default=None, min_length=1, max_length=24)
+    unit_price: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
+    cost_price: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
+    low_stock_threshold: int | None = Field(default=None, ge=0)
+    is_active: bool | None = None
+
+
+class StockAdjustRequest(BaseModel):
+    delta_qty: int = Field(ne=0)
+    note: str = Field(min_length=2, max_length=240)
+
+
+class ProductOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    store_id: uuid.UUID
+    name: str
+    sku: str | None
+    category: str
+    unit_type: str
+    unit_price: Decimal
+    cost_price: Decimal
+    stock_qty: int
+    low_stock_threshold: int
+    is_active: bool
+    created_at: datetime
+
+
+class StockMovementOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    store_id: uuid.UUID
+    product_id: uuid.UUID
+    actor_user_id: uuid.UUID | None
+    movement_type: str
+    delta_qty: int
+    balance_after: int
+    reference_type: str | None
+    reference_id: str | None
+    note: str | None
+    created_at: datetime
+
+
+class InvoiceItemInput(BaseModel):
+    product_id: uuid.UUID
+    qty: int = Field(gt=0, le=10000)
+
+
+class InvoiceCreateRequest(BaseModel):
+    customer_name: str | None = Field(default=None, max_length=120)
+    discount: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=12, decimal_places=2)
+    items: list[InvoiceItemInput] = Field(min_length=1)
+
+
+class InvoiceItemOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    product_id: uuid.UUID
+    product_name_snapshot: str
+    unit_type_snapshot: str
+    qty: int
+    unit_price: Decimal
+    line_total: Decimal
+
+
+class PaymentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    store_id: uuid.UUID
+    invoice_id: uuid.UUID
+    provider: str
+    provider_ref: str
+    amount: Decimal
+    status: str
+    qr_payload: str | None
+    expires_at: datetime
+    verified_at: datetime | None
+    created_at: datetime
+
+
+class InvoiceOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    store_id: uuid.UUID
+    cashier_user_id: uuid.UUID | None
+    invoice_number: str
+    customer_name: str | None
+    status: str
+    subtotal: Decimal
+    discount: Decimal
+    total: Decimal
+    finalized_at: datetime | None
+    created_at: datetime
+    items: list[InvoiceItemOut] = []
+    payments: list[PaymentOut] = []
+
+
+class PaymentInitiateRequest(BaseModel):
+    invoice_id: uuid.UUID
+    provider: Literal["esewa_test", "khalti_test", "cash"]
+
+
+class PaymentVerifyRequest(BaseModel):
+    provider_ref: str = Field(min_length=3, max_length=120)
+    paid_amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    provider_token: str | None = None
+    simulate_outcome: Literal["success", "failed", "timeout"] = "success"
