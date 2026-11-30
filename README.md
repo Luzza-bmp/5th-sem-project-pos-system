@@ -88,44 +88,73 @@
 
 > SQLite is used automatically when no PostgreSQL URL is configured. The database file `pasaley_dev.db` is created on first run.
 
+### Requirements
+
+- Python 3.11 or newer
+- Node.js 18 or newer (includes npm)
+- Windows, macOS, or Linux
+
+The app runs in a web browser on all three operating systems. The commands below are the only OS-specific part of local setup. Run them from a terminal in the project root.
+
 ### 1 · Backend
 
+#### Windows (PowerShell)
+
+```powershell
+Copy-Item .env.example .env
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+Set-Location backend
+..\.venv\Scripts\python.exe -m alembic upgrade head
+Set-Location ..
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload
+```
+
+#### macOS
+
 ```bash
-# From the project root
-cp .env.example .env          # Uses SQLite by default
+cp .env.example .env
 python3 -m venv .venv
-.venv/bin/pip install -r backend/requirements.txt
-cd backend && ../.venv/bin/alembic upgrade head && cd ..
-.venv/bin/uvicorn app.main:app --app-dir backend --reload
-# → API: http://localhost:8000
-# → Swagger docs: http://localhost:8000/docs
+.venv/bin/python -m pip install -r backend/requirements.txt
+cd backend && ../.venv/bin/python -m alembic upgrade head && cd ..
+.venv/bin/python -m uvicorn app.main:app --app-dir backend --reload
 ```
 
-Or just run the helper script:
+#### Linux
 
 ```bash
-bash start_backend.sh
+cp .env.example .env
+python3 -m venv .venv
+.venv/bin/python -m pip install -r backend/requirements.txt
+cd backend && ../.venv/bin/python -m alembic upgrade head && cd ..
+.venv/bin/python -m uvicorn app.main:app --app-dir backend --reload
 ```
 
-### 2 · Frontend (new terminal)
+The backend runs at **http://localhost:8000** and its interactive API docs are at **http://localhost:8000/docs**. Keep this terminal open while using the app.
+
+### 2 · Frontend (open a second terminal)
+
+These npm commands are the same in PowerShell, macOS Terminal, and Linux terminals:
+
+```powershell
+Set-Location frontend
+npm install
+npm run dev
+```
 
 ```bash
 cd frontend
 npm install
 npm run dev
-# → http://localhost:5173
-```
-
-Or:
-
-```bash
-bash start_frontend.sh
 ```
 
 ### 3 · Open the app
 
-Navigate to **http://localhost:5173** in your browser.  
-Register an account → create a store → start selling.
+Open **http://localhost:5173** in a browser on the same computer. Register an account, create a store, and start selling. The frontend proxies API requests to the backend on port 8000.
+
+Press **Ctrl+C** in each terminal to stop its server.
+
+The `start_backend.sh` and `start_frontend.sh` helper scripts are bash scripts for macOS/Linux. On Windows, use PowerShell commands above, or run the scripts from Git Bash or WSL.
 
 ---
 
@@ -307,12 +336,26 @@ Manager types in natural language:
 
 ## Running Tests
 
-```bash
-# Backend (6 tests, in-memory SQLite, no DB server needed)
-.venv/bin/pytest backend/tests -v
+Run the frontend type check/build from `frontend`:
 
-# Frontend TypeScript type check
-cd frontend && npm run build
+```powershell
+Set-Location frontend
+npm run build
+```
+
+```bash
+cd frontend
+npm run build
+```
+
+Run backend tests from the project root:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend\tests -v
+```
+
+```bash
+.venv/bin/python -m pytest backend/tests -v
 ```
 
 Expected output:
@@ -341,8 +384,14 @@ DATABASE_URL=postgresql+psycopg://postgres:password@localhost:5432/pasaley
 ```
 
 Then run migrations:
+
+```powershell
+Set-Location backend
+..\.venv\Scripts\python.exe -m alembic upgrade head
+```
+
 ```bash
-cd backend && ../.venv/bin/alembic upgrade head
+cd backend && ../.venv/bin/python -m alembic upgrade head
 ```
 
 ---
@@ -364,7 +413,7 @@ Copy `.env.example` to `.env` and edit as needed:
 | `PAYMENT_ALLOW_SANDBOX_SIMULATION` | `true` | Enables demo payment verification without real provider calls |
 
 ---
-
+steps
 ## Contributors
 
 | Name | Role | Branch |
