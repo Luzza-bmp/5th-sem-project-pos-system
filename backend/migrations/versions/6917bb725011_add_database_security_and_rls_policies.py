@@ -176,6 +176,12 @@ def upgrade() -> None:
     op.execute(
         "ALTER FUNCTION public.is_active_store_member(uuid) OWNER TO postgres"
     )
+    op.execute(
+        "GRANT pasaley_provisioner TO postgres WITH SET TRUE"
+    )
+    op.execute(
+        "GRANT CREATE ON SCHEMA public TO pasaley_provisioner"
+    )
     op.execute("""
         ALTER FUNCTION public.provision_initial_store(
             character varying,
@@ -184,6 +190,9 @@ def upgrade() -> None:
             text
         ) OWNER TO pasaley_provisioner
     """)
+    op.execute(
+        "REVOKE CREATE ON SCHEMA public FROM pasaley_provisioner"
+    )
     # Remove PostgreSQL's default PUBLIC function execution access.
     op.execute("""
         REVOKE ALL ON FUNCTION public.current_app_user_id()

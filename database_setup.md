@@ -66,36 +66,30 @@ Never commit this password to GitHub or share it in the team repository.
 
 ## 6. Configure the Python Environment
 
-Open PowerShell inside the `backend` directory.
+The repository virtual environment is created at the repository root. From the repository root, activate it and install dependencies:
 
-Create a virtual environment:
-
-```powershell
-python -m venv .venv
+```bash
+source .venv/bin/activate
+python -m pip install -r backend/requirements.txt
 ```
 
-Activate it:
+On Windows PowerShell, activate it with:
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-```
-
-Install the project dependencies:
-
-```powershell
-python -m pip install -r requirements.txt
+python -m pip install -r backend\requirements.txt
 ```
 
 ## 7. Configure Environment Variables
 
 Create a `.env` file inside `backend`.
 
-Configure these two database connections:
+Copy the placeholder template from `.env.example` into `backend/.env`, then replace the placeholders using the database connection details in your own Supabase project's **Connect** panel:
 
 ```env
-DATABASE_URL=postgresql://pasaley_app:APP_PASSWORD@YOUR_HOST:5432/postgres
+DATABASE_URL=postgresql+psycopg://pasaley_app.YOUR_PROJECT_REF:APP_PASSWORD@YOUR_POOLER_HOST:5432/postgres
 
-MIGRATION_DATABASE_URL=postgresql://postgres:DB_PASSWORD@YOUR_HOST:5432/postgres
+MIGRATION_DATABASE_URL=postgresql+psycopg://postgres.YOUR_PROJECT_REF:DB_PASSWORD@YOUR_POOLER_HOST:5432/postgres
 ```
 
 Replace the placeholders with your own Supabase connection information.
@@ -105,7 +99,7 @@ Replace the placeholders with your own Supabase connection information.
 
 Use the connection details provided by your own Supabase project's Connect page. The connection URL format may differ depending on whether you use the direct connection or a pooler.
 
-If a password contains special characters, URL-encode it before placing it in a connection URL.
+For a Supabase pooler, use the exact host, port, and username shown by Supabase; pooler usernames commonly include the project reference. Use the `postgresql+psycopg://` scheme so SQLAlchemy selects the installed Psycopg 3 driver. If a password contains special characters, URL-encode it before placing it in a connection URL.
 
 **Security rules:**
 
@@ -118,7 +112,7 @@ If a password contains special characters, URL-encode it before placing it in a 
 
 Make sure your virtual environment is activated and your terminal is inside `backend`.
 
-Run:
+From the `backend` directory with the repository venv active, run:
 
 ```powershell
 alembic upgrade head

@@ -17,3 +17,5 @@ BEGIN
     END IF;
 END
 $$;
+
+GRANT pasaley_provisioner TO postgres WITH SET TRUE;

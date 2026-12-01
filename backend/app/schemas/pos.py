@@ -3,7 +3,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ProductCreateRequest(BaseModel):
@@ -29,8 +29,15 @@ class ProductUpdateRequest(BaseModel):
 
 
 class StockAdjustRequest(BaseModel):
-    delta_qty: int = Field(ne=0)
+    delta_qty: int
     note: str = Field(min_length=2, max_length=240)
+
+    @field_validator("delta_qty")
+    @classmethod
+    def validate_non_zero_delta(cls, value: int) -> int:
+        if value == 0:
+            raise ValueError("delta_qty must be non-zero")
+        return value
 
 
 class ProductOut(BaseModel):

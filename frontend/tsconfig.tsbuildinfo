@@ -1,0 +1,1 @@
+{"root":["./src/App.tsx","./src/main.tsx","./src/api/client.ts","./src/context/AuthContext.tsx","./src/pages/AiRestockPage.tsx","./src/pages/AuthPage.tsx","./src/pages/InventoryPage.tsx","./src/pages/InvoicesReportsPage.tsx","./src/pages/PosCheckoutPage.tsx","./src/pages/StaffSettingsPage.tsx"],"version":"5.9.3"}
