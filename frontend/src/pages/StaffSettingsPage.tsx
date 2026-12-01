@@ -1,8 +1,23 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Store as StoreIcon, UserPlus } from "lucide-react";
+import { Shield, Store as StoreIcon, UserPlus } from "lucide-react";
 import { useState } from "react";
 import { apiFetch, StoreMember } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+
+const ALL_PERMISSIONS = [
+  "product:read",
+  "product:write",
+  "pos:checkout",
+  "orders:manage",
+  "payment:verify",
+  "reports:read",
+  "parties:read",
+  "parties:write",
+  "accounting:read",
+  "accounting:write",
+  "ai:propose",
+  "ai:approve",
+];
 
 export function StaffSettingsPage() {
   const { activeStore, refreshSession } = useAuth();
@@ -15,6 +30,10 @@ export function StaffSettingsPage() {
   const [createdToken, setCreatedToken] = useState<string | null>(null);
   const [newStoreName, setNewStoreName] = useState("");
   const [acceptToken, setAcceptToken] = useState("");
+  const [editingMember, setEditingMember] = useState<StoreMember | null>(null);
+  const [salaryAmount, setSalaryAmount] = useState("0");
+  const [salaryCycle, setSalaryCycle] = useState<"monthly" | "weekly" | "daily">("monthly");
+  const [selectedPerms, setSelectedPerms] = useState<string[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const { data: members = [] } = useQuery({
@@ -46,6 +65,28 @@ export function StaffSettingsPage() {
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["members", storeId] }),
     onError: (e: Error) => setErrorMsg(e.message),
   });
+
+  const saveMemberDetails = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingMember) return;
+    setErrorMsg(null);
+    try {
+      await apiFetch(`/stores/${storeId}/members/${editingMember.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          role: editingMember.role,
+          is_active: editingMember.is_active,
+          salary_amount: Number(salaryAmount) || 0,
+          salary_cycle: salaryCycle,
+          custom_permissions: selectedPerms,
+        }),
+      });
+      setEditingMember(null);
+      await queryClient.invalidateQueries({ queryKey: ["members", storeId] });
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  };
 
   const createStoreMutation = useMutation({
     mutationFn: () =>
@@ -81,18 +122,134 @@ export function StaffSettingsPage() {
         </div>
       )}
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 16 }}>
-        <div className="card">
-          <h3 style={{ margin: "0 0 10px", display: "flex", alignItems: "center", gap: 8 }}>
-            <StoreIcon size={18} /> Open Another Store (Multi-Tenant Demo)
+      <section className="card" style={{ padding: 20 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: 18 }}>Staff, Salaries & Role Permissions</h2>
+            <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
+              Manage staff profiles, salary attribution, and permission-gated access.
+            </div>
+          </div>
+          <span className="badge badge-info">Role: {activeStore?.role.toUpperCase()}</span>
+        </div>
+
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Staff Member</th>
+              <th>Role</th>
+              <th>Salary</th>
+              <th>Permissions</th>
+              <th>Status</th>
+              {isOwner && <th>Action</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {members.map((m) => (
+              <tr key={m.id}>
+                <td>
+                  <div style={{ fontWeight: 600 }}>{m.full_name}</div>
+                  <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{m.email}</div>
+                </td>
+                <td>
+                  <span className="badge badge-neutral">{m.role}</span>
+                </td>
+                <td style={{ fontWeight: 600 }}>
+                  {activeStore?.currency_code} {Number(m.salary_amount || 0).toFixed(2)} / {m.salary_cycle || "monthly"}
+                </td>
+                <td style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                  {m.permissions?.length ?? 0} granted
+                </td>
+                <td>
+                  <span className={`badge ${m.is_active ? "badge-success" : "badge-danger"}`}>
+                    {m.is_active ? "Active" : "Disabled"}
+                  </span>
+                </td>
+                {isOwner && (
+                  <td>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        className="btn btn-secondary"
+                        style={{ padding: "5px 10px", fontSize: 12 }}
+                        onClick={() => {
+                          setEditingMember(m);
+                          setSalaryAmount(String(m.salary_amount || 0));
+                          setSalaryCycle((m.salary_cycle as "monthly" | "weekly" | "daily") || "monthly");
+                          setSelectedPerms(m.permissions || []);
+                        }}
+                      >
+                        <Shield size={12} /> Permissions & Salary
+                      </button>
+                      {m.role !== "owner" && (
+                        <button
+                          className="btn btn-secondary"
+                          style={{ padding: "5px 10px", fontSize: 12 }}
+                          onClick={() => toggleMemberMutation.mutate(m)}
+                        >
+                          {m.is_active ? "Disable" : "Enable"}
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+
+      {isOwner && (
+        <section className="card" style={{ padding: 20 }}>
+          <h3 style={{ marginTop: 0, display: "flex", alignItems: "center", gap: 8 }}>
+            <UserPlus size={17} /> Invite Staff Member
           </h3>
-          <p style={{ fontSize: 13, color: "var(--text-muted)", margin: "0 0 12px" }}>
-            Create a second isolated store and switch between them in the top bar.
-          </p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              inviteMutation.mutate();
+            }}
+            style={{ display: "flex", gap: 10, flexWrap: "wrap" }}
+          >
+            <input
+              className="input"
+              style={{ flex: "1 1 220px" }}
+              type="email"
+              placeholder="Staff email address"
+              value={inviteEmail}
+              onChange={(e) => setInviteEmail(e.target.value)}
+              required
+            />
+            <select
+              className="select"
+              style={{ width: 150 }}
+              value={inviteRole}
+              onChange={(e) => setInviteRole(e.target.value as "cashier" | "manager")}
+            >
+              <option value="cashier">Cashier</option>
+              <option value="manager">Manager</option>
+            </select>
+            <button className="btn btn-primary" type="submit" disabled={inviteMutation.isPending}>
+              Generate Invite Token
+            </button>
+          </form>
+
+          {createdToken && (
+            <div style={{ marginTop: 12, padding: 12, background: "var(--primary-soft)", borderRadius: 10, fontSize: 13 }}>
+              <strong>Invite Token (share with staff):</strong> <code>{createdToken}</code>
+            </div>
+          )}
+        </section>
+      )}
+
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+        <section className="card" style={{ padding: 20 }}>
+          <h3 style={{ marginTop: 0, display: "flex", alignItems: "center", gap: 8 }}>
+            <StoreIcon size={17} /> Create Another Store Workspace
+          </h3>
           <div style={{ display: "flex", gap: 8 }}>
             <input
               className="input"
-              placeholder="Second store name..."
+              placeholder="New store name..."
               value={newStoreName}
               onChange={(e) => setNewStoreName(e.target.value)}
             />
@@ -104,13 +261,10 @@ export function StaffSettingsPage() {
               Create
             </button>
           </div>
-        </div>
+        </section>
 
-        <div className="card">
-          <h3 style={{ margin: "0 0 10px" }}>Join Another Store via Invite Token</h3>
-          <p style={{ fontSize: 13, color: "var(--text-muted)", margin: "0 0 12px" }}>
-            Accept an invitation issued to your email address.
-          </p>
+        <section className="card" style={{ padding: 20 }}>
+          <h3 style={{ marginTop: 0 }}>Join Store via Invite Token</h3>
           <div style={{ display: "flex", gap: 8 }}>
             <input
               className="input"
@@ -123,95 +277,61 @@ export function StaffSettingsPage() {
               disabled={!acceptToken.trim() || acceptInviteMutation.isPending}
               onClick={() => acceptInviteMutation.mutate()}
             >
-              Accept
+              Join
             </button>
           </div>
-        </div>
+        </section>
       </div>
 
-      {isOwner && (
-        <div className="card">
-          <h3 style={{ margin: "0 0 12px", display: "flex", alignItems: "center", gap: 8 }}>
-            <UserPlus size={18} /> Invite Staff to {activeStore?.store_name}
-          </h3>
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-            <input
-              className="input"
-              style={{ flex: 1, minWidth: 220 }}
-              type="email"
-              placeholder="staff@email.com"
-              value={inviteEmail}
-              onChange={(e) => setInviteEmail(e.target.value)}
-            />
-            <select
-              className="select"
-              style={{ width: 150 }}
-              value={inviteRole}
-              onChange={(e) => setInviteRole(e.target.value as "cashier" | "manager")}
-            >
-              <option value="cashier">Cashier</option>
-              <option value="manager">Manager</option>
-            </select>
-            <button
-              className="btn btn-primary"
-              disabled={!inviteEmail.trim() || inviteMutation.isPending}
-              onClick={() => inviteMutation.mutate()}
-            >
-              Generate Invite Token
-            </button>
-          </div>
-          {createdToken && (
-            <div style={{ marginTop: 12, padding: 12, background: "var(--primary-soft)", borderRadius: 10, fontSize: 13 }}>
-              <strong>Invite Token (share with staff):</strong>{" "}
-              <code style={{ userSelect: "all" }}>{createdToken}</code>
+      {editingMember && (
+        <div className="modal-backdrop">
+          <form className="modal-card" onSubmit={saveMemberDetails}>
+            <h3 style={{ marginTop: 0 }}>Edit {editingMember.full_name}</h3>
+            <div style={{ display: "grid", gap: 10 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 8 }}>
+                <input
+                  className="input"
+                  type="number"
+                  step="0.01"
+                  placeholder="Salary Amount"
+                  value={salaryAmount}
+                  onChange={(e) => setSalaryAmount(e.target.value)}
+                />
+                <select className="select" value={salaryCycle} onChange={(e) => setSalaryCycle(e.target.value as any)}>
+                  <option value="monthly">Monthly</option>
+                  <option value="weekly">Weekly</option>
+                  <option value="daily">Daily</option>
+                </select>
+              </div>
+              <div style={{ fontSize: 13, fontWeight: 700, marginTop: 4 }}>Granular Permissions</div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, maxHeight: 200, overflowY: "auto" }}>
+                {ALL_PERMISSIONS.map((perm) => (
+                  <label key={perm} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                    <input
+                      type="checkbox"
+                      checked={selectedPerms.includes(perm)}
+                      onChange={(e) =>
+                        setSelectedPerms((prev) =>
+                          e.target.checked ? [...prev, perm] : prev.filter((p) => p !== perm)
+                        )
+                      }
+                    />
+                    {perm}
+                  </label>
+                ))}
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 8 }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setEditingMember(null)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary">
+                  Save
+                </button>
+              </div>
             </div>
-          )}
+          </form>
         </div>
       )}
-
-      <div className="card" style={{ overflowX: "auto" }}>
-        <h3 style={{ margin: "0 0 12px" }}>Store Members</h3>
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Email</th>
-              <th>Role</th>
-              <th>Status</th>
-              {isOwner && <th>Action</th>}
-            </tr>
-          </thead>
-          <tbody>
-            {members.map((m) => (
-              <tr key={m.id}>
-                <td style={{ fontWeight: 600 }}>{m.full_name}</td>
-                <td>{m.email}</td>
-                <td>
-                  <span className="badge badge-info">{m.role}</span>
-                </td>
-                <td>
-                  <span className={`badge ${m.is_active ? "badge-success" : "badge-danger"}`}>
-                    {m.is_active ? "Active" : "Disabled"}
-                  </span>
-                </td>
-                {isOwner && (
-                  <td>
-                    {m.role !== "owner" && (
-                      <button
-                        className="btn btn-secondary"
-                        style={{ padding: "5px 10px", fontSize: 12 }}
-                        onClick={() => toggleMemberMutation.mutate(m)}
-                      >
-                        {m.is_active ? "Deactivate" : "Reactivate"}
-                      </button>
-                    )}
-                  </td>
-                )}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
     </div>
   );
 }

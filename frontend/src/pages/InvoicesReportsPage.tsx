@@ -1,85 +1,252 @@
 import { useQuery } from "@tanstack/react-query";
-import { apiFetch, Invoice, StoreReportSummary } from "../api/client";
+import { BarChart3, Download, FileText, TrendingUp } from "lucide-react";
+import { useState } from "react";
+import { apiFetch, getStoredToken } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+
+interface AnalyticsReport {
+  period: string;
+  currency_code: string;
+  kpis: {
+    total_sales: number;
+    total_purchases: number;
+    total_orders: number;
+    paid_orders: number;
+    cancelled_orders: number;
+    returned_orders: number;
+    total_discounts: number;
+    average_order_value: number;
+    inventory_value: number;
+    low_stock_count: number;
+    out_of_stock_count: number;
+  };
+  profit_breakdown: {
+    gross_sales: number;
+    cogs: number;
+    gross_profit: number;
+    other_income: number;
+    operating_expenses: number;
+    net_profit: number;
+  };
+  trends: Array<{ date: string; sales: number; orders: number }>;
+  payment_breakdown: Array<{ method: string; amount: number }>;
+  recent_orders: Array<{
+    id: string;
+    invoice_number: string;
+    order_type: string;
+    customer_name: string;
+    status: string;
+    payment_method: string;
+    total: number;
+    created_at: string;
+  }>;
+}
 
 export function InvoicesReportsPage() {
   const { activeStore } = useAuth();
   const storeId = activeStore?.store_id ?? "";
 
-  const { data: summary } = useQuery({
-    queryKey: ["summary", storeId],
-    queryFn: () => apiFetch<StoreReportSummary>(`/stores/${storeId}/reports/summary`),
+  const [period, setPeriod] = useState<"daily" | "weekly" | "monthly" | "yearly" | "custom">("monthly");
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
+
+  const queryParams = new URLSearchParams({ period });
+  if (period === "custom" && startDate && endDate) {
+    queryParams.set("start_date", startDate);
+    queryParams.set("end_date", endDate);
+  }
+
+  const { data: report, isLoading } = useQuery({
+    queryKey: ["analytics", storeId, period, startDate, endDate],
+    queryFn: () => apiFetch<AnalyticsReport>(`/stores/${storeId}/reports/analytics?${queryParams.toString()}`),
     enabled: Boolean(storeId),
   });
 
-  const { data: invoices = [] } = useQuery({
-    queryKey: ["invoices", storeId],
-    queryFn: () => apiFetch<Invoice[]>(`/stores/${storeId}/invoices?limit=50`),
-    enabled: Boolean(storeId),
-  });
+  const handleDownloadCsv = async () => {
+    const token = getStoredToken();
+    const res = await fetch(`/api/v1/stores/${storeId}/reports/export/csv?${queryParams.toString()}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `pasaley-report-${period}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  if (!activeStore) return null;
+  const currency = activeStore.currency_code;
+  const maxTrendSale = report?.trends.reduce((m, t) => Math.max(m, t.sales), 1) ?? 1;
 
   return (
-    <div style={{ display: "grid", gap: 20 }}>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 14 }}>
-        <div className="card">
-          <div style={{ fontSize: 12, color: "var(--text-muted)", fontWeight: 600 }}>TOTAL REVENUE</div>
-          <div style={{ fontSize: 24, fontWeight: 800, marginTop: 6, color: "var(--success)" }}>
-            {activeStore?.currency_code} {summary?.total_revenue ?? "0.00"}
+    <div style={{ display: "grid", gap: 18 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+        <div>
+          <h2 style={{ margin: 0 }}>Reports & Analytics</h2>
+          <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
+            Dashboard KPIs, sales & profit breakdown, trends, and CSV / PDF business reports.
           </div>
         </div>
-        <div className="card">
-          <div style={{ fontSize: 12, color: "var(--text-muted)", fontWeight: 600 }}>PAID INVOICES</div>
-          <div style={{ fontSize: 24, fontWeight: 800, marginTop: 6 }}>{summary?.paid_invoices_count ?? 0}</div>
-        </div>
-        <div className="card">
-          <div style={{ fontSize: 12, color: "var(--text-muted)", fontWeight: 600 }}>LOW STOCK ALERTS</div>
-          <div style={{ fontSize: 24, fontWeight: 800, marginTop: 6, color: "var(--primary)" }}>
-            {summary?.low_stock_count ?? 0}
-          </div>
-        </div>
-        <div className="card">
-          <div style={{ fontSize: 12, color: "var(--text-muted)", fontWeight: 600 }}>PENDING AI BATCHES</div>
-          <div style={{ fontSize: 24, fontWeight: 800, marginTop: 6 }}>{summary?.pending_restock_batches ?? 0}</div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <select className="select" value={period} onChange={(e) => setPeriod(e.target.value as any)}>
+            <option value="daily">Daily</option>
+            <option value="weekly">Weekly</option>
+            <option value="monthly">Monthly</option>
+            <option value="yearly">Yearly</option>
+            <option value="custom">Custom Date Range</option>
+          </select>
+          {period === "custom" && (
+            <>
+              <input className="input" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+              <input className="input" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+            </>
+          )}
+          <button className="btn btn-secondary" onClick={handleDownloadCsv}>
+            <Download size={14} /> Export CSV
+          </button>
+          <button className="btn btn-primary" onClick={() => window.print()}>
+            <FileText size={14} /> Export PDF / Print
+          </button>
         </div>
       </div>
 
-      <div className="card" style={{ overflowX: "auto" }}>
-        <h3 style={{ margin: "0 0 14px" }}>Recent Invoices</h3>
-        {invoices.length === 0 ? (
-          <p style={{ color: "var(--text-muted)" }}>No invoices created yet.</p>
-        ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Invoice #</th>
-                <th>Customer</th>
-                <th>Items</th>
-                <th>Total</th>
-                <th>Status</th>
-                <th>Created</th>
-              </tr>
-            </thead>
-            <tbody>
-              {invoices.map((inv) => (
-                <tr key={inv.id}>
-                  <td style={{ fontWeight: 700 }}>{inv.invoice_number}</td>
-                  <td>{inv.customer_name || "Walk-in Customer"}</td>
-                  <td>{inv.items.map((i) => `${i.product_name_snapshot} (${i.qty})`).join(", ")}</td>
-                  <td style={{ fontWeight: 700 }}>{activeStore?.currency_code} {inv.total}</td>
-                  <td>
-                    <span className={`badge ${inv.status === "paid" ? "badge-success" : inv.status === "pending_payment" ? "badge-warning" : "badge-info"}`}>
-                      {inv.status}
-                    </span>
-                  </td>
-                  <td style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                    {new Date(inv.created_at).toLocaleString()}
-                  </td>
+      {isLoading || !report ? (
+        <div className="card" style={{ padding: 24, color: "var(--text-muted)" }}>Loading analytics...</div>
+      ) : (
+        <>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))", gap: 12 }}>
+            <div className="card" style={{ padding: 16 }}>
+              <div style={{ fontSize: 12, color: "var(--text-muted)" }}>Total Sales</div>
+              <div style={{ fontSize: 22, fontWeight: 800, color: "var(--primary)" }}>
+                {currency} {report.kpis.total_sales.toFixed(2)}
+              </div>
+              <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{report.kpis.paid_orders} paid orders</div>
+            </div>
+            <div className="card" style={{ padding: 16 }}>
+              <div style={{ fontSize: 12, color: "var(--text-muted)" }}>Net Profit</div>
+              <div style={{ fontSize: 22, fontWeight: 800, color: report.profit_breakdown.net_profit >= 0 ? "var(--success)" : "var(--danger)" }}>
+                {currency} {report.profit_breakdown.net_profit.toFixed(2)}
+              </div>
+              <div style={{ fontSize: 11, color: "var(--text-muted)" }}>Gross: {currency} {report.profit_breakdown.gross_profit.toFixed(2)}</div>
+            </div>
+            <div className="card" style={{ padding: 16 }}>
+              <div style={{ fontSize: 12, color: "var(--text-muted)" }}>Avg Order Value</div>
+              <div style={{ fontSize: 22, fontWeight: 800 }}>
+                {currency} {report.kpis.average_order_value.toFixed(2)}
+              </div>
+              <div style={{ fontSize: 11, color: "var(--text-muted)" }}>Discounts: {currency} {report.kpis.total_discounts.toFixed(2)}</div>
+            </div>
+            <div className="card" style={{ padding: 16 }}>
+              <div style={{ fontSize: 12, color: "var(--text-muted)" }}>Inventory Value</div>
+              <div style={{ fontSize: 22, fontWeight: 800 }}>
+                {currency} {report.kpis.inventory_value.toFixed(2)}
+              </div>
+              <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                {report.kpis.low_stock_count} low · {report.kpis.out_of_stock_count} out
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 16 }}>
+            <div className="card" style={{ padding: 18 }}>
+              <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}>
+                <TrendingUp size={17} /> Sales Trend
+              </div>
+              {report.trends.length === 0 ? (
+                <div style={{ fontSize: 13, color: "var(--text-muted)" }}>No paid sales in this period.</div>
+              ) : (
+                <div style={{ display: "flex", alignItems: "flex-end", gap: 8, height: 160, paddingTop: 12 }}>
+                  {report.trends.map((t) => (
+                    <div key={t.date} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 4 }}>
+                      <div
+                        title={`${t.date}: ${currency} ${t.sales.toFixed(2)}`}
+                        style={{
+                          width: "100%",
+                          maxWidth: 34,
+                          height: `${Math.max(10, (t.sales / maxTrendSale) * 120)}px`,
+                          background: "var(--primary)",
+                          borderRadius: "6px 6px 0 0",
+                        }}
+                      />
+                      <div style={{ fontSize: 10, color: "var(--text-muted)" }}>{t.date.slice(5)}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="card" style={{ padding: 18 }}>
+              <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}>
+                <BarChart3 size={17} /> Profit Breakdown
+              </div>
+              <div style={{ display: "grid", gap: 8, fontSize: 13 }}>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span>Gross Sales</span>
+                  <strong>{currency} {report.profit_breakdown.gross_sales.toFixed(2)}</strong>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span>Cost of Goods Sold (COGS)</span>
+                  <span>-{currency} {report.profit_breakdown.cogs.toFixed(2)}</span>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", borderTop: "1px solid var(--border)", paddingTop: 6 }}>
+                  <span>Gross Profit</span>
+                  <strong>{currency} {report.profit_breakdown.gross_profit.toFixed(2)}</strong>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span>Other Income</span>
+                  <span>+{currency} {report.profit_breakdown.other_income.toFixed(2)}</span>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span>Operating Expenses</span>
+                  <span>-{currency} {report.profit_breakdown.operating_expenses.toFixed(2)}</span>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", borderTop: "2px solid var(--border)", paddingTop: 8, fontSize: 15 }}>
+                  <strong>Net Profit</strong>
+                  <strong style={{ color: report.profit_breakdown.net_profit >= 0 ? "var(--success)" : "var(--danger)" }}>
+                    {currency} {report.profit_breakdown.net_profit.toFixed(2)}
+                  </strong>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="card" style={{ padding: 0, overflowX: "auto" }}>
+            <div style={{ padding: "14px 18px", fontWeight: 700, borderBottom: "1px solid var(--border)" }}>
+              Transaction & Order Report ({report.recent_orders.length})
+            </div>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Bill #</th>
+                  <th>Type</th>
+                  <th>Customer</th>
+                  <th>Payment</th>
+                  <th>Status</th>
+                  <th>Total</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+              </thead>
+              <tbody>
+                {report.recent_orders.map((o) => (
+                  <tr key={o.id}>
+                    <td style={{ fontWeight: 700 }}>{o.invoice_number}</td>
+                    <td>{o.order_type.toUpperCase()}</td>
+                    <td>{o.customer_name}</td>
+                    <td>{o.payment_method.toUpperCase()}</td>
+                    <td>
+                      <span className={`badge ${o.status === "paid" ? "badge-success" : "badge-neutral"}`}>{o.status}</span>
+                    </td>
+                    <td style={{ fontWeight: 700 }}>
+                      {currency} {o.total.toFixed(2)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
     </div>
   );
 }

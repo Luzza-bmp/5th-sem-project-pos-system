@@ -1,28 +1,94 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Minus, Plus, QrCode, Search, ShoppingCart, Trash2, X } from "lucide-react";
+import { CheckCircle2, Minus, Plus, Printer, QrCode, Search, ShoppingCart, Trash2, X } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { apiFetch, Invoice, monogramColors, Payment, Product } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
 interface CartLine {
   product: Product;
   qty: number;
+  customPrice?: number;
+}
+
+interface CustomCartItem {
+  id: string;
+  name: string;
+  qty: number;
+  unit_price: number;
+}
+
+interface DraftSession {
+  id: string;
+  label: string;
+  orderType: "sale" | "purchase";
+  customerName: string;
+  discount: string;
+  cart: CartLine[];
+  customItems: CustomCartItem[];
+}
+
+function makeEmptySession(idx: number): DraftSession {
+  return {
+    id: `cart-${Date.now()}-${idx}`,
+    label: `Cart ${idx}`,
+    orderType: "sale",
+    customerName: "",
+    discount: "0",
+    cart: [],
+    customItems: [],
+  };
 }
 
 export function PosCheckoutPage() {
   const { activeStore } = useAuth();
   const queryClient = useQueryClient();
   const storeId = activeStore?.store_id ?? "";
+  const storageKey = `pasaley_draft_carts_${storeId}`;
 
+  const [sessions, setSessions] = useState<DraftSession[]>([makeEmptySession(1)]);
+  const [activeSessionId, setActiveSessionId] = useState<string>("");
   const [search, setSearch] = useState("");
-  const [cart, setCart] = useState<CartLine[]>([]);
-  const [customerName, setCustomerName] = useState("");
-  const [discount, setDiscount] = useState("0");
-  const [provider, setProvider] = useState<"esewa_test" | "khalti_test" | "cash">("esewa_test");
+  const [provider, setProvider] = useState<"esewa_test" | "khalti_test" | "cash">("cash");
   const [activePayment, setActivePayment] = useState<{ payment: Payment; invoice: Invoice } | null>(null);
   const [paidReceipt, setPaidReceipt] = useState<Invoice | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [showCustomModal, setShowCustomModal] = useState(false);
+  const [customName, setCustomName] = useState("");
+  const [customQty, setCustomQty] = useState("1");
+  const [customPrice, setCustomPrice] = useState("");
+
+  useEffect(() => {
+    if (!storeId) return;
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as DraftSession[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setSessions(parsed);
+          setActiveSessionId(parsed[0].id);
+          return;
+        }
+      }
+    } catch {
+      // ignore invalid cache
+    }
+    const fresh = makeEmptySession(1);
+    setSessions([fresh]);
+    setActiveSessionId(fresh.id);
+  }, [storeId]);
+
+  useEffect(() => {
+    if (!storeId || sessions.length === 0) return;
+    localStorage.setItem(storageKey, JSON.stringify(sessions));
+  }, [sessions, storeId]);
+
+  const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
+
+  const updateActiveSession = (updater: (s: DraftSession) => DraftSession) => {
+    setSessions((prev) => prev.map((s) => (s.id === activeSession.id ? updater(s) : s)));
+  };
 
   const { data: products = [], isLoading } = useQuery({
     queryKey: ["products", storeId, search],
@@ -36,9 +102,20 @@ export function PosCheckoutPage() {
       const invoice = await apiFetch<Invoice>(`/stores/${storeId}/invoices`, {
         method: "POST",
         body: JSON.stringify({
-          customer_name: customerName.trim() || null,
-          discount: Number(discount || 0).toFixed(2),
-          items: cart.map((c) => ({ product_id: c.product.id, qty: c.qty })),
+          customer_name: activeSession.customerName.trim() || null,
+          discount: Number(activeSession.discount || 0).toFixed(2),
+          order_type: activeSession.orderType,
+          payment_method: provider === "cash" ? "cash" : provider === "esewa_test" ? "esewa" : "khalti",
+          items: activeSession.cart.map((c) => ({
+            product_id: c.product.id,
+            qty: c.qty,
+            unit_price: c.customPrice !== undefined ? c.customPrice.toFixed(2) : undefined,
+          })),
+          custom_items: activeSession.customItems.map((ci) => ({
+            name: ci.name,
+            qty: ci.qty,
+            unit_price: ci.unit_price.toFixed(2),
+          })),
         }),
       });
       const payment = await apiFetch<Payment>(`/stores/${storeId}/payments/initiate`, {
@@ -72,9 +149,7 @@ export function PosCheckoutPage() {
       setErrorMsg(null);
       setActivePayment(null);
       setPaidReceipt(data.invoice);
-      setCart([]);
-      setCustomerName("");
-      setDiscount("0");
+      updateActiveSession((s) => ({ ...s, cart: [], customItems: [], customerName: "", discount: "0" }));
       void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
       void queryClient.invalidateQueries({ queryKey: ["invoices", storeId] });
       void queryClient.invalidateQueries({ queryKey: ["summary", storeId] });
@@ -86,183 +161,347 @@ export function PosCheckoutPage() {
 
   const addToCart = (product: Product) => {
     setErrorMsg(null);
-    setCart((prev) => {
-      const existing = prev.find((l) => l.product.id === product.id);
+    updateActiveSession((s) => {
+      const existing = s.cart.find((l) => l.product.id === product.id);
       if (existing) {
-        if (existing.qty >= product.stock_qty) return prev;
-        return prev.map((l) => (l.product.id === product.id ? { ...l, qty: l.qty + 1 } : l));
+        if (s.orderType === "sale" && existing.qty >= product.stock_qty) {
+          setErrorMsg(`Only ${product.stock_qty} ${product.unit_type} available for ${product.name}`);
+          return s;
+        }
+        return {
+          ...s,
+          cart: s.cart.map((l) => (l.product.id === product.id ? { ...l, qty: l.qty + 1 } : l)),
+        };
       }
-      if (product.stock_qty <= 0) return prev;
-      return [...prev, { product, qty: 1 }];
+      if (s.orderType === "sale" && product.stock_qty <= 0) {
+        setErrorMsg(`${product.name} is out of stock`);
+        return s;
+      }
+      const defaultPrice =
+        s.orderType === "purchase" && Number(product.cost_price) > 0
+          ? Number(product.cost_price)
+          : Number(product.unit_price);
+      return { ...s, cart: [...s.cart, { product, qty: 1, customPrice: defaultPrice }] };
     });
   };
 
-  const updateQty = (productId: string, delta: number) => {
-    setCart((prev) =>
-      prev
+  const adjustQty = (productId: string, delta: number) => {
+    updateActiveSession((s) => ({
+      ...s,
+      cart: s.cart
         .map((l) => {
           if (l.product.id !== productId) return l;
-          const next = Math.min(l.product.stock_qty, l.qty + delta);
-          return next > 0 ? { ...l, qty: next } : null;
+          const next = l.qty + delta;
+          if (next <= 0) return null;
+          if (s.orderType === "sale" && next > l.product.stock_qty) return l;
+          return { ...l, qty: next };
         })
-        .filter((x): x is CartLine => x !== null)
-    );
+        .filter((l): l is CartLine => l !== null),
+    }));
   };
 
-  const subtotal = cart.reduce((acc, l) => acc + Number(l.product.unit_price) * l.qty, 0);
-  const discountVal = Math.max(0, Math.min(subtotal, Number(discount || 0)));
+  const adjustPrice = (productId: string, price: number) => {
+    updateActiveSession((s) => ({
+      ...s,
+      cart: s.cart.map((l) => (l.product.id === productId ? { ...l, customPrice: Math.max(0, price) } : l)),
+    }));
+  };
+
+  const addCustomItem = (e: React.FormEvent) => {
+    e.preventDefault();
+    const item: CustomCartItem = {
+      id: `custom-${Date.now()}`,
+      name: customName.trim(),
+      qty: Math.max(1, Number(customQty) || 1),
+      unit_price: Math.max(0, Number(customPrice) || 0),
+    };
+    updateActiveSession((s) => ({ ...s, customItems: [...s.customItems, item] }));
+    setCustomName("");
+    setCustomQty("1");
+    setCustomPrice("");
+    setShowCustomModal(false);
+  };
+
+  const addNewDraftCart = () => {
+    const next = makeEmptySession(sessions.length + 1);
+    setSessions((prev) => [...prev, next]);
+    setActiveSessionId(next.id);
+  };
+
+  const closeDraftCart = (id: string) => {
+    if (sessions.length <= 1) return;
+    const remaining = sessions.filter((s) => s.id !== id);
+    setSessions(remaining);
+    if (activeSessionId === id) {
+      setActiveSessionId(remaining[0].id);
+    }
+  };
+
+  const subtotal =
+    activeSession.cart.reduce(
+      (sum, l) => sum + (l.customPrice ?? Number(l.product.unit_price)) * l.qty,
+      0
+    ) + activeSession.customItems.reduce((sum, ci) => sum + ci.unit_price * ci.qty, 0);
+  const discountVal = Math.max(0, Number(activeSession.discount || 0));
   const total = Math.max(0, subtotal - discountVal);
+  const currency = activeStore?.currency_code ?? "NPR";
 
   return (
-    <div className="grid-pos">
-      {/* Left: Product Catalog */}
-      <div className="card">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 16 }}>
-          <h2 style={{ margin: 0, fontSize: 18 }}>Product Catalog</h2>
-          <div style={{ position: "relative", width: 260 }}>
-            <Search size={16} style={{ position: "absolute", left: 10, top: 11, color: "var(--text-muted)" }} />
-            <input
-              className="input"
-              style={{ paddingLeft: 32 }}
-              placeholder="Search name, SKU, category..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
+    <div style={{ display: "grid", gap: 14 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+          {sessions.map((s) => (
+            <div
+              key={s.id}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                padding: "6px 12px",
+                borderRadius: 10,
+                cursor: "pointer",
+                background: s.id === activeSession.id ? "var(--primary)" : "var(--surface)",
+                color: s.id === activeSession.id ? "#fff" : "var(--text)",
+                border: "1px solid var(--border)",
+                fontSize: 13,
+                fontWeight: 600,
+              }}
+              onClick={() => setActiveSessionId(s.id)}
+            >
+              <span>
+                {s.label} ({s.cart.length + s.customItems.length})
+              </span>
+              {sessions.length > 1 && (
+                <X
+                  size={13}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeDraftCart(s.id);
+                  }}
+                />
+              )}
+            </div>
+          ))}
+          <button className="btn btn-secondary" style={{ padding: "6px 10px", fontSize: 12 }} onClick={addNewDraftCart}>
+            <Plus size={14} /> New Cart
+          </button>
         </div>
 
-        {isLoading ? (
-          <p style={{ color: "var(--text-muted)" }}>Loading products...</p>
-        ) : products.length === 0 ? (
-          <p style={{ color: "var(--text-muted)" }}>
-            No products yet. Add products from the <strong>Inventory</strong> tab to start selling.
-          </p>
-        ) : (
-          <div className="product-grid">
-            {products.map((product) => {
-              const mono = monogramColors(product.name);
-              const outOfStock = product.stock_qty <= 0;
-              const lowStock = product.stock_qty > 0 && product.stock_qty <= product.low_stock_threshold;
-              return (
-                <button
-                  key={product.id}
-                  className="product-card"
-                  disabled={outOfStock}
-                  onClick={() => addToCart(product)}
-                >
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-                    <div
-                      style={{
-                        width: 34,
-                        height: 34,
-                        borderRadius: 9,
-                        background: mono.bg,
-                        color: mono.fg,
-                        display: "grid",
-                        placeItems: "center",
-                        fontWeight: 800,
-                        fontSize: 14,
-                      }}
-                    >
-                      {product.name.slice(0, 2).toUpperCase()}
-                    </div>
-                    <span className={`badge ${outOfStock ? "badge-danger" : lowStock ? "badge-warning" : "badge-success"}`}>
-                      {outOfStock ? "Out" : `${product.stock_qty} ${product.unit_type}`}
-                    </span>
-                  </div>
-                  <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>{product.name}</div>
-                  <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 6 }}>{product.category}</div>
-                  <div style={{ fontWeight: 800, color: "var(--primary)", fontSize: 15 }}>
-                    {activeStore?.currency_code} {product.unit_price}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        )}
+        <div style={{ display: "flex", gap: 6 }}>
+          <button
+            className={`btn ${activeSession.orderType === "sale" ? "btn-primary" : "btn-secondary"}`}
+            onClick={() => updateActiveSession((s) => ({ ...s, orderType: "sale" }))}
+          >
+            Sales Mode
+          </button>
+          <button
+            className={`btn ${activeSession.orderType === "purchase" ? "btn-primary" : "btn-secondary"}`}
+            onClick={() => updateActiveSession((s) => ({ ...s, orderType: "purchase" }))}
+          >
+            Purchase Mode
+          </button>
+          <button className="btn btn-secondary" onClick={() => setShowCustomModal(true)}>
+            + Custom Item
+          </button>
+        </div>
       </div>
 
-      {/* Right: Cart & Checkout */}
-      <div className="card" style={{ position: "sticky", top: 20 }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
-          <h2 style={{ margin: 0, fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}>
-            <ShoppingCart size={18} /> Current Bill
-          </h2>
-          {cart.length > 0 && (
-            <button className="btn btn-secondary" style={{ padding: "5px 10px", fontSize: 12 }} onClick={() => setCart([])}>
-              Clear
-            </button>
-          )}
-        </div>
-
-        {errorMsg && (
-          <div className="badge badge-danger" style={{ width: "100%", padding: "10px 12px", borderRadius: 10, marginBottom: 12 }}>
-            {errorMsg}
-          </div>
-        )}
-
-        {cart.length === 0 ? (
-          <p style={{ color: "var(--text-muted)", fontSize: 14, padding: "24px 0", textAlign: "center" }}>
-            Click a product on the left to add it to the bill.
-          </p>
-        ) : (
-          <div style={{ display: "grid", gap: 10, marginBottom: 16 }}>
-            {cart.map((line) => (
-              <div
-                key={line.product.id}
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  padding: "8px 10px",
-                  border: "1px solid var(--border)",
-                  borderRadius: 10,
-                }}
-              >
-                <div>
-                  <div style={{ fontWeight: 600, fontSize: 14 }}>{line.product.name}</div>
-                  <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                    {activeStore?.currency_code} {line.product.unit_price} / {line.product.unit_type}
-                  </div>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <button className="btn btn-secondary" style={{ padding: 6 }} onClick={() => updateQty(line.product.id, -1)}>
-                    <Minus size={14} />
-                  </button>
-                  <span style={{ minWidth: 24, textAlign: "center", fontWeight: 700 }}>{line.qty}</span>
-                  <button className="btn btn-secondary" style={{ padding: 6 }} onClick={() => updateQty(line.product.id, 1)}>
-                    <Plus size={14} />
-                  </button>
-                  <button
-                    className="btn btn-secondary"
-                    style={{ padding: 6, color: "var(--danger)" }}
-                    onClick={() => updateQty(line.product.id, -line.qty)}
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </div>
+      <div className="grid-pos">
+        <section className="card" style={{ padding: 20 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 16 }}>
+            <div>
+              <h2 style={{ margin: 0, fontSize: 18 }}>
+                {activeSession.orderType === "sale" ? "Product Catalog (Sale)" : "Restock Catalog (Purchase)"}
+              </h2>
+              <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
+                Click an item to add to {activeSession.label}.
               </div>
-            ))}
+            </div>
+            <div style={{ position: "relative", width: 260 }}>
+              <Search size={16} style={{ position: "absolute", left: 11, top: 11, color: "var(--text-muted)" }} />
+              <input
+                className="input"
+                style={{ paddingLeft: 34 }}
+                placeholder="Search name, SKU, category..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
           </div>
-        )}
 
-        <div style={{ display: "grid", gap: 10, marginBottom: 14 }}>
+          {isLoading ? (
+            <div style={{ padding: 40, textAlign: "center", color: "var(--text-muted)" }}>Loading catalog...</div>
+          ) : products.length === 0 ? (
+            <div style={{ padding: 40, textAlign: "center", color: "var(--text-muted)" }}>
+              No products yet. Add products from Products & Variants.
+            </div>
+          ) : (
+            <div className="product-grid">
+              {products.map((p) => {
+                const mono = monogramColors(p.name);
+                const out = p.stock_qty <= 0;
+                const low = p.stock_qty > 0 && p.stock_qty <= p.low_stock_threshold;
+                return (
+                  <button
+                    key={p.id}
+                    className="product-tile"
+                    onClick={() => addToCart(p)}
+                    disabled={activeSession.orderType === "sale" && out}
+                    style={{ opacity: activeSession.orderType === "sale" && out ? 0.55 : 1 }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      {p.photo_url ? (
+                        <img
+                          src={p.photo_url}
+                          alt={p.name}
+                          style={{ width: 38, height: 38, borderRadius: 10, objectFit: "cover" }}
+                        />
+                      ) : (
+                        <div className="monogram" style={{ background: mono.bg, color: mono.fg }}>
+                          {p.name.slice(0, 2).toUpperCase()}
+                        </div>
+                      )}
+                      <span className={`badge ${out ? "badge-danger" : low ? "badge-warning" : "badge-neutral"}`}>
+                        {out ? "Out" : `${p.stock_qty} ${p.unit_type}`}
+                      </span>
+                    </div>
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: 14 }}>{p.name}</div>
+                      <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{p.category}</div>
+                    </div>
+                    <div style={{ fontWeight: 800, fontSize: 15, color: "var(--primary)" }}>
+                      {currency}{" "}
+                      {activeSession.orderType === "purchase" && Number(p.cost_price) > 0
+                        ? Number(p.cost_price).toFixed(2)
+                        : Number(p.unit_price).toFixed(2)}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <aside className="card" style={{ padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 16 }}>
+              <ShoppingCart size={18} /> {activeSession.label} ({activeSession.orderType.toUpperCase()})
+            </div>
+            {(activeSession.cart.length > 0 || activeSession.customItems.length > 0) && (
+              <button
+                className="btn btn-secondary"
+                style={{ padding: "5px 10px", fontSize: 12 }}
+                onClick={() => updateActiveSession((s) => ({ ...s, cart: [], customItems: [] }))}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+
+          {errorMsg && (
+            <div className="badge badge-danger" style={{ borderRadius: 10, padding: "8px 12px" }}>
+              {errorMsg}
+            </div>
+          )}
+
+          <div style={{ display: "grid", gap: 10, maxHeight: 300, overflowY: "auto" }}>
+            {activeSession.cart.length === 0 && activeSession.customItems.length === 0 ? (
+              <div style={{ padding: "24px 0", textAlign: "center", color: "var(--text-muted)", fontSize: 13 }}>
+                Cart is empty. Select items or add a custom item.
+              </div>
+            ) : (
+              <>
+                {activeSession.cart.map((line) => (
+                  <div
+                    key={line.product.id}
+                    style={{
+                      display: "grid",
+                      gap: 6,
+                      padding: "8px 10px",
+                      background: "var(--surface-subtle)",
+                      borderRadius: 10,
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <div style={{ fontWeight: 600, fontSize: 13 }}>{line.product.name}</div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <button className="btn btn-secondary" style={{ padding: "4px 7px" }} onClick={() => adjustQty(line.product.id, -1)}>
+                          <Minus size={12} />
+                        </button>
+                        <span style={{ minWidth: 20, textAlign: "center", fontWeight: 700 }}>{line.qty}</span>
+                        <button className="btn btn-secondary" style={{ padding: "4px 7px" }} onClick={() => adjustQty(line.product.id, 1)}>
+                          <Plus size={12} />
+                        </button>
+                        <button className="btn btn-secondary" style={{ padding: "4px 7px" }} onClick={() => adjustQty(line.product.id, -line.qty)}>
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
+                      <span style={{ color: "var(--text-muted)" }}>Unit Price:</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        className="input"
+                        style={{ width: 95, padding: "4px 8px", fontSize: 12 }}
+                        value={line.customPrice ?? Number(line.product.unit_price)}
+                        onChange={(e) => adjustPrice(line.product.id, Number(e.target.value))}
+                      />
+                    </div>
+                  </div>
+                ))}
+
+                {activeSession.customItems.map((ci) => (
+                  <div
+                    key={ci.id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      padding: "8px 10px",
+                      background: "var(--primary-soft)",
+                      borderRadius: 10,
+                      fontSize: 13,
+                    }}
+                  >
+                    <div>
+                      <strong>{ci.name}</strong> (Custom) · {ci.qty} x {ci.unit_price.toFixed(2)}
+                    </div>
+                    <button
+                      className="btn btn-secondary"
+                      style={{ padding: "4px 7px" }}
+                      onClick={() =>
+                        updateActiveSession((s) => ({
+                          ...s,
+                          customItems: s.customItems.filter((x) => x.id !== ci.id),
+                        }))
+                      }
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+
           <input
             className="input"
-            placeholder="Customer name (optional)"
-            value={customerName}
-            onChange={(e) => setCustomerName(e.target.value)}
+            placeholder={activeSession.orderType === "sale" ? "Customer name (optional)" : "Supplier name (optional)"}
+            value={activeSession.customerName}
+            onChange={(e) => updateActiveSession((s) => ({ ...s, customerName: e.target.value }))}
           />
+
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
             <div>
-              <label style={{ fontSize: 12, color: "var(--text-muted)" }}>Discount ({activeStore?.currency_code})</label>
+              <label style={{ fontSize: 12, color: "var(--text-muted)" }}>Discount ({currency})</label>
               <input
                 className="input"
                 type="number"
                 min="0"
-                step="1"
-                value={discount}
-                onChange={(e) => setDiscount(e.target.value)}
+                step="0.01"
+                value={activeSession.discount}
+                onChange={(e) => updateActiveSession((s) => ({ ...s, discount: e.target.value }))}
               />
             </div>
             <div>
@@ -272,146 +511,114 @@ export function PosCheckoutPage() {
                 value={provider}
                 onChange={(e) => setProvider(e.target.value as "esewa_test" | "khalti_test" | "cash")}
               >
-                <option value="esewa_test">eSewa (Test QR)</option>
-                <option value="khalti_test">Khalti (Test QR)</option>
                 <option value="cash">Cash</option>
+                <option value="esewa_test">eSewa QR</option>
+                <option value="khalti_test">Khalti QR</option>
               </select>
             </div>
           </div>
-        </div>
 
-        <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12, display: "grid", gap: 6, marginBottom: 14 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 14, color: "var(--text-muted)" }}>
-            <span>Subtotal</span>
-            <span>{activeStore?.currency_code} {subtotal.toFixed(2)}</span>
+          <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12, display: "grid", gap: 6, fontSize: 14 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", color: "var(--text-muted)" }}>
+              <span>Subtotal</span>
+              <span>
+                {currency} {subtotal.toFixed(2)}
+              </span>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 800, fontSize: 18 }}>
+              <span>Total</span>
+              <span>
+                {currency} {total.toFixed(2)}
+              </span>
+            </div>
           </div>
-          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 14, color: "var(--text-muted)" }}>
-            <span>Discount</span>
-            <span>- {activeStore?.currency_code} {discountVal.toFixed(2)}</span>
-          </div>
-          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 18, fontWeight: 800 }}>
-            <span>Total</span>
-            <span>{activeStore?.currency_code} {total.toFixed(2)}</span>
-          </div>
-        </div>
 
-        <button
-          className="btn btn-primary"
-          style={{ width: "100%", padding: "12px 16px" }}
-          disabled={cart.length === 0 || checkoutMutation.isPending}
-          onClick={() => checkoutMutation.mutate()}
-        >
-          <QrCode size={18} />
-          {checkoutMutation.isPending ? "Creating Invoice..." : "Proceed to Payment"}
-        </button>
+          <button
+            className="btn btn-primary"
+            style={{ width: "100%", padding: "12px 14px" }}
+            disabled={
+              (activeSession.cart.length === 0 && activeSession.customItems.length === 0) ||
+              checkoutMutation.isPending
+            }
+            onClick={() => checkoutMutation.mutate()}
+          >
+            {checkoutMutation.isPending ? "Creating Order..." : `Checkout & Pay (${currency} ${total.toFixed(2)})`}
+          </button>
+        </aside>
       </div>
 
-      {/* QR Payment Verification Modal */}
+      {showCustomModal && (
+        <div className="modal-backdrop">
+          <form className="modal-card" onSubmit={addCustomItem}>
+            <h3 style={{ marginTop: 0 }}>Add Custom Item</h3>
+            <div style={{ display: "grid", gap: 10 }}>
+              <input className="input" placeholder="Item Name" value={customName} onChange={(e) => setCustomName(e.target.value)} required />
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                <input className="input" type="number" min="1" placeholder="Qty" value={customQty} onChange={(e) => setCustomQty(e.target.value)} required />
+                <input className="input" type="number" step="0.01" min="0" placeholder="Unit Price" value={customPrice} onChange={(e) => setCustomPrice(e.target.value)} required />
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setShowCustomModal(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary">
+                  Add to Cart
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
       {activePayment && (
         <div className="modal-backdrop">
           <div className="modal-card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
-              <div>
-                <span
-                  className="badge"
-                  style={{
-                    background:
-                      activePayment.payment.provider === "esewa_test"
-                        ? "#e8f5e9"
-                        : activePayment.payment.provider === "khalti_test"
-                        ? "#f3e5f5"
-                        : "#fff3e0",
-                    color:
-                      activePayment.payment.provider === "esewa_test"
-                        ? "var(--esewa)"
-                        : activePayment.payment.provider === "khalti_test"
-                        ? "var(--khalti)"
-                        : "#b45309",
-                  }}
-                >
-                  {activePayment.payment.provider.toUpperCase()}
-                </span>
-                <h3 style={{ margin: "6px 0 0" }}>Scan & Verify Payment</h3>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 16 }}>
+                <QrCode size={18} /> Verify Payment
               </div>
               <button className="btn btn-secondary" style={{ padding: 6 }} onClick={() => setActivePayment(null)}>
                 <X size={16} />
               </button>
             </div>
-
-            <div style={{ display: "grid", placeItems: "center", padding: 16, background: "var(--surface-subtle)", borderRadius: 12, marginBottom: 14 }}>
-              <QRCodeSVG value={activePayment.payment.qr_payload ?? activePayment.payment.provider_ref} size={180} />
-              <div style={{ marginTop: 10, fontWeight: 800, fontSize: 18 }}>
-                {activeStore?.currency_code} {activePayment.payment.amount}
+            <div style={{ textAlign: "center", padding: "10px 0 14px" }}>
+              <div style={{ fontSize: 13, color: "var(--text-muted)", marginBottom: 8 }}>
+                Bill #{activePayment.invoice.invoice_number} · {currency} {Number(activePayment.payment.amount).toFixed(2)}
               </div>
-              <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                Ref: {activePayment.payment.provider_ref}
-              </div>
+              {activePayment.payment.qr_payload && (
+                <div style={{ display: "inline-block", padding: 14, background: "#fff", borderRadius: 12, border: "1px solid var(--border)" }}>
+                  <QRCodeSVG value={activePayment.payment.qr_payload} size={170} />
+                </div>
+              )}
             </div>
-
-            {errorMsg && (
-              <div className="badge badge-danger" style={{ width: "100%", padding: "8px 12px", borderRadius: 8, marginBottom: 12 }}>
-                {errorMsg}
-              </div>
-            )}
-
             <div style={{ display: "grid", gap: 8 }}>
-              <button
-                className="btn btn-success"
-                disabled={verifyMutation.isPending}
-                onClick={() => verifyMutation.mutate("success")}
-              >
-                <CheckCircle2 size={16} />
-                {verifyMutation.isPending ? "Verifying with Server..." : "Confirm & Verify Payment"}
+              <button className="btn btn-primary" disabled={verifyMutation.isPending} onClick={() => verifyMutation.mutate("success")}>
+                Confirm Payment & Finalize
               </button>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                <button
-                  className="btn btn-secondary"
-                  disabled={verifyMutation.isPending}
-                  onClick={() => verifyMutation.mutate("failed")}
-                >
-                  Simulate Failed
-                </button>
-                <button
-                  className="btn btn-secondary"
-                  disabled={verifyMutation.isPending}
-                  onClick={() => verifyMutation.mutate("timeout")}
-                >
-                  Simulate Timeout
-                </button>
-              </div>
+              <button className="btn btn-secondary" disabled={verifyMutation.isPending} onClick={() => verifyMutation.mutate("failed")}>
+                Simulate Failure
+              </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Paid Receipt Modal */}
       {paidReceipt && (
         <div className="modal-backdrop">
           <div className="modal-card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--success)", fontWeight: 700 }}>
-                <CheckCircle2 size={20} /> Payment Verified & Stock Updated
-              </div>
-              <button className="btn btn-secondary" style={{ padding: 6 }} onClick={() => setPaidReceipt(null)}>
-                <X size={16} />
+            <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--success)", fontWeight: 700, fontSize: 17 }}>
+              <CheckCircle2 size={20} /> Receipt #{paidReceipt.invoice_number}
+            </div>
+            <p style={{ fontSize: 13, color: "var(--text-muted)" }}>
+              Order finalized for {currency} {Number(paidReceipt.total).toFixed(2)}.
+            </p>
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              <button className="btn btn-secondary" onClick={() => window.print()}>
+                <Printer size={14} /> Print Receipt
               </button>
-            </div>
-            <div style={{ fontSize: 13, color: "var(--text-muted)", marginBottom: 12 }}>
-              Invoice: <strong>{paidReceipt.invoice_number}</strong>
-            </div>
-            <div style={{ borderTop: "1px solid var(--border)", borderBottom: "1px solid var(--border)", padding: "10px 0", marginBottom: 12 }}>
-              {paidReceipt.items.map((item) => (
-                <div key={item.id} style={{ display: "flex", justifyContent: "space-between", fontSize: 14, marginBottom: 4 }}>
-                  <span>
-                    {item.product_name_snapshot} × {item.qty} {item.unit_type_snapshot}
-                  </span>
-                  <span>{activeStore?.currency_code} {item.line_total}</span>
-                </div>
-              ))}
-            </div>
-            <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 800, fontSize: 17 }}>
-              <span>Total Paid</span>
-              <span>{activeStore?.currency_code} {paidReceipt.total}</span>
+              <button className="btn btn-primary" onClick={() => setPaidReceipt(null)}>
+                Done
+              </button>
             </div>
           </div>
         </div>

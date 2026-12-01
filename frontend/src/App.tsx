@@ -1,15 +1,104 @@
-import { BarChart3, Boxes, LogOut, ShoppingBag, Sparkles, Users } from "lucide-react";
-import { BrowserRouter, NavLink, Navigate, Route, Routes } from "react-router-dom";
+import {
+  Activity,
+  BarChart3,
+  Bell,
+  Boxes,
+  ClipboardList,
+  History,
+  Landmark,
+  Lock,
+  LogOut,
+  Search,
+  Settings,
+  ShoppingBag,
+  Sparkles,
+  Truck,
+  Users,
+  Wifi,
+  WifiOff,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import { BrowserRouter, NavLink, Navigate, Route, Routes, useNavigate } from "react-router-dom";
+import { apiFetch, hasPermission, NotificationItem } from "./api/client";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import { AccountingPage } from "./pages/AccountingPage";
+import { ActivitySearchPage } from "./pages/ActivitySearchPage";
 import { AiRestockPage } from "./pages/AiRestockPage";
 import { AuthPage } from "./pages/AuthPage";
 import { InventoryPage } from "./pages/InventoryPage";
 import { InvoicesReportsPage } from "./pages/InvoicesReportsPage";
+import { OrdersHistoryPage } from "./pages/OrdersHistoryPage";
+import { PartiesPage } from "./pages/PartiesPage";
 import { PosCheckoutPage } from "./pages/PosCheckoutPage";
+import { SettingsSupportPage } from "./pages/SettingsSupportPage";
 import { StaffSettingsPage } from "./pages/StaffSettingsPage";
+import { StockOperationsPage } from "./pages/StockOperationsPage";
+import { SyncDevicesPage } from "./pages/SyncDevicesPage";
+
+interface SearchResults {
+  products: Array<{ id: string; name: string; sku: string | null; unit_price: number; stock_qty: number }>;
+  invoices: Array<{ id: string; invoice_number: string; customer_name: string | null; total: number; status: string }>;
+  parties: Array<{ id: string; name: string; party_type: string; phone: string | null }>;
+}
 
 function AppShell() {
-  const { user, stores, activeStore, loading, setActiveStoreId, logout } = useAuth();
+  const {
+    user,
+    stores,
+    activeStore,
+    loading,
+    isLocked,
+    isOnline,
+    setActiveStoreId,
+    lockApp,
+    unlockApp,
+    logout,
+  } = useAuth();
+  const navigate = useNavigate();
+
+  const [pinInput, setPinInput] = useState("");
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<SearchResults | null>(null);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [showNotifDrawer, setShowNotifDrawer] = useState(false);
+
+  useEffect(() => {
+    if (!activeStore) return;
+    apiFetch<NotificationItem[]>(`/stores/${activeStore.store_id}/notifications`)
+      .then(setNotifications)
+      .catch(() => {});
+  }, [activeStore?.store_id]);
+
+  useEffect(() => {
+    if (!activeStore || searchQuery.trim().length < 2) {
+      setSearchResults(null);
+      return;
+    }
+    const t = setTimeout(() => {
+      apiFetch<SearchResults>(`/stores/${activeStore.store_id}/search?q=${encodeURIComponent(searchQuery.trim())}`)
+        .then(setSearchResults)
+        .catch(() => setSearchResults(null));
+    }, 220);
+    return () => clearTimeout(t);
+  }, [searchQuery, activeStore?.store_id]);
+
+  const markAllRead = async () => {
+    if (!activeStore) return;
+    await apiFetch(`/stores/${activeStore.store_id}/notifications/read-all`, { method: "POST" });
+    setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+  };
+
+  const handleUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPinError(null);
+    try {
+      await unlockApp(pinInput);
+      setPinInput("");
+    } catch (err) {
+      setPinError((err as Error).message);
+    }
+  };
 
   if (loading) {
     return (
@@ -23,13 +112,53 @@ function AppShell() {
     return <AuthPage />;
   }
 
+  const unreadCount = notifications.filter((n) => !n.is_read).length;
+
   return (
     <div className="app-shell">
+      {isLocked && (
+        <div className="modal-backdrop" style={{ zIndex: 100 }}>
+          <form className="modal-card" onSubmit={handleUnlock} style={{ textAlign: "center" }}>
+            <Lock size={34} color="var(--primary)" style={{ marginBottom: 10 }} />
+            <h2 style={{ margin: "0 0 6px" }}>App Locked</h2>
+            <p style={{ margin: "0 0 16px", fontSize: 13, color: "var(--text-muted)" }}>
+              Enter your security PIN to unlock {activeStore.store_name}.
+            </p>
+            {pinError && <div style={{ color: "var(--danger)", fontSize: 13, marginBottom: 10 }}>{pinError}</div>}
+            <input
+              type="password"
+              className="input"
+              placeholder="Enter PIN"
+              value={pinInput}
+              onChange={(e) => setPinInput(e.target.value)}
+              autoFocus
+              style={{ textAlign: "center", fontSize: 18, letterSpacing: 6, marginBottom: 12 }}
+            />
+            <div style={{ display: "flex", gap: 8 }}>
+              <button className="btn btn-primary" type="submit" style={{ flex: 1 }}>
+                Unlock
+              </button>
+              <button className="btn btn-secondary" type="button" onClick={logout}>
+                Sign Out
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-mark" style={{ background: activeStore.theme_color || "var(--primary)" }}>
-            P
-          </div>
+          {activeStore.store_photo_url ? (
+            <img
+              src={activeStore.store_photo_url}
+              alt={activeStore.store_name}
+              style={{ width: 36, height: 36, borderRadius: 10, objectFit: "cover" }}
+            />
+          ) : (
+            <div className="brand-mark" style={{ background: activeStore.theme_color || "var(--primary)" }}>
+              P
+            </div>
+          )}
           <div>
             <div style={{ fontWeight: 800, fontSize: 16 }}>Pasaley</div>
             <div style={{ fontSize: 11, color: "var(--text-muted)" }}>Cloud POS</div>
@@ -37,22 +166,54 @@ function AppShell() {
         </div>
 
         <nav className="nav-list">
+          <div className="nav-group-label">POS & Orders</div>
           <NavLink to="/" end className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
-            <ShoppingBag size={18} /> POS Checkout
+            <ShoppingBag size={17} /> POS Checkout
           </NavLink>
+          <NavLink to="/orders" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
+            <History size={17} /> Order History & Returns
+          </NavLink>
+
+          <div className="nav-group-label">Catalog & Stock</div>
           <NavLink to="/inventory" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
-            <Boxes size={18} /> Inventory & Ledger
+            <Boxes size={17} /> Products & Variants
+          </NavLink>
+          <NavLink to="/stock" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
+            <ClipboardList size={17} /> Stock Operations
+          </NavLink>
+
+          <div className="nav-group-label">People & Accounting</div>
+          <NavLink to="/parties" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
+            <Truck size={17} /> Suppliers & Customers
+          </NavLink>
+          <NavLink to="/staff" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
+            <Users size={17} /> Staff & Permissions
+          </NavLink>
+          {hasPermission(activeStore, "accounting:read") && (
+            <NavLink to="/accounting" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
+              <Landmark size={17} /> Cash & Accounting
+            </NavLink>
+          )}
+
+          <div className="nav-group-label">Reports & AI</div>
+          <NavLink to="/reports" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
+            <BarChart3 size={17} /> Reports & Analytics
           </NavLink>
           {activeStore.role !== "cashier" && (
             <NavLink to="/ai-restock" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
-              <Sparkles size={18} /> AI Restocking
+              <Sparkles size={17} /> AI Assistant
             </NavLink>
           )}
-          <NavLink to="/reports" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
-            <BarChart3 size={18} /> Invoices & Reports
+
+          <div className="nav-group-label">System & Settings</div>
+          <NavLink to="/activity" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
+            <Activity size={17} /> Activity & Audit
           </NavLink>
-          <NavLink to="/staff" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
-            <Users size={18} /> Stores & Staff
+          <NavLink to="/sync" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
+            <Wifi size={17} /> Sync & Devices
+          </NavLink>
+          <NavLink to="/settings" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
+            <Settings size={17} /> Settings & Support
           </NavLink>
         </nav>
 
@@ -68,19 +229,147 @@ function AppShell() {
       </aside>
 
       <div className="main-area">
-        <header className="topbar">
+        <header className="topbar" style={{ gap: 14 }}>
           <div>
             <div style={{ fontWeight: 700, fontSize: 16 }}>{activeStore.store_name}</div>
             <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-              Tenant ID: {activeStore.store_id.slice(0, 8)}… · Role: {activeStore.role.toUpperCase()}
+              Role: {activeStore.role.toUpperCase()} · {activeStore.currency_code}
             </div>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <label style={{ fontSize: 12, color: "var(--text-muted)" }}>Active Store:</label>
+          <div style={{ position: "relative", flex: "1 1 260px", maxWidth: 380 }}>
+            <div style={{ display: "flex", alignItems: "center", position: "relative" }}>
+              <Search size={15} style={{ position: "absolute", left: 10, color: "var(--text-muted)" }} />
+              <input
+                className="input"
+                style={{ paddingLeft: 32 }}
+                placeholder="Search products, invoices, suppliers..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </div>
+            {searchResults && (
+              <div className="search-dropdown">
+                {searchResults.products.length === 0 &&
+                searchResults.invoices.length === 0 &&
+                searchResults.parties.length === 0 ? (
+                  <div style={{ padding: 10, fontSize: 13, color: "var(--text-muted)" }}>No matches found.</div>
+                ) : (
+                  <>
+                    {searchResults.products.map((p) => (
+                      <div
+                        key={p.id}
+                        style={{ padding: "6px 8px", borderRadius: 8, cursor: "pointer", fontSize: 13 }}
+                        onClick={() => {
+                          setSearchQuery("");
+                          navigate("/inventory");
+                        }}
+                      >
+                        <strong>Product:</strong> {p.name} ({p.stock_qty} in stock)
+                      </div>
+                    ))}
+                    {searchResults.invoices.map((i) => (
+                      <div
+                        key={i.id}
+                        style={{ padding: "6px 8px", borderRadius: 8, cursor: "pointer", fontSize: 13 }}
+                        onClick={() => {
+                          setSearchQuery("");
+                          navigate("/orders");
+                        }}
+                      >
+                        <strong>Order:</strong> {i.invoice_number} · {i.total} ({i.status})
+                      </div>
+                    ))}
+                    {searchResults.parties.map((pt) => (
+                      <div
+                        key={pt.id}
+                        style={{ padding: "6px 8px", borderRadius: 8, cursor: "pointer", fontSize: 13 }}
+                        onClick={() => {
+                          setSearchQuery("");
+                          navigate("/parties");
+                        }}
+                      >
+                        <strong>{pt.party_type}:</strong> {pt.name}
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span className={`badge ${isOnline ? "badge-success" : "badge-danger"}`} title="Connection Status">
+              {isOnline ? <Wifi size={12} /> : <WifiOff size={12} />} {isOnline ? "Online" : "Offline"}
+            </span>
+
+            <div style={{ position: "relative" }}>
+              <button
+                className="btn btn-secondary"
+                onClick={() => setShowNotifDrawer((v) => !v)}
+                style={{ position: "relative", padding: "8px 10px" }}
+                title="Notifications"
+              >
+                <Bell size={16} />
+                {unreadCount > 0 && (
+                  <span
+                    style={{
+                      position: "absolute",
+                      top: -4,
+                      right: -4,
+                      background: "var(--danger)",
+                      color: "#fff",
+                      fontSize: 10,
+                      borderRadius: 999,
+                      padding: "1px 5px",
+                      fontWeight: 700,
+                    }}
+                  >
+                    {unreadCount}
+                  </span>
+                )}
+              </button>
+
+              {showNotifDrawer && (
+                <div className="search-dropdown" style={{ right: 0, left: "auto", width: 320 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "4px 6px 8px" }}>
+                    <strong style={{ fontSize: 13 }}>Notifications</strong>
+                    <button className="btn btn-secondary" style={{ padding: "3px 8px", fontSize: 11 }} onClick={markAllRead}>
+                      Mark all read
+                    </button>
+                  </div>
+                  {notifications.length === 0 ? (
+                    <div style={{ padding: 12, fontSize: 12, color: "var(--text-muted)" }}>No notifications yet.</div>
+                  ) : (
+                    notifications.slice(0, 12).map((n) => (
+                      <div
+                        key={n.id}
+                        style={{
+                          padding: 8,
+                          borderRadius: 8,
+                          marginBottom: 4,
+                          background: n.is_read ? "transparent" : "var(--primary-soft)",
+                          fontSize: 12,
+                        }}
+                      >
+                        <div style={{ fontWeight: 700 }}>{n.title}</div>
+                        <div style={{ color: "var(--text-muted)" }}>{n.message}</div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+
+            {user.app_lock_enabled && (
+              <button className="btn btn-secondary" onClick={lockApp} style={{ padding: "8px 10px" }} title="Lock App">
+                <Lock size={16} />
+              </button>
+            )}
+
             <select
               className="select"
-              style={{ width: 210 }}
+              style={{ width: 185 }}
               value={activeStore.store_id}
               onChange={(e) => setActiveStoreId(e.target.value)}
             >
@@ -96,10 +385,17 @@ function AppShell() {
         <main className="page-content">
           <Routes>
             <Route path="/" element={<PosCheckoutPage />} />
+            <Route path="/orders" element={<OrdersHistoryPage />} />
             <Route path="/inventory" element={<InventoryPage />} />
-            <Route path="/ai-restock" element={<AiRestockPage />} />
-            <Route path="/reports" element={<InvoicesReportsPage />} />
+            <Route path="/stock" element={<StockOperationsPage />} />
+            <Route path="/parties" element={<PartiesPage />} />
             <Route path="/staff" element={<StaffSettingsPage />} />
+            <Route path="/accounting" element={<AccountingPage />} />
+            <Route path="/reports" element={<InvoicesReportsPage />} />
+            <Route path="/ai-restock" element={<AiRestockPage />} />
+            <Route path="/activity" element={<ActivitySearchPage />} />
+            <Route path="/sync" element={<SyncDevicesPage />} />
+            <Route path="/settings" element={<SettingsSupportPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </main>

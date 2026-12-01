@@ -1,0 +1,131 @@
+import { Activity, ChevronLeft, ChevronRight, Monitor } from "lucide-react";
+import { useEffect, useState } from "react";
+import { apiFetch, AuditEventItem } from "../api/client";
+import { useAuth } from "../context/AuthContext";
+
+interface AuditPageResponse {
+  page: number;
+  limit: number;
+  total: number;
+  items: AuditEventItem[];
+}
+
+export function ActivitySearchPage() {
+  const { activeStore } = useAuth();
+  const [page, setPage] = useState(1);
+  const [deviceFilter, setDeviceFilter] = useState("");
+  const [data, setData] = useState<AuditPageResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadFeed = async (targetPage: number, dev: string) => {
+    if (!activeStore) return;
+    try {
+      const qs = new URLSearchParams({ page: String(targetPage), limit: "15" });
+      if (dev.trim()) qs.set("device", dev.trim());
+      const res = await apiFetch<AuditPageResponse>(`/stores/${activeStore.store_id}/audit?${qs.toString()}`);
+      setData(res);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  useEffect(() => {
+    void loadFeed(page, deviceFilter);
+  }, [activeStore?.store_id, page]);
+
+  if (!activeStore) return null;
+
+  const totalPages = data ? Math.max(1, Math.ceil(data.total / data.limit)) : 1;
+
+  return (
+    <div style={{ display: "grid", gap: 16 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+        <div>
+          <h2 style={{ margin: 0 }}>Activity Feed & Operational Audit</h2>
+          <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
+            Paginated cross-device activity feed and store-wide operational audit events.
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 8 }}>
+          <input
+            className="input"
+            style={{ width: 210 }}
+            placeholder="Filter by device name..."
+            value={deviceFilter}
+            onChange={(e) => setDeviceFilter(e.target.value)}
+          />
+          <button
+            className="btn btn-secondary"
+            onClick={() => {
+              setPage(1);
+              void loadFeed(1, deviceFilter);
+            }}
+          >
+            Filter
+          </button>
+        </div>
+      </div>
+
+      {error && <div className="badge badge-danger">{error}</div>}
+
+      <div className="card" style={{ padding: 0, overflowX: "auto" }}>
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Actor</th>
+              <th>Device</th>
+              <th>Action</th>
+              <th>Summary</th>
+            </tr>
+          </thead>
+          <tbody>
+            {!data || data.items.length === 0 ? (
+              <tr>
+                <td colSpan={5} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
+                  No audit events recorded yet. Perform actions in POS, Inventory, or Settings to see events here.
+                </td>
+              </tr>
+            ) : (
+              data.items.map((ev) => (
+                <tr key={ev.id}>
+                  <td style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                    {new Date(ev.created_at).toLocaleString()}
+                  </td>
+                  <td style={{ fontWeight: 600 }}>{ev.actor_name}</td>
+                  <td>
+                    <span className="badge badge-neutral">
+                      <Monitor size={11} style={{ marginRight: 4 }} />
+                      {ev.device_name}
+                    </span>
+                  </td>
+                  <td>
+                    <span className="badge badge-info">
+                      <Activity size={11} style={{ marginRight: 4 }} />
+                      {ev.action}
+                    </span>
+                  </td>
+                  <td>{ev.summary}</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
+          Showing page {page} of {totalPages} ({data?.total ?? 0} total events)
+        </div>
+        <div style={{ display: "flex", gap: 8 }}>
+          <button className="btn btn-secondary" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
+            <ChevronLeft size={15} /> Prev
+          </button>
+          <button className="btn btn-secondary" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
+            Next <ChevronRight size={15} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

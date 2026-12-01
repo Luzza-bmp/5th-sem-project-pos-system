@@ -1,17 +1,33 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Sparkles, X } from "lucide-react";
+import { Bot, Check, FileSearch, Send, Sparkles, X } from "lucide-react";
 import { useState } from "react";
 import { apiFetch, Product, RestockBatch } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+
+interface ExtractedItem {
+  raw_line: string;
+  matched_product_id: string | null;
+  name: string;
+  qty: number;
+  unit_price: number;
+  requires_review: boolean;
+}
 
 export function AiRestockPage() {
   const { activeStore } = useAuth();
   const queryClient = useQueryClient();
   const storeId = activeStore?.store_id ?? "";
 
+  const [tab, setTab] = useState<"restock" | "assistant" | "extract">("restock");
   const [instruction, setInstruction] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [resolveChoice, setResolveChoice] = useState<Record<string, string>>({});
+
+  const [question, setQuestion] = useState("");
+  const [qaHistory, setQaHistory] = useState<Array<{ q: string; a: string; tools: string[] }>>([]);
+
+  const [rawBillText, setRawBillText] = useState("2x Wai Wai Noodles 20\n1x Basmati Rice 5kg 1150");
+  const [extractedItems, setExtractedItems] = useState<ExtractedItem[]>([]);
+  const [extractMsg, setExtractMsg] = useState<string | null>(null);
 
   const { data: batches = [] } = useQuery({
     queryKey: ["restock-batches", storeId],
@@ -41,220 +57,271 @@ export function AiRestockPage() {
 
   const resolveMutation = useMutation({
     mutationFn: ({ batchId, lineId, productId }: { batchId: string; lineId: string; productId: string }) =>
-      apiFetch<RestockBatch>(`/stores/${storeId}/restock/batches/${batchId}/lines/${lineId}/resolve`, {
+      apiFetch(`/stores/${storeId}/restock/batches/${batchId}/lines/${lineId}/resolve`, {
         method: "POST",
         body: JSON.stringify({ product_id: productId }),
       }),
-    onSuccess: () => {
-      setErrorMsg(null);
-      void queryClient.invalidateQueries({ queryKey: ["restock-batches", storeId] });
-    },
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["restock-batches", storeId] }),
     onError: (e: Error) => setErrorMsg(e.message),
   });
 
   const reviewMutation = useMutation({
-    mutationFn: ({ batchId, decisions }: { batchId: string; decisions: { line_id: string; action: "approve" | "reject" }[] }) =>
-      apiFetch<RestockBatch>(`/stores/${storeId}/restock/batches/${batchId}/review`, {
+    mutationFn: ({ batchId, approveIds, rejectIds }: { batchId: string; approveIds: string[]; rejectIds: string[] }) =>
+      apiFetch(`/stores/${storeId}/restock/batches/${batchId}/review`, {
         method: "POST",
-        body: JSON.stringify({ decisions }),
+        body: JSON.stringify({ approve_line_ids: approveIds, reject_line_ids: rejectIds }),
       }),
     onSuccess: () => {
-      setErrorMsg(null);
       void queryClient.invalidateQueries({ queryKey: ["restock-batches", storeId] });
       void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
-      void queryClient.invalidateQueries({ queryKey: ["summary", storeId] });
     },
     onError: (e: Error) => setErrorMsg(e.message),
   });
 
+  const handleAsk = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!question.trim()) return;
+    setErrorMsg(null);
+    try {
+      const res = await apiFetch<{ answer: string; tools_used: string[] }>(`/stores/${storeId}/ai/ask`, {
+        method: "POST",
+        body: JSON.stringify({ question }),
+      });
+      setQaHistory((prev) => [{ q: question, a: res.answer, tools: res.tools_used }, ...prev]);
+      setQuestion("");
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  };
+
+  const handleExtract = async () => {
+    setErrorMsg(null);
+    setExtractMsg(null);
+    try {
+      const res = await apiFetch<{ items: ExtractedItem[]; note: string }>(`/stores/${storeId}/ai/extract-transaction`, {
+        method: "POST",
+        body: JSON.stringify({ raw_text: rawBillText }),
+      });
+      setExtractedItems(res.items);
+      setExtractMsg(res.note);
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  };
+
   return (
-    <div style={{ display: "grid", gap: 20 }}>
-      <div className="card">
-        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-          <Sparkles size={18} color="var(--primary)" />
-          <h2 style={{ margin: 0, fontSize: 18 }}>AI Inventory Restocking Assistant</h2>
-        </div>
-        <p style={{ margin: "0 0 14px", fontSize: 13, color: "var(--text-muted)" }}>
-          Type restock instructions in plain language. Groq + RapidFuzz will propose matches within{" "}
-          <strong>{activeStore?.store_name}</strong> only. Nothing changes in inventory until you approve it.
-        </p>
-
-        {errorMsg && (
-          <div className="badge badge-danger" style={{ width: "100%", padding: "10px 12px", borderRadius: 10, marginBottom: 12 }}>
-            {errorMsg}
-          </div>
-        )}
-
-        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-          <input
-            className="input"
-            style={{ flex: 1, minWidth: 260 }}
-            placeholder='e.g., "Add 20 Wai Wai Noodles, 15 Dairy Milk and 10 Coke 500ml"'
-            value={instruction}
-            onChange={(e) => setInstruction(e.target.value)}
-          />
-          <button
-            className="btn btn-primary"
-            disabled={!instruction.trim() || proposeMutation.isPending}
-            onClick={() => proposeMutation.mutate()}
-          >
-            <Sparkles size={16} />
-            {proposeMutation.isPending ? "Analyzing..." : "Generate Restock Proposal"}
-          </button>
+    <div style={{ display: "grid", gap: 18 }}>
+      <div>
+        <h2 style={{ margin: 0 }}>AI Assistant & Restocking</h2>
+        <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
+          Store-data Q&A, how-to guidance, transaction extraction with human review, and AI restock approvals.
         </div>
       </div>
 
-      {batches.map((batch) => {
-        const pendingLines = batch.lines.filter((l) => l.status === "pending");
-        return (
-          <div key={batch.id} className="card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "start", gap: 12, marginBottom: 12 }}>
-              <div>
-                <div style={{ fontWeight: 700, fontSize: 15 }}>"{batch.instruction_text}"</div>
-                <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
-                  Parser: <strong>{batch.ai_provider}</strong> · {new Date(batch.created_at).toLocaleString()}
+      <div className="tabs">
+        <button className={`tab-btn ${tab === "restock" ? "active" : ""}`} onClick={() => setTab("restock")}>
+          AI Restocking
+        </button>
+        <button className={`tab-btn ${tab === "assistant" ? "active" : ""}`} onClick={() => setTab("assistant")}>
+          Store Q&A & Guide
+        </button>
+        <button className={`tab-btn ${tab === "extract" ? "active" : ""}`} onClick={() => setTab("extract")}>
+          Transaction Extraction (Review)
+        </button>
+      </div>
+
+      {errorMsg && <div className="badge badge-danger">{errorMsg}</div>}
+
+      {tab === "restock" && (
+        <>
+          <section className="card" style={{ padding: 20 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 17, marginBottom: 6 }}>
+              <Sparkles size={18} color="var(--primary)" /> AI Restocking Assistant
+            </div>
+            <p style={{ margin: "0 0 14px", fontSize: 13, color: "var(--text-muted)" }}>
+              Describe incoming stock in plain language. Every proposed line requires human approval.
+            </p>
+            <div style={{ display: "grid", gap: 10 }}>
+              <textarea
+                className="input"
+                rows={3}
+                placeholder='e.g. "Received 24 pcs Wai Wai Noodles and 12 packs Dairy Milk"'
+                value={instruction}
+                onChange={(e) => setInstruction(e.target.value)}
+              />
+              <button
+                className="btn btn-primary"
+                style={{ width: "fit-content" }}
+                disabled={!instruction.trim() || proposeMutation.isPending}
+                onClick={() => proposeMutation.mutate()}
+              >
+                <Send size={15} /> {proposeMutation.isPending ? "Parsing..." : "Propose Restock Batch"}
+              </button>
+            </div>
+          </section>
+
+          {batches.map((batch) => {
+            const approvableIds = batch.lines
+              .filter((l) => l.status === "pending" && l.matched_product_id)
+              .map((l) => l.id);
+            return (
+              <section key={batch.id} className="card" style={{ padding: 18 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+                  <div>
+                    <div style={{ fontWeight: 700 }}>{batch.instruction_text}</div>
+                    <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                      Provider: {batch.ai_provider} · Status: {batch.status}
+                    </div>
+                  </div>
+                  {approvableIds.length > 0 && (
+                    <button
+                      className="btn btn-primary"
+                      onClick={() => reviewMutation.mutate({ batchId: batch.id, approveIds: approvableIds, rejectIds: [] })}
+                    >
+                      Approve All ({approvableIds.length})
+                    </button>
+                  )}
+                </div>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Parsed Item</th>
+                      <th>Qty</th>
+                      <th>Matched Product</th>
+                      <th>Status</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {batch.lines.map((line) => (
+                      <tr key={line.id}>
+                        <td>{line.raw_item_name}</td>
+                        <td style={{ fontWeight: 700 }}>+{line.requested_qty}</td>
+                        <td>
+                          {line.matched_product_name ? (
+                            line.matched_product_name
+                          ) : (
+                            <select
+                              className="select"
+                              defaultValue=""
+                              onChange={(e) => {
+                                if (e.target.value) {
+                                  resolveMutation.mutate({ batchId: batch.id, lineId: line.id, productId: e.target.value });
+                                }
+                              }}
+                            >
+                              <option value="">Select product to match...</option>
+                              {products.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.name}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </td>
+                        <td>
+                          <span className={`badge ${line.status === "approved" ? "badge-success" : "badge-warning"}`}>
+                            {line.status}
+                          </span>
+                        </td>
+                        <td>
+                          {line.status === "pending" && (
+                            <div style={{ display: "flex", gap: 6 }}>
+                              <button
+                                className="btn btn-secondary"
+                                style={{ padding: "5px 8px" }}
+                                onClick={() => reviewMutation.mutate({ batchId: batch.id, approveIds: [line.id], rejectIds: [] })}
+                              >
+                                <Check size={13} />
+                              </button>
+                              <button
+                                className="btn btn-secondary"
+                                style={{ padding: "5px 8px" }}
+                                onClick={() => reviewMutation.mutate({ batchId: batch.id, approveIds: [], rejectIds: [line.id] })}
+                              >
+                                <X size={13} />
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </section>
+            );
+          })}
+        </>
+      )}
+
+      {tab === "assistant" && (
+        <div className="card" style={{ padding: 20, display: "grid", gap: 14 }}>
+          <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
+            <Bot size={18} color="var(--primary)" /> Store Data Q&A & How-To Guide
+          </div>
+          <form style={{ display: "flex", gap: 8 }} onSubmit={handleAsk}>
+            <input
+              className="input"
+              placeholder="Ask about low stock, total sales, or how to import CSV / process returns..."
+              value={question}
+              onChange={(e) => setQuestion(e.target.value)}
+            />
+            <button className="btn btn-primary" type="submit">
+              Ask AI
+            </button>
+          </form>
+          <div style={{ display: "grid", gap: 10 }}>
+            {qaHistory.map((item, idx) => (
+              <div key={idx} style={{ padding: 12, background: "var(--surface-subtle)", borderRadius: 10 }}>
+                <div style={{ fontWeight: 700, marginBottom: 4 }}>Q: {item.q}</div>
+                <div style={{ fontSize: 14 }}>{item.a}</div>
+                <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
+                  Read-only tools: {item.tools.join(", ")}
                 </div>
               </div>
-              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                <span className={`badge ${batch.status === "approved" ? "badge-success" : batch.status === "rejected" ? "badge-danger" : "badge-warning"}`}>
-                  {batch.status}
-                </span>
-                {pendingLines.length > 0 && (
-                  <button
-                    className="btn btn-success"
-                    style={{ padding: "6px 12px", fontSize: 12 }}
-                    disabled={reviewMutation.isPending}
-                    onClick={() =>
-                      reviewMutation.mutate({
-                        batchId: batch.id,
-                        decisions: pendingLines.map((l) => ({ line_id: l.id, action: "approve" })),
-                      })
-                    }
-                  >
-                    Approve All Matched ({pendingLines.length})
-                  </button>
-                )}
-              </div>
-            </div>
+            ))}
+          </div>
+        </div>
+      )}
 
+      {tab === "extract" && (
+        <div className="card" style={{ padding: 20, display: "grid", gap: 14 }}>
+          <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
+            <FileSearch size={18} color="var(--primary)" /> Bill / Receipt Transaction Extraction
+          </div>
+          <textarea className="input" rows={4} value={rawBillText} onChange={(e) => setRawBillText(e.target.value)} />
+          <button className="btn btn-primary" style={{ width: "fit-content" }} onClick={handleExtract}>
+            Extract Transaction Info
+          </button>
+          {extractMsg && <div className="badge badge-info">{extractMsg}</div>}
+          {extractedItems.length > 0 && (
             <table className="table">
               <thead>
                 <tr>
-                  <th>Requested Item</th>
+                  <th>Extracted Item</th>
                   <th>Qty</th>
-                  <th>Matched Store Product</th>
-                  <th>Confidence</th>
-                  <th>Status</th>
-                  <th>Review</th>
+                  <th>Unit Price</th>
+                  <th>Review Status</th>
                 </tr>
               </thead>
               <tbody>
-                {batch.lines.map((line) => (
-                  <tr key={line.id}>
-                    <td style={{ fontWeight: 600 }}>{line.raw_item_name}</td>
-                    <td style={{ fontWeight: 700 }}>+{line.requested_qty}</td>
+                {extractedItems.map((it, idx) => (
+                  <tr key={idx}>
+                    <td style={{ fontWeight: 600 }}>{it.name}</td>
+                    <td>{it.qty}</td>
+                    <td>{it.unit_price.toFixed(2)}</td>
                     <td>
-                      {line.matched_product_name ? (
-                        <span>{line.matched_product_name}</span>
-                      ) : line.status === "unmatched" ? (
-                        <div style={{ display: "flex", gap: 6 }}>
-                          <select
-                            className="select"
-                            style={{ maxWidth: 210 }}
-                            value={resolveChoice[line.id] ?? ""}
-                            onChange={(e) => setResolveChoice((prev) => ({ ...prev, [line.id]: e.target.value }))}
-                          >
-                            <option value="">Select store product...</option>
-                            {products.map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.name} ({p.stock_qty} {p.unit_type})
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            className="btn btn-secondary"
-                            style={{ padding: "6px 10px", fontSize: 12 }}
-                            disabled={!resolveChoice[line.id]}
-                            onClick={() =>
-                              resolveMutation.mutate({
-                                batchId: batch.id,
-                                lineId: line.id,
-                                productId: resolveChoice[line.id],
-                              })
-                            }
-                          >
-                            Link
-                          </button>
-                        </div>
-                      ) : (
-                        <span style={{ color: "var(--text-muted)" }}>Unmatched</span>
-                      )}
-                    </td>
-                    <td>{line.match_confidence.toFixed(0)}%</td>
-                    <td>
-                      <span
-                        className={`badge ${
-                          line.status === "approved"
-                            ? "badge-success"
-                            : line.status === "rejected" || line.status === "unmatched"
-                            ? "badge-danger"
-                            : "badge-warning"
-                        }`}
-                      >
-                        {line.status}
+                      <span className={`badge ${it.requires_review ? "badge-warning" : "badge-success"}`}>
+                        {it.requires_review ? "Needs Manual Match" : "Matched to Catalog"}
                       </span>
-                    </td>
-                    <td>
-                      {line.status === "pending" && (
-                        <div style={{ display: "flex", gap: 6 }}>
-                          <button
-                            className="btn btn-success"
-                            style={{ padding: "5px 9px" }}
-                            onClick={() =>
-                              reviewMutation.mutate({
-                                batchId: batch.id,
-                                decisions: [{ line_id: line.id, action: "approve" }],
-                              })
-                            }
-                          >
-                            <Check size={14} />
-                          </button>
-                          <button
-                            className="btn btn-danger"
-                            style={{ padding: "5px 9px" }}
-                            onClick={() =>
-                              reviewMutation.mutate({
-                                batchId: batch.id,
-                                decisions: [{ line_id: line.id, action: "reject" }],
-                              })
-                            }
-                          >
-                            <X size={14} />
-                          </button>
-                        </div>
-                      )}
-                      {line.status === "unmatched" && (
-                        <button
-                          className="btn btn-secondary"
-                          style={{ padding: "5px 9px", fontSize: 12 }}
-                          onClick={() =>
-                            reviewMutation.mutate({
-                              batchId: batch.id,
-                              decisions: [{ line_id: line.id, action: "reject" }],
-                            })
-                          }
-                        >
-                          Dismiss
-                        </button>
-                      )}
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
-        );
-      })}
+          )}
+        </div>
+      )}
     </div>
   );
 }

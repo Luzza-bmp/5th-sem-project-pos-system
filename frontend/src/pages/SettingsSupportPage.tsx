@@ -1,0 +1,275 @@
+import { LifeBuoy, Lock, Mail, Palette, Save, Store as StoreIcon } from "lucide-react";
+import { useEffect, useState } from "react";
+import { apiFetch, SupportTicket } from "../api/client";
+import { useAuth } from "../context/AuthContext";
+
+const COLOR_PRESETS = ["#FF8E00", "#1E88E5", "#2E7D32", "#8E24AA", "#D81B60", "#00897B"];
+
+export function SettingsSupportPage() {
+  const { user, activeStore, refreshSession, lockApp } = useAuth();
+  const [storeName, setStoreName] = useState(activeStore?.store_name || "");
+  const [themeColor, setThemeColor] = useState(activeStore?.theme_color || "#FF8E00");
+  const [supportEmail, setSupportEmail] = useState(activeStore?.support_email || "support@pasaley.np");
+  const [storePhotoUrl, setStorePhotoUrl] = useState(activeStore?.store_photo_url || "");
+  const [currencyCode, setCurrencyCode] = useState(activeStore?.currency_code || "NPR");
+
+  const [fullName, setFullName] = useState(user?.full_name || "");
+  const [phone, setPhone] = useState(user?.phone || "");
+
+  const [pin, setPin] = useState("");
+  const [appLockEnabled, setAppLockEnabled] = useState(Boolean(user?.app_lock_enabled));
+
+  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [ticketSubject, setTicketSubject] = useState("");
+  const [ticketCategory, setTicketCategory] = useState<"bug" | "billing" | "feature" | "other">("bug");
+  const [ticketDesc, setTicketDesc] = useState("");
+
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!activeStore) return;
+    setStoreName(activeStore.store_name);
+    setThemeColor(activeStore.theme_color);
+    setSupportEmail(activeStore.support_email || "support@pasaley.np");
+    setStorePhotoUrl(activeStore.store_photo_url || "");
+    setCurrencyCode(activeStore.currency_code);
+    apiFetch<SupportTicket[]>(`/stores/${activeStore.store_id}/support/tickets`)
+      .then(setTickets)
+      .catch(() => {});
+  }, [activeStore?.store_id]);
+
+  if (!activeStore || !user) return null;
+
+  const handleSaveStore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setMessage(null);
+    try {
+      await apiFetch(`/stores/${activeStore.store_id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          name: storeName,
+          theme_color: themeColor,
+          support_email: supportEmail,
+          store_photo_url: storePhotoUrl || null,
+          currency_code: currencyCode,
+        }),
+      });
+      await refreshSession();
+      setMessage("Store settings & color preferences saved.");
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setMessage(null);
+    try {
+      await apiFetch("/auth/profile", {
+        method: "PATCH",
+        body: JSON.stringify({ full_name: fullName, phone: phone || null }),
+      });
+      await refreshSession();
+      setMessage("Profile updated.");
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleSavePin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setMessage(null);
+    try {
+      await apiFetch("/auth/pin", {
+        method: "POST",
+        body: JSON.stringify({ pin: pin || undefined, app_lock_enabled: appLockEnabled }),
+      });
+      setPin("");
+      await refreshSession();
+      setMessage("PIN & App Lock preferences updated.");
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleSubmitTicket = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setMessage(null);
+    try {
+      const created = await apiFetch<SupportTicket>(`/stores/${activeStore.store_id}/support/tickets`, {
+        method: "POST",
+        body: JSON.stringify({
+          subject: ticketSubject,
+          category: ticketCategory,
+          description: ticketDesc,
+        }),
+      });
+      setTickets((prev) => [created, ...prev]);
+      setTicketSubject("");
+      setTicketDesc("");
+      setMessage("Issue report submitted to support.");
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  return (
+    <div style={{ display: "grid", gap: 18 }}>
+      <div>
+        <h2 style={{ margin: 0 }}>Settings, Security & Support</h2>
+        <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
+          Store settings, photo & color preferences, PIN application lock, support email, and issue reporting.
+        </div>
+      </div>
+
+      {error && <div className="badge badge-danger">{error}</div>}
+      {message && <div className="badge badge-success">{message}</div>}
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 16 }}>
+        <form className="card" style={{ padding: 18, display: "grid", gap: 10 }} onSubmit={handleSaveStore}>
+          <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
+            <StoreIcon size={17} /> Store Settings & Photo
+          </div>
+          <input className="input" placeholder="Store Name" value={storeName} onChange={(e) => setStoreName(e.target.value)} required />
+          <input className="input" placeholder="Store Photo URL (https://...)" value={storePhotoUrl} onChange={(e) => setStorePhotoUrl(e.target.value)} />
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 110px", gap: 8 }}>
+            <input className="input" placeholder="Support Email" value={supportEmail} onChange={(e) => setSupportEmail(e.target.value)} />
+            <select className="select" value={currencyCode} onChange={(e) => setCurrencyCode(e.target.value)}>
+              <option value="NPR">NPR</option>
+              <option value="USD">USD</option>
+              <option value="INR">INR</option>
+            </select>
+          </div>
+
+          <div style={{ fontSize: 13, fontWeight: 600, display: "flex", alignItems: "center", gap: 6, marginTop: 4 }}>
+            <Palette size={15} /> Color Preference
+          </div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            {COLOR_PRESETS.map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => setThemeColor(c)}
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: "50%",
+                  background: c,
+                  border: themeColor === c ? "3px solid #18181b" : "2px solid #fff",
+                  cursor: "pointer",
+                }}
+              />
+            ))}
+            <input
+              type="color"
+              value={themeColor}
+              onChange={(e) => setThemeColor(e.target.value)}
+              style={{ width: 36, height: 28, border: "none", background: "transparent", cursor: "pointer" }}
+            />
+          </div>
+
+          <button className="btn btn-primary" type="submit" disabled={activeStore.role !== "owner"}>
+            <Save size={15} /> {activeStore.role === "owner" ? "Save Store Settings" : "Owner Only"}
+          </button>
+        </form>
+
+        <div style={{ display: "grid", gap: 16 }}>
+          <form className="card" style={{ padding: 18, display: "grid", gap: 10 }} onSubmit={handleSaveProfile}>
+            <div style={{ fontWeight: 700 }}>Owner / Staff Profile</div>
+            <input className="input" placeholder="Full Name" value={fullName} onChange={(e) => setFullName(e.target.value)} required />
+            <input className="input" placeholder="Phone Number" value={phone} onChange={(e) => setPhone(e.target.value)} />
+            <button className="btn btn-secondary" type="submit">
+              Update Profile
+            </button>
+          </form>
+
+          <form className="card" style={{ padding: 18, display: "grid", gap: 10 }} onSubmit={handleSavePin}>
+            <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
+              <Lock size={16} /> Application Lock & PIN Security
+            </div>
+            <input
+              className="input"
+              type="password"
+              placeholder="Set new 4-6 digit PIN"
+              value={pin}
+              onChange={(e) => setPin(e.target.value)}
+            />
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+              <input type="checkbox" checked={appLockEnabled} onChange={(e) => setAppLockEnabled(e.target.checked)} />
+              Enable Application Lock
+            </label>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button className="btn btn-primary" type="submit">
+                Save PIN Settings
+              </button>
+              {user.app_lock_enabled && (
+                <button className="btn btn-secondary" type="button" onClick={lockApp}>
+                  Lock Now
+                </button>
+              )}
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <div className="card" style={{ padding: 18 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
+          <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
+            <LifeBuoy size={17} /> Support & Issue Reporting
+          </div>
+          <a href={`mailto:${supportEmail}`} className="btn btn-secondary" style={{ textDecoration: "none", fontSize: 13 }}>
+            <Mail size={14} /> Email {supportEmail}
+          </a>
+        </div>
+
+        <form style={{ display: "grid", gap: 10, marginBottom: 16 }} onSubmit={handleSubmitTicket}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 160px", gap: 10 }}>
+            <input
+              className="input"
+              placeholder="Issue Subject"
+              value={ticketSubject}
+              onChange={(e) => setTicketSubject(e.target.value)}
+              required
+            />
+            <select className="select" value={ticketCategory} onChange={(e) => setTicketCategory(e.target.value as any)}>
+              <option value="bug">Bug Report</option>
+              <option value="billing">Billing</option>
+              <option value="feature">Feature Request</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+          <textarea
+            className="input"
+            rows={3}
+            placeholder="Describe the issue..."
+            value={ticketDesc}
+            onChange={(e) => setTicketDesc(e.target.value)}
+            required
+          />
+          <button className="btn btn-primary" type="submit" style={{ width: "fit-content" }}>
+            Submit Issue Report
+          </button>
+        </form>
+
+        {tickets.length > 0 && (
+          <div style={{ display: "grid", gap: 8 }}>
+            {tickets.map((t) => (
+              <div key={t.id} style={{ padding: 10, border: "1px solid var(--border)", borderRadius: 10, fontSize: 13 }}>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <strong>{t.subject}</strong>
+                  <span className="badge badge-info">{t.status}</span>
+                </div>
+                <div style={{ color: "var(--text-muted)", marginTop: 4 }}>{t.description}</div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

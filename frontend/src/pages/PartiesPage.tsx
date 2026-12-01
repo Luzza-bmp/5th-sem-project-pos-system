@@ -1,0 +1,178 @@
+import { Plus, Truck, UserCheck } from "lucide-react";
+import { useEffect, useState } from "react";
+import { apiFetch, Party } from "../api/client";
+import { useAuth } from "../context/AuthContext";
+
+export function PartiesPage() {
+  const { activeStore } = useAuth();
+  const [parties, setParties] = useState<Party[]>([]);
+  const [tab, setTab] = useState<"supplier" | "customer">("supplier");
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
+  const [openingBalance, setOpeningBalance] = useState("0");
+  const [receivable, setReceivable] = useState("0");
+  const [payable, setPayable] = useState("0");
+  const [error, setError] = useState<string | null>(null);
+
+  const loadParties = async () => {
+    if (!activeStore) return;
+    try {
+      const data = await apiFetch<Party[]>(`/stores/${activeStore.store_id}/parties`);
+      setParties(data);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  useEffect(() => {
+    void loadParties();
+  }, [activeStore?.store_id]);
+
+  if (!activeStore) return null;
+
+  const filtered = parties.filter((p) => p.party_type === tab);
+  const totalReceivable = parties.reduce((s, p) => s + Number(p.receivable_balance), 0);
+  const totalPayable = parties.reduce((s, p) => s + Number(p.payable_balance), 0);
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      await apiFetch(`/stores/${activeStore.store_id}/parties`, {
+        method: "POST",
+        body: JSON.stringify({
+          party_type: tab,
+          name,
+          phone: phone || null,
+          email: email || null,
+          opening_balance: Number(openingBalance) || 0,
+          receivable_balance: Number(receivable) || 0,
+          payable_balance: Number(payable) || 0,
+        }),
+      });
+      setName("");
+      setPhone("");
+      setEmail("");
+      setOpeningBalance("0");
+      setReceivable("0");
+      setPayable("0");
+      await loadParties();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const settleBalance = async (party: Party, field: "receivable_balance" | "payable_balance") => {
+    try {
+      await apiFetch(`/stores/${activeStore.store_id}/parties/${party.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ [field]: 0 }),
+      });
+      await loadParties();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  return (
+    <div style={{ display: "grid", gap: 16 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+        <div>
+          <h2 style={{ margin: 0 }}>Suppliers & Customers</h2>
+          <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
+            Manage supplier profiles, opening balances, customer receivables, and supplier payables.
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 10 }}>
+          <div className="card" style={{ padding: "10px 16px" }}>
+            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>Customer Receivables</div>
+            <div style={{ fontWeight: 800, color: "var(--success)" }}>
+              {activeStore.currency_code} {totalReceivable.toFixed(2)}
+            </div>
+          </div>
+          <div className="card" style={{ padding: "10px 16px" }}>
+            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>Supplier Payables</div>
+            <div style={{ fontWeight: 800, color: "var(--danger)" }}>
+              {activeStore.currency_code} {totalPayable.toFixed(2)}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="tabs">
+        <button className={`tab-btn ${tab === "supplier" ? "active" : ""}`} onClick={() => setTab("supplier")}>
+          <Truck size={14} style={{ marginRight: 6, verticalAlign: "middle" }} /> Suppliers
+        </button>
+        <button className={`tab-btn ${tab === "customer" ? "active" : ""}`} onClick={() => setTab("customer")}>
+          <UserCheck size={14} style={{ marginRight: 6, verticalAlign: "middle" }} /> Customers
+        </button>
+      </div>
+
+      {error && <div className="badge badge-danger">{error}</div>}
+
+      <form className="card" style={{ padding: 16, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 10 }} onSubmit={handleCreate}>
+        <input className="input" placeholder={`${tab === "supplier" ? "Supplier" : "Customer"} Name`} value={name} onChange={(e) => setName(e.target.value)} required />
+        <input className="input" placeholder="Phone" value={phone} onChange={(e) => setPhone(e.target.value)} />
+        <input className="input" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} />
+        <input className="input" type="number" step="0.01" placeholder="Opening Balance" value={openingBalance} onChange={(e) => setOpeningBalance(e.target.value)} />
+        {tab === "customer" ? (
+          <input className="input" type="number" step="0.01" placeholder="Receivable" value={receivable} onChange={(e) => setReceivable(e.target.value)} />
+        ) : (
+          <input className="input" type="number" step="0.01" placeholder="Payable" value={payable} onChange={(e) => setPayable(e.target.value)} />
+        )}
+        <button className="btn btn-primary" type="submit">
+          <Plus size={15} /> Add {tab === "supplier" ? "Supplier" : "Customer"}
+        </button>
+      </form>
+
+      <div className="card" style={{ padding: 0, overflowX: "auto" }}>
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Contact</th>
+              <th>Opening Balance</th>
+              <th>{tab === "customer" ? "Receivable" : "Payable"}</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {filtered.length === 0 ? (
+              <tr>
+                <td colSpan={5} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
+                  No {tab}s added yet.
+                </td>
+              </tr>
+            ) : (
+              filtered.map((p) => (
+                <tr key={p.id}>
+                  <td style={{ fontWeight: 700 }}>{p.name}</td>
+                  <td style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                    {p.phone || "—"} {p.email ? `· ${p.email}` : ""}
+                  </td>
+                  <td>
+                    {activeStore.currency_code} {Number(p.opening_balance).toFixed(2)}
+                  </td>
+                  <td style={{ fontWeight: 700 }}>
+                    {activeStore.currency_code}{" "}
+                    {Number(tab === "customer" ? p.receivable_balance : p.payable_balance).toFixed(2)}
+                  </td>
+                  <td>
+                    <button
+                      className="btn btn-secondary"
+                      style={{ padding: "5px 10px", fontSize: 12 }}
+                      onClick={() => settleBalance(p, tab === "customer" ? "receivable_balance" : "payable_balance")}
+                    >
+                      Mark Settled
+                    </button>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
