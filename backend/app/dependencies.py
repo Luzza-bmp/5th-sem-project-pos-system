@@ -1,3 +1,4 @@
+import json
 import uuid
 from dataclasses import dataclass
 from typing import Callable
@@ -23,25 +24,39 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "product:read",
         "product:write",
         "pos:checkout",
+        "orders:manage",
         "payment:verify",
         "ai:propose",
         "ai:approve",
         "reports:read",
+        "parties:read",
+        "parties:write",
+        "accounting:read",
+        "accounting:write",
+        "audit:read",
+        "devices:manage",
     },
     "manager": {
         "product:read",
         "product:write",
         "pos:checkout",
+        "orders:manage",
         "payment:verify",
         "ai:propose",
         "ai:approve",
         "reports:read",
+        "parties:read",
+        "parties:write",
+        "accounting:read",
+        "accounting:write",
+        "audit:read",
     },
     "cashier": {
         "product:read",
         "pos:checkout",
         "payment:verify",
         "reports:read",
+        "parties:read",
     },
 }
 
@@ -97,7 +112,14 @@ def require_permission(permission: str) -> Callable[..., StoreContext]:
                 detail="Access denied: you are not an active member of this store",
             )
 
-        allowed = ROLE_PERMISSIONS.get(membership.role, set())
+        allowed = set(ROLE_PERMISSIONS.get(membership.role, set()))
+        if membership.custom_permissions_json:
+            try:
+                custom = json.loads(membership.custom_permissions_json)
+                if isinstance(custom, list):
+                    allowed.update(str(p) for p in custom)
+            except ValueError:
+                pass
         if permission not in allowed:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

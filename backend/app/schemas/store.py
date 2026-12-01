@@ -1,3 +1,4 @@
+from decimal import Decimal
 import uuid
 from datetime import datetime
 from typing import Literal
@@ -11,6 +12,23 @@ class StoreCreateRequest(BaseModel):
     currency_code: str = Field(default="NPR", min_length=3, max_length=8)
     address: str | None = Field(default=None, max_length=255)
     phone: str | None = Field(default=None, max_length=40)
+    business_category: str | None = Field(default=None, max_length=100)
+    support_email: str | None = Field(default=None, max_length=255)
+    store_photo_url: str | None = None
+    setup_completed: bool = True
+
+
+class StoreUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=150)
+    theme_color: str | None = Field(default=None, pattern=r"^#[0-9A-Fa-f]{6}$")
+    currency_code: str | None = Field(default=None, min_length=3, max_length=8)
+    address: str | None = Field(default=None, max_length=255)
+    phone: str | None = Field(default=None, max_length=40)
+    business_category: str | None = Field(default=None, max_length=100)
+    support_email: str | None = Field(default=None, max_length=255)
+    store_photo_url: str | None = None
+    tax_rate: Decimal | None = Field(default=None, ge=0, le=100)
+    setup_completed: bool | None = None
 
 
 class StoreOut(BaseModel):
@@ -22,6 +40,12 @@ class StoreOut(BaseModel):
     currency_code: str
     address: str | None
     phone: str | None
+    workspace_type: str = "store"
+    setup_completed: bool = True
+    store_photo_url: str | None = None
+    support_email: str | None = None
+    business_category: str | None = None
+    tax_rate: Decimal = Decimal("0.00")
     created_at: datetime
 
 
@@ -32,12 +56,18 @@ class MemberOut(BaseModel):
     full_name: str
     role: str
     is_active: bool
+    permissions: list[str] = []
+    salary_amount: Decimal = Decimal("0.00")
+    salary_cycle: str = "monthly"
     created_at: datetime
 
 
 class MemberRoleUpdateRequest(BaseModel):
     role: Literal["owner", "manager", "cashier"]
     is_active: bool = True
+    custom_permissions: list[str] | None = None
+    salary_amount: Decimal | None = Field(default=None, ge=0)
+    salary_cycle: Literal["monthly", "weekly", "daily"] | None = None
 
 
 class InviteCreateRequest(BaseModel):

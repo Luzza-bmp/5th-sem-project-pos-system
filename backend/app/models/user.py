@@ -31,6 +31,11 @@ class User(Base):
 
     full_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    email_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    verification_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    phone: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    pin_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    app_lock_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     created_at: Mapped[DateTime] = mapped_column(
         DateTime(timezone=True),

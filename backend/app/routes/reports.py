@@ -1,12 +1,18 @@
+import csv
+import io
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
 from app.dependencies import StoreContext, require_permission
+from app.models.accounting import FinancialEntry
 from app.models.invoice import Invoice
 from app.models.product import Product
 from app.models.restock import RestockBatch
@@ -74,4 +80,178 @@ def get_store_summary(
         paid_invoices_count=paid_invoices_count,
         total_revenue=Decimal(str(total_revenue)).quantize(Decimal("0.01")),
         pending_restock_batches=pending_restock_batches,
+    )
+
+
+def _resolve_range(
+    period: Literal["daily", "weekly", "monthly", "yearly", "custom"],
+    start_date: str | None,
+    end_date: str | None,
+) -> tuple[datetime, datetime]:
+    now = datetime.now(timezone.utc)
+    if period == "custom" and start_date and end_date:
+        s = datetime.fromisoformat(start_date).replace(tzinfo=timezone.utc)
+        e = datetime.fromisoformat(end_date).replace(hour=23, minute=59, second=59, tzinfo=timezone.utc)
+        return s, e
+    if period == "daily":
+        return now.replace(hour=0, minute=0, second=0, microsecond=0), now
+    if period == "weekly":
+        return now - timedelta(days=7), now
+    if period == "yearly":
+        return now - timedelta(days=365), now
+    return now - timedelta(days=30), now
+
+
+@router.get("/analytics")
+def get_analytics_report(
+    period: Literal["daily", "weekly", "monthly", "yearly", "custom"] = Query(default="monthly"),
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
+    ctx: StoreContext = Depends(require_permission("reports:read")),
+    db: Session = Depends(get_db),
+):
+    start_dt, end_dt = _resolve_range(period, start_date, end_date)
+    invoices = (
+        db.query(Invoice)
+        .options(joinedload(Invoice.items))
+        .filter(
+            Invoice.store_id == ctx.store.id,
+            Invoice.created_at >= start_dt,
+            Invoice.created_at <= end_dt,
+        )
+        .order_by(Invoice.created_at.asc())
+        .all()
+    )
+
+    products = db.query(Product).filter(Product.store_id == ctx.store.id, Product.is_active.is_(True)).all()
+    product_cost_map = {p.id: p.cost_price for p in products}
+
+    paid_sales = [i for i in invoices if i.status == "paid" and i.order_type == "sale"]
+    paid_purchases = [i for i in invoices if i.status == "paid" and i.order_type == "purchase"]
+
+    total_sales = sum((float(i.total) for i in paid_sales), 0.0)
+    total_purchases = sum((float(i.total) for i in paid_purchases), 0.0)
+    total_discounts = sum((float(i.discount) for i in paid_sales), 0.0)
+
+    cogs = 0.0
+    for inv in paid_sales:
+        for it in inv.items:
+            cogs += float(product_cost_map.get(it.product_id, Decimal("0.00"))) * it.qty
+
+    entries = (
+        db.query(FinancialEntry)
+        .filter(
+            FinancialEntry.store_id == ctx.store.id,
+            FinancialEntry.entry_date >= start_dt,
+            FinancialEntry.entry_date <= end_dt,
+        )
+        .all()
+    )
+    other_income = sum((float(e.amount) for e in entries if e.entry_type == "income"), 0.0)
+    operating_expenses = sum((float(e.amount) for e in entries if e.entry_type == "expense"), 0.0)
+
+    gross_profit = total_sales - cogs
+    net_profit = gross_profit + other_income - operating_expenses
+
+    # Daily trend buckets
+    trend_map: dict[str, dict[str, float]] = {}
+    for inv in paid_sales:
+        day_key = inv.created_at.strftime("%Y-%m-%d")
+        bucket = trend_map.setdefault(day_key, {"date": day_key, "sales": 0.0, "orders": 0})
+        bucket["sales"] += float(inv.total)
+        bucket["orders"] += 1
+
+    # Payment breakdown
+    payment_breakdown: dict[str, float] = {}
+    for inv in paid_sales:
+        method = inv.payment_method or "cash"
+        payment_breakdown[method] = payment_breakdown.get(method, 0.0) + float(inv.total)
+
+    low_stock_items = [
+        {"id": str(p.id), "name": p.name, "stock_qty": p.stock_qty, "low_stock_threshold": p.low_stock_threshold}
+        for p in products
+        if p.stock_qty <= p.low_stock_threshold
+    ]
+    out_of_stock_items = [p for p in low_stock_items if p["stock_qty"] == 0]
+    inventory_value = sum(float(p.cost_price) * p.stock_qty for p in products)
+
+    return {
+        "period": period,
+        "start_date": start_dt.isoformat(),
+        "end_date": end_dt.isoformat(),
+        "currency_code": ctx.store.currency_code,
+        "kpis": {
+            "total_sales": round(total_sales, 2),
+            "total_purchases": round(total_purchases, 2),
+            "total_orders": len(invoices),
+            "paid_orders": len(paid_sales),
+            "cancelled_orders": len([i for i in invoices if i.status == "cancelled"]),
+            "returned_orders": len([i for i in invoices if i.status == "refunded"]),
+            "total_discounts": round(total_discounts, 2),
+            "average_order_value": round(total_sales / len(paid_sales), 2) if paid_sales else 0.0,
+            "inventory_value": round(inventory_value, 2),
+            "low_stock_count": len(low_stock_items),
+            "out_of_stock_count": len(out_of_stock_items),
+        },
+        "profit_breakdown": {
+            "gross_sales": round(total_sales, 2),
+            "cogs": round(cogs, 2),
+            "gross_profit": round(gross_profit, 2),
+            "other_income": round(other_income, 2),
+            "operating_expenses": round(operating_expenses, 2),
+            "net_profit": round(net_profit, 2),
+        },
+        "trends": list(trend_map.values()),
+        "payment_breakdown": [{"method": k, "amount": round(v, 2)} for k, v in payment_breakdown.items()],
+        "low_stock_items": low_stock_items,
+        "recent_orders": [
+            {
+                "id": str(i.id),
+                "invoice_number": i.invoice_number,
+                "order_type": i.order_type,
+                "customer_name": i.customer_name or "Walk-in",
+                "status": i.status,
+                "payment_method": i.payment_method,
+                "total": float(i.total),
+                "created_at": i.created_at.isoformat(),
+            }
+            for i in reversed(invoices[-25:])
+        ],
+    }
+
+
+@router.get("/export/csv")
+def export_report_csv(
+    period: Literal["daily", "weekly", "monthly", "yearly", "custom"] = Query(default="monthly"),
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
+    ctx: StoreContext = Depends(require_permission("reports:read")),
+    db: Session = Depends(get_db),
+):
+    start_dt, end_dt = _resolve_range(period, start_date, end_date)
+    invoices = (
+        db.query(Invoice)
+        .filter(Invoice.store_id == ctx.store.id, Invoice.created_at >= start_dt, Invoice.created_at <= end_dt)
+        .order_by(Invoice.created_at.desc())
+        .all()
+    )
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["Invoice Number", "Type", "Customer", "Status", "Payment Method", "Subtotal", "Discount", "Total", "Created At"])
+    for inv in invoices:
+        writer.writerow([
+            inv.invoice_number,
+            inv.order_type,
+            inv.customer_name or "Walk-in",
+            inv.status,
+            inv.payment_method,
+            str(inv.subtotal),
+            str(inv.discount),
+            str(inv.total),
+            inv.created_at.isoformat(),
+        ])
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="pasaley-report-{period}.csv"'},
     )

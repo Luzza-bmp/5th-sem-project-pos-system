@@ -19,8 +19,11 @@ const registerSchema = z.object({
 
 const storeSchema = z.object({
   name: z.string().min(2, "Store name must be at least 2 characters"),
+  business_category: z.string().optional(),
+  currency_code: z.string().min(3).max(8),
   address: z.string().optional(),
   phone: z.string().optional(),
+  support_email: z.string().optional(),
   theme_color: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
 });
 
@@ -29,6 +32,8 @@ export function AuthPage() {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [error, setError] = useState<string | null>(null);
   const [inviteToken, setInviteToken] = useState("");
+  const [verifyCode, setVerifyCode] = useState("");
+  const [verifyMessage, setVerifyMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const loginForm = useForm<z.infer<typeof loginSchema>>({
@@ -39,7 +44,7 @@ export function AuthPage() {
   });
   const storeForm = useForm<z.infer<typeof storeSchema>>({
     resolver: zodResolver(storeSchema),
-    defaultValues: { theme_color: "#FF8E00" },
+    defaultValues: { theme_color: "#FF8E00", currency_code: "NPR", business_category: "Retail & Grocery" },
   });
 
   const handleLogin = async (values: z.infer<typeof loginSchema>) => {
@@ -80,8 +85,41 @@ export function AuthPage() {
     try {
       await apiFetch("/stores", {
         method: "POST",
-        body: JSON.stringify({ ...values, currency_code: "NPR" }),
+        body: JSON.stringify({ ...values, setup_completed: true }),
       });
+      await refreshSession();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSendVerify = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      const res = await apiFetch<{ message: string; dev_code: string }>("/auth/resend-verification", {
+        method: "POST",
+      });
+      setVerifyMessage(`Code sent to ${user?.email} (Dev code: ${res.dev_code} or 123456)`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmVerify = async () => {
+    if (!verifyCode.trim()) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await apiFetch("/auth/verify-email", {
+        method: "POST",
+        body: JSON.stringify({ code: verifyCode.trim() }),
+      });
+      setVerifyMessage("Email verified!");
       await refreshSession();
     } catch (e) {
       setError((e as Error).message);
@@ -130,15 +168,44 @@ export function AuthPage() {
             </div>
           )}
 
+          {user.email_verified === false && (
+            <div style={{ background: "var(--primary-soft)", padding: 12, borderRadius: 10, marginBottom: 16 }}>
+              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Verify Your Email</div>
+              <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
+                <input
+                  className="input"
+                  placeholder="6-digit code (or 123456)"
+                  value={verifyCode}
+                  onChange={(e) => setVerifyCode(e.target.value)}
+                />
+                <button className="btn btn-primary" type="button" onClick={handleConfirmVerify} disabled={busy}>
+                  Verify
+                </button>
+                <button className="btn btn-secondary" type="button" onClick={handleSendVerify} disabled={busy}>
+                  Send
+                </button>
+              </div>
+              {verifyMessage && <small style={{ color: "var(--text-muted)" }}>{verifyMessage}</small>}
+            </div>
+          )}
+
           <form onSubmit={storeForm.handleSubmit(handleCreateStore)} style={{ display: "grid", gap: 12 }}>
             <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 6 }}>
-              <StoreIcon size={16} /> Open a New Store
+              <StoreIcon size={16} /> Store Workspace Setup
             </div>
             <div>
               <input className="input" placeholder="Store name (e.g., Pasaley Kirana)" {...storeForm.register("name")} />
               {storeForm.formState.errors.name && (
                 <small style={{ color: "var(--danger)" }}>{storeForm.formState.errors.name.message}</small>
               )}
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 110px", gap: 10 }}>
+              <input className="input" placeholder="Business Category (e.g., Retail)" {...storeForm.register("business_category")} />
+              <select className="select" {...storeForm.register("currency_code")}>
+                <option value="NPR">NPR</option>
+                <option value="USD">USD</option>
+                <option value="INR">INR</option>
+              </select>
             </div>
             <input className="input" placeholder="Address (optional)" {...storeForm.register("address")} />
             <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 10 }}>
@@ -150,6 +217,7 @@ export function AuthPage() {
                 <option value="#8E24AA">Violet</option>
               </select>
             </div>
+            <input className="input" placeholder="Support Email (optional)" {...storeForm.register("support_email")} />
             <button className="btn btn-primary" type="submit" disabled={busy}>
               Create Store & Start POS
             </button>

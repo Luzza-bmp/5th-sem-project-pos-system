@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -5,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.dependencies import StoreContext, get_current_user, require_permission
+from app.dependencies import ROLE_PERMISSIONS, StoreContext, get_current_user, require_permission
 from app.models.invite import Invite
 from app.models.member import StockMember
 from app.models.store import Store
@@ -19,14 +20,28 @@ from app.schemas.store import (
     MemberRoleUpdateRequest,
     StoreCreateRequest,
     StoreOut,
+    StoreUpdateRequest,
 )
 from app.security import generate_invite_token, hash_token, normalize_email
+from app.services.audit_service import log_audit
 
 router = APIRouter(prefix="/stores", tags=["Stores & Staff"])
 
 
 def _ensure_utc(dt: datetime) -> datetime:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _resolve_permissions(member: StockMember) -> list[str]:
+    perms = set(ROLE_PERMISSIONS.get(member.role, set()))
+    if member.custom_permissions_json:
+        try:
+            custom = json.loads(member.custom_permissions_json)
+            if isinstance(custom, list):
+                perms.update(str(p) for p in custom)
+        except ValueError:
+            pass
+    return sorted(perms)
 
 
 @router.get("", response_model=list[StoreMembershipSummary])
@@ -45,6 +60,11 @@ def list_my_stores(user: User = Depends(get_current_user), db: Session = Depends
             theme_color=store.theme_color,
             currency_code=store.currency_code,
             role=member.role,
+            workspace_type=store.workspace_type,
+            setup_completed=store.setup_completed,
+            store_photo_url=store.store_photo_url,
+            support_email=store.support_email,
+            permissions=_resolve_permissions(member),
         )
         for member, store in rows
     ]
@@ -62,11 +82,75 @@ def create_store(
         currency_code=payload.currency_code.upper(),
         address=payload.address,
         phone=payload.phone,
+        business_category=payload.business_category,
+        support_email=payload.support_email,
+        store_photo_url=payload.store_photo_url,
+        setup_completed=payload.setup_completed,
     )
     db.add(store)
     db.flush()
 
     db.add(StockMember(user_id=user.id, store_id=store.id, role="owner", is_active=True))
+    log_audit(
+        db,
+        store_id=store.id,
+        actor_user_id=user.id,
+        actor_name=user.full_name or user.email,
+        action="store.create",
+        entity_type="store",
+        entity_id=str(store.id),
+        summary=f"Created workspace '{store.name}'",
+    )
+    db.commit()
+    db.refresh(store)
+    return store
+
+
+@router.get("/{store_id}", response_model=StoreOut)
+def get_store(
+    ctx: StoreContext = Depends(require_permission("reports:read")),
+) -> Store:
+    return ctx.store
+
+
+@router.patch("/{store_id}", response_model=StoreOut)
+def update_store(
+    payload: StoreUpdateRequest,
+    ctx: StoreContext = Depends(require_permission("store:manage")),
+    db: Session = Depends(get_db),
+) -> Store:
+    store = ctx.store
+    if payload.name is not None:
+        store.name = payload.name.strip()
+    if payload.theme_color is not None:
+        store.theme_color = payload.theme_color.upper()
+    if payload.currency_code is not None:
+        store.currency_code = payload.currency_code.upper()
+    if payload.address is not None:
+        store.address = payload.address
+    if payload.phone is not None:
+        store.phone = payload.phone
+    if payload.business_category is not None:
+        store.business_category = payload.business_category
+    if payload.support_email is not None:
+        store.support_email = payload.support_email
+    if payload.store_photo_url is not None:
+        store.store_photo_url = payload.store_photo_url
+    if payload.tax_rate is not None:
+        store.tax_rate = payload.tax_rate
+    if payload.setup_completed is not None:
+        store.setup_completed = payload.setup_completed
+
+    log_audit(
+        db,
+        store_id=store.id,
+        actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
+        action="store.update",
+        entity_type="store",
+        entity_id=str(store.id),
+        summary=f"Updated settings for '{store.name}'",
+    )
     db.commit()
     db.refresh(store)
     return store
@@ -92,6 +176,9 @@ def list_store_members(
             full_name=user.full_name,
             role=member.role,
             is_active=member.is_active,
+            permissions=_resolve_permissions(member),
+            salary_amount=member.salary_amount,
+            salary_cycle=member.salary_cycle,
             created_at=member.created_at,
         )
         for member, user in rows
@@ -118,6 +205,23 @@ def update_member_role(
 
     member.role = payload.role
     member.is_active = payload.is_active
+    if payload.custom_permissions is not None:
+        member.custom_permissions_json = json.dumps(payload.custom_permissions)
+    if payload.salary_amount is not None:
+        member.salary_amount = payload.salary_amount
+    if payload.salary_cycle is not None:
+        member.salary_cycle = payload.salary_cycle
+
+    log_audit(
+        db,
+        store_id=ctx.store.id,
+        actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
+        action="staff.update",
+        entity_type="member",
+        entity_id=str(member.id),
+        summary=f"Updated staff member role={member.role}, active={member.is_active}, salary={member.salary_amount}",
+    )
     db.commit()
     db.refresh(member)
 
@@ -130,6 +234,9 @@ def update_member_role(
         full_name=user.full_name,
         role=member.role,
         is_active=member.is_active,
+        permissions=_resolve_permissions(member),
+        salary_amount=member.salary_amount,
+        salary_cycle=member.salary_cycle,
         created_at=member.created_at,
     )
 

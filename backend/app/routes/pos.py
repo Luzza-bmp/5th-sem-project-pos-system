@@ -6,8 +6,18 @@ from sqlalchemy.orm import Session, joinedload
 from app.database import get_db
 from app.dependencies import StoreContext, require_permission
 from app.models.invoice import Invoice
-from app.schemas.pos import InvoiceCreateRequest, InvoiceOut
-from app.services.pos_service import create_invoice, finalize_invoice
+from app.schemas.pos import (
+    InvoiceCreateRequest,
+    InvoiceOut,
+    InvoiceReturnRequest,
+    InvoiceUpdateRequest,
+)
+from app.services.pos_service import (
+    create_invoice,
+    finalize_invoice,
+    update_invoice,
+    void_or_return_invoice,
+)
 
 router = APIRouter(prefix="/stores/{store_id}/invoices", tags=["POS Invoices"])
 
@@ -70,4 +80,53 @@ def finalize_pos_invoice(
         store_id=ctx.store.id,
         invoice_id=invoice_id,
         actor_user_id=ctx.user.id,
+    )
+
+
+@router.patch("/{invoice_id}", response_model=InvoiceOut)
+def edit_pos_invoice(
+    invoice_id: uuid.UUID,
+    payload: InvoiceUpdateRequest,
+    ctx: StoreContext = Depends(require_permission("pos:checkout")),
+    db: Session = Depends(get_db),
+):
+    return update_invoice(
+        db,
+        store_id=ctx.store.id,
+        invoice_id=invoice_id,
+        payload=payload,
+        actor_user_id=ctx.user.id,
+    )
+
+
+@router.post("/{invoice_id}/void", response_model=InvoiceOut)
+def void_pos_invoice(
+    invoice_id: uuid.UUID,
+    ctx: StoreContext = Depends(require_permission("pos:checkout")),
+    db: Session = Depends(get_db),
+):
+    return void_or_return_invoice(
+        db,
+        store_id=ctx.store.id,
+        invoice_id=invoice_id,
+        actor_user_id=ctx.user.id,
+        target_status="cancelled",
+        reason="Order voided",
+    )
+
+
+@router.post("/{invoice_id}/return", response_model=InvoiceOut)
+def return_pos_invoice(
+    invoice_id: uuid.UUID,
+    payload: InvoiceReturnRequest,
+    ctx: StoreContext = Depends(require_permission("pos:checkout")),
+    db: Session = Depends(get_db),
+):
+    return void_or_return_invoice(
+        db,
+        store_id=ctx.store.id,
+        invoice_id=invoice_id,
+        actor_user_id=ctx.user.id,
+        target_status="refunded",
+        reason=payload.reason,
     )

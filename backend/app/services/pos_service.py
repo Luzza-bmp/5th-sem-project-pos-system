@@ -1,5 +1,6 @@
 """Point-of-Sale invoice calculation, atomic stock deduction, and idempotent finalization."""
 
+import json
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -13,13 +14,24 @@ from app.models.item import InvoiceItem
 from app.models.payment import Payment
 from app.models.product import Product
 from app.models.stock_movement import StockMovement
-from app.schemas.pos import InvoiceCreateRequest
+from app.schemas.pos import InvoiceCreateRequest, InvoiceUpdateRequest
+from app.services.audit_service import create_notification, log_audit
 
 
-def _generate_invoice_number() -> str:
+def _generate_invoice_number(db: Session, store_id: uuid.UUID, order_type: str = "sale") -> str:
+    prefix = "PUR" if order_type == "purchase" else "INV"
+    count = db.query(Invoice).filter(Invoice.store_id == store_id, Invoice.order_type == order_type).count()
+    candidate = f"{prefix}-{count + 1:05d}"
+    exists = (
+        db.query(Invoice)
+        .filter(Invoice.store_id == store_id, Invoice.invoice_number == candidate)
+        .first()
+    )
+    if exists is None:
+        return candidate
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
-    suffix = uuid.uuid4().hex[:6].upper()
-    return f"INV-{stamp}-{suffix}"
+    suffix = uuid.uuid4().hex[:4].upper()
+    return f"{prefix}-{stamp}-{suffix}"
 
 
 def create_invoice(
@@ -29,39 +41,54 @@ def create_invoice(
     cashier_user_id: uuid.UUID,
     payload: InvoiceCreateRequest,
 ) -> Invoice:
-    # Aggregate requested quantities per product_id in case the cart lists duplicates
+    if not payload.items and not payload.custom_items:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Invoice must contain at least one catalog or custom item",
+        )
+
+    # Aggregate requested quantities and optional price overrides per product_id
     qty_by_product: dict[uuid.UUID, int] = {}
+    price_override_by_product: dict[uuid.UUID, Decimal] = {}
     for item in payload.items:
         qty_by_product[item.product_id] = qty_by_product.get(item.product_id, 0) + item.qty
+        if item.unit_price is not None:
+            price_override_by_product[item.product_id] = item.unit_price
 
-    products = (
-        db.query(Product)
-        .filter(
-            Product.store_id == store_id,
-            Product.id.in_(list(qty_by_product.keys())),
-            Product.is_active.is_(True),
+    product_map: dict[uuid.UUID, Product] = {}
+    if qty_by_product:
+        products = (
+            db.query(Product)
+            .filter(
+                Product.store_id == store_id,
+                Product.id.in_(list(qty_by_product.keys())),
+                Product.is_active.is_(True),
+            )
+            .all()
         )
-        .all()
-    )
-    product_map = {p.id: p for p in products}
+        product_map = {p.id: p for p in products}
 
-    if len(product_map) != len(qty_by_product):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="One or more products were not found in this store",
-        )
+        if len(product_map) != len(qty_by_product):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="One or more products were not found in this store",
+            )
 
     subtotal = Decimal("0.00")
     invoice_items: list[InvoiceItem] = []
 
     for product_id, qty in qty_by_product.items():
         product = product_map[product_id]
-        if product.stock_qty < qty:
+        if payload.order_type == "sale" and product.stock_qty < qty:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Insufficient stock for '{product.name}' (available: {product.stock_qty}, requested: {qty})",
             )
-        line_total = (product.unit_price * qty).quantize(Decimal("0.01"))
+        effective_price = price_override_by_product.get(
+            product_id,
+            product.cost_price if payload.order_type == "purchase" and product.cost_price > 0 else product.unit_price,
+        )
+        line_total = (effective_price * qty).quantize(Decimal("0.01"))
         subtotal += line_total
         invoice_items.append(
             InvoiceItem(
@@ -69,9 +96,22 @@ def create_invoice(
                 product_name_snapshot=product.name,
                 unit_type_snapshot=product.unit_type,
                 qty=qty,
-                unit_price=product.unit_price,
+                unit_price=effective_price,
                 line_total=line_total,
             )
+        )
+
+    custom_items_serialized = []
+    for ci in payload.custom_items:
+        line_total = (ci.unit_price * ci.qty).quantize(Decimal("0.01"))
+        subtotal += line_total
+        custom_items_serialized.append(
+            {
+                "name": ci.name.strip(),
+                "qty": ci.qty,
+                "unit_price": str(ci.unit_price),
+                "line_total": str(line_total),
+            }
         )
 
     if payload.discount > subtotal:
@@ -84,9 +124,14 @@ def create_invoice(
     invoice = Invoice(
         store_id=store_id,
         cashier_user_id=cashier_user_id,
-        invoice_number=_generate_invoice_number(),
+        invoice_number=_generate_invoice_number(db, store_id, payload.order_type),
         customer_name=payload.customer_name.strip() if payload.customer_name else None,
         status="draft",
+        order_type=payload.order_type,
+        payment_method=payload.payment_method,
+        party_id=payload.party_id,
+        notes=payload.notes,
+        custom_items_json=json.dumps(custom_items_serialized) if custom_items_serialized else None,
         subtotal=subtotal,
         discount=payload.discount,
         total=total,
@@ -100,6 +145,113 @@ def create_invoice(
         .filter(Invoice.id == invoice.id)
         .one()
     )
+
+
+def update_invoice(
+    db: Session,
+    *,
+    store_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    payload: InvoiceUpdateRequest,
+    actor_user_id: uuid.UUID,
+) -> Invoice:
+    invoice = (
+        db.query(Invoice)
+        .options(joinedload(Invoice.items), joinedload(Invoice.payments))
+        .filter(Invoice.id == invoice_id, Invoice.store_id == store_id)
+        .first()
+    )
+    if invoice is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
+    if invoice.status in {"cancelled", "refunded"}:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cannot edit a voided or returned order")
+
+    if payload.customer_name is not None:
+        invoice.customer_name = payload.customer_name.strip() or None
+    if payload.notes is not None:
+        invoice.notes = payload.notes.strip() or None
+    if payload.discount is not None:
+        if payload.discount > invoice.subtotal:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Discount cannot exceed subtotal")
+        invoice.discount = payload.discount
+        invoice.total = (invoice.subtotal - payload.discount).quantize(Decimal("0.01"))
+
+    log_audit(
+        db,
+        store_id=store_id,
+        actor_user_id=actor_user_id,
+        actor_name="Staff",
+        action="invoice.edit",
+        entity_type="invoice",
+        entity_id=str(invoice.id),
+        summary=f"Edited order {invoice.invoice_number}",
+    )
+    db.commit()
+    db.refresh(invoice)
+    return invoice
+
+
+def void_or_return_invoice(
+    db: Session,
+    *,
+    store_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    actor_user_id: uuid.UUID,
+    target_status: str,
+    reason: str | None = None,
+) -> Invoice:
+    invoice = (
+        db.query(Invoice)
+        .options(joinedload(Invoice.items), joinedload(Invoice.payments))
+        .filter(Invoice.id == invoice_id, Invoice.store_id == store_id)
+        .first()
+    )
+    if invoice is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
+    if invoice.status == target_status:
+        return invoice
+
+    was_paid = invoice.status == "paid"
+    if was_paid:
+        for item in invoice.items:
+            delta = -item.qty if invoice.order_type == "purchase" else item.qty
+            db.execute(
+                update(Product)
+                .where(Product.id == item.product_id, Product.store_id == store_id)
+                .values(stock_qty=Product.stock_qty + delta)
+            )
+            updated_product = db.get(Product, item.product_id)
+            if updated_product is not None:
+                db.add(
+                    StockMovement(
+                        store_id=store_id,
+                        product_id=item.product_id,
+                        actor_user_id=actor_user_id,
+                        movement_type="return" if target_status == "refunded" else "adjustment",
+                        delta_qty=delta,
+                        balance_after=updated_product.stock_qty,
+                        reference_type="invoice",
+                        reference_id=invoice.id,
+                        note=f"{target_status.title()} {invoice.invoice_number}: {reason or ''}".strip(),
+                    )
+                )
+
+    invoice.status = target_status
+    if reason:
+        invoice.return_reason = reason
+    log_audit(
+        db,
+        store_id=store_id,
+        actor_user_id=actor_user_id,
+        actor_name="Staff",
+        action=f"invoice.{target_status}",
+        entity_type="invoice",
+        entity_id=str(invoice.id),
+        summary=f"{target_status.title()} {invoice.invoice_number}" + (f" ({reason})" if reason else ""),
+    )
+    db.commit()
+    db.refresh(invoice)
+    return invoice
 
 
 def finalize_invoice(
@@ -140,43 +292,91 @@ def finalize_invoice(
             detail="Payment must be verified by the server before finalizing stock",
         )
 
-    # Atomic stock deduction per item (safe against concurrent checkouts on both Postgres & SQLite)
+    # Atomic stock adjustment per item (safe against concurrent checkouts on both Postgres & SQLite)
     try:
         for item in sorted(invoice.items, key=lambda i: str(i.product_id)):
-            stmt = (
-                update(Product)
-                .where(
-                    Product.id == item.product_id,
-                    Product.store_id == store_id,
-                    Product.stock_qty >= item.qty,
+            if invoice.order_type == "purchase":
+                stmt = (
+                    update(Product)
+                    .where(Product.id == item.product_id, Product.store_id == store_id)
+                    .values(stock_qty=Product.stock_qty + item.qty)
                 )
-                .values(stock_qty=Product.stock_qty - item.qty)
-            )
-            result = db.execute(stmt)
-            if result.rowcount != 1:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"Insufficient stock for '{item.product_name_snapshot}' during checkout",
+                db.execute(stmt)
+                updated_product = db.get(Product, item.product_id)
+                assert updated_product is not None
+                db.add(
+                    StockMovement(
+                        store_id=store_id,
+                        product_id=item.product_id,
+                        actor_user_id=actor_user_id,
+                        movement_type="restock",
+                        delta_qty=item.qty,
+                        balance_after=updated_product.stock_qty,
+                        reference_type="invoice",
+                        reference_id=invoice.id,
+                        note=f"Purchase {invoice.invoice_number}",
+                    )
                 )
+            else:
+                stmt = (
+                    update(Product)
+                    .where(
+                        Product.id == item.product_id,
+                        Product.store_id == store_id,
+                        Product.stock_qty >= item.qty,
+                    )
+                    .values(stock_qty=Product.stock_qty - item.qty)
+                )
+                result = db.execute(stmt)
+                if result.rowcount != 1:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Insufficient stock for '{item.product_name_snapshot}' during checkout",
+                    )
 
-            updated_product = db.get(Product, item.product_id)
-            assert updated_product is not None
-            db.add(
-                StockMovement(
-                    store_id=store_id,
-                    product_id=item.product_id,
-                    actor_user_id=actor_user_id,
-                    movement_type="sale",
-                    delta_qty=-item.qty,
-                    balance_after=updated_product.stock_qty,
-                    reference_type="invoice",
-                    reference_id=invoice.id,
-                    note=f"Sale {invoice.invoice_number}",
+                updated_product = db.get(Product, item.product_id)
+                assert updated_product is not None
+                db.add(
+                    StockMovement(
+                        store_id=store_id,
+                        product_id=item.product_id,
+                        actor_user_id=actor_user_id,
+                        movement_type="sale",
+                        delta_qty=-item.qty,
+                        balance_after=updated_product.stock_qty,
+                        reference_type="invoice",
+                        reference_id=invoice.id,
+                        note=f"Sale {invoice.invoice_number}",
+                    )
                 )
-            )
+                if updated_product.stock_qty <= updated_product.low_stock_threshold:
+                    create_notification(
+                        db,
+                        store_id=store_id,
+                        category="stock",
+                        title="Low Stock Alert" if updated_product.stock_qty > 0 else "Out of Stock Alert",
+                        message=f"{updated_product.name} is at {updated_product.stock_qty} {updated_product.unit_type}.",
+                    )
 
         invoice.status = "paid"
         invoice.finalized_at = datetime.now(timezone.utc)
+        create_notification(
+            db,
+            store_id=store_id,
+            category="transaction",
+            title=f"{'Purchase' if invoice.order_type == 'purchase' else 'Sale'} Completed",
+            message=f"{invoice.invoice_number} finalized for {invoice.total}.",
+        )
+        log_audit(
+            db,
+            store_id=store_id,
+            actor_user_id=actor_user_id,
+            actor_name="POS Cashier",
+            action=f"invoice.finalize.{invoice.order_type}",
+            entity_type="invoice",
+            entity_id=str(invoice.id),
+            summary=f"Finalized {invoice.invoice_number} ({invoice.total})",
+        )
         db.commit()
     except HTTPException:
         db.rollback()
@@ -194,3 +394,110 @@ def finalize_invoice(
         .filter(Invoice.id == invoice.id)
         .one()
     )
+
+
+def update_invoice(
+    db: Session,
+    *,
+    store_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    payload: InvoiceUpdateRequest,
+    actor_user_id: uuid.UUID,
+) -> Invoice:
+    invoice = (
+        db.query(Invoice)
+        .options(joinedload(Invoice.items), joinedload(Invoice.payments))
+        .filter(Invoice.id == invoice_id, Invoice.store_id == store_id)
+        .first()
+    )
+    if invoice is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
+    if invoice.status in {"cancelled", "refunded"}:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cannot edit a voided or returned order")
+
+    if payload.customer_name is not None:
+        invoice.customer_name = payload.customer_name.strip() or None
+    if payload.notes is not None:
+        invoice.notes = payload.notes.strip() or None
+    if payload.discount is not None:
+        if payload.discount > invoice.subtotal:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Discount cannot exceed subtotal")
+        invoice.discount = payload.discount
+        invoice.total = (invoice.subtotal - payload.discount).quantize(Decimal("0.01"))
+
+    log_audit(
+        db,
+        store_id=store_id,
+        actor_user_id=actor_user_id,
+        actor_name="Staff",
+        action="invoice.edit",
+        entity_type="invoice",
+        entity_id=str(invoice.id),
+        summary=f"Edited order {invoice.invoice_number}",
+    )
+    db.commit()
+    db.refresh(invoice)
+    return invoice
+
+
+def void_or_return_invoice(
+    db: Session,
+    *,
+    store_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    actor_user_id: uuid.UUID,
+    target_status: str,
+    reason: str | None = None,
+) -> Invoice:
+    invoice = (
+        db.query(Invoice)
+        .options(joinedload(Invoice.items), joinedload(Invoice.payments))
+        .filter(Invoice.id == invoice_id, Invoice.store_id == store_id)
+        .first()
+    )
+    if invoice is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
+    if invoice.status == target_status:
+        return invoice
+
+    was_paid = invoice.status == "paid"
+    if was_paid:
+        for item in invoice.items:
+            delta = -item.qty if invoice.order_type == "purchase" else item.qty
+            db.execute(
+                update(Product)
+                .where(Product.id == item.product_id, Product.store_id == store_id)
+                .values(stock_qty=Product.stock_qty + delta)
+            )
+            updated_product = db.get(Product, item.product_id)
+            if updated_product is not None:
+                db.add(
+                    StockMovement(
+                        store_id=store_id,
+                        product_id=item.product_id,
+                        actor_user_id=actor_user_id,
+                        movement_type="return" if target_status == "refunded" else "adjustment",
+                        delta_qty=delta,
+                        balance_after=updated_product.stock_qty,
+                        reference_type="invoice",
+                        reference_id=invoice.id,
+                        note=f"{target_status.title()} {invoice.invoice_number}: {reason or ''}".strip(),
+                    )
+                )
+
+    invoice.status = target_status
+    if reason:
+        invoice.return_reason = reason
+    log_audit(
+        db,
+        store_id=store_id,
+        actor_user_id=actor_user_id,
+        actor_name="Staff",
+        action=f"invoice.{target_status}",
+        entity_type="invoice",
+        entity_id=str(invoice.id),
+        summary=f"{target_status.title()} {invoice.invoice_number}" + (f" ({reason})" if reason else ""),
+    )
+    db.commit()
+    db.refresh(invoice)
+    return invoice

@@ -3,6 +3,7 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    Boolean,
     String,
     Text,
     Integer,
@@ -95,6 +96,12 @@ class Product(Base):
     category: Mapped[str] = mapped_column(String(100), nullable=False, default="")
     unit_type: Mapped[str] = mapped_column(String(40), nullable=False, default="unit")
     low_stock_threshold: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    mrp: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    photo_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    variants_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    metadata_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_downloadable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    download_url: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     unit_price = synonym("price")
     stock_qty = synonym("stock")

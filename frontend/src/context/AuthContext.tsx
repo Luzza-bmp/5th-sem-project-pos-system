@@ -6,9 +6,13 @@ interface AuthContextValue {
   stores: StoreSummary[];
   activeStore: StoreSummary | null;
   loading: boolean;
+  isLocked: boolean;
+  isOnline: boolean;
   setActiveStoreId: (storeId: string) => void;
   applyAuth: (auth: AuthResponse) => void;
   refreshSession: () => Promise<void>;
+  lockApp: () => void;
+  unlockApp: (pin: string) => Promise<void>;
   logout: () => void;
 }
 
@@ -22,6 +26,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     () => localStorage.getItem(ACTIVE_STORE_KEY)
   );
   const [loading, setLoading] = useState(true);
+  const [isLocked, setIsLocked] = useState(false);
+  const [isOnline, setIsOnline] = useState(() => navigator.onLine);
 
   const setActiveStoreId = (storeId: string) => {
     setActiveStoreIdState(storeId);
@@ -66,13 +72,43 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
     setStores([]);
     setActiveStoreIdState(null);
+    setIsLocked(false);
+  };
+
+  const lockApp = () => {
+    if (user?.app_lock_enabled) {
+      setIsLocked(true);
+    }
+  };
+
+  const unlockApp = async (pin: string) => {
+    await apiFetch("/auth/pin/verify", {
+      method: "POST",
+      body: JSON.stringify({ pin }),
+    });
+    setIsLocked(false);
   };
 
   useEffect(() => {
     void refreshSession();
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
   }, []);
 
   const activeStore = stores.find((s) => s.store_id === activeStoreId) ?? stores[0] ?? null;
+
+  useEffect(() => {
+    if (activeStore?.theme_color) {
+      document.documentElement.style.setProperty("--primary", activeStore.theme_color);
+      document.documentElement.style.setProperty("--primary-hover", activeStore.theme_color);
+    }
+  }, [activeStore?.theme_color]);
 
   return (
     <AuthContext.Provider
@@ -81,9 +117,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         stores,
         activeStore,
         loading,
+        isLocked,
+        isOnline,
         setActiveStoreId,
         applyAuth,
         refreshSession,
+        lockApp,
+        unlockApp,
         logout,
       }}
     >

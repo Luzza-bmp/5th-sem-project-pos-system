@@ -15,6 +15,12 @@ class ProductCreateRequest(BaseModel):
     cost_price: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=12, decimal_places=2)
     stock_qty: int = Field(default=0, ge=0)
     low_stock_threshold: int = Field(default=5, ge=0)
+    mrp: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
+    photo_url: str | None = None
+    variants_json: str | None = None
+    metadata_json: str | None = None
+    is_downloadable: bool = False
+    download_url: str | None = None
 
 
 class ProductUpdateRequest(BaseModel):
@@ -26,6 +32,12 @@ class ProductUpdateRequest(BaseModel):
     cost_price: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     low_stock_threshold: int | None = Field(default=None, ge=0)
     is_active: bool | None = None
+    mrp: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
+    photo_url: str | None = None
+    variants_json: str | None = None
+    metadata_json: str | None = None
+    is_downloadable: bool | None = None
+    download_url: str | None = None
 
 
 class StockAdjustRequest(BaseModel):
@@ -54,6 +66,40 @@ class ProductOut(BaseModel):
     stock_qty: int
     low_stock_threshold: int
     is_active: bool
+    mrp: Decimal | None = None
+    photo_url: str | None = None
+    variants_json: str | None = None
+    metadata_json: str | None = None
+    is_downloadable: bool = False
+    download_url: str | None = None
+    created_at: datetime
+
+
+class CsvImportRequest(BaseModel):
+    csv_text: str = Field(min_length=3)
+
+
+class StockCountItemInput(BaseModel):
+    product_id: uuid.UUID
+    counted_qty: int = Field(ge=0)
+
+
+class StockCountCreateRequest(BaseModel):
+    title: str = Field(min_length=2, max_length=200)
+    notes: str | None = None
+    items: list[StockCountItemInput] = Field(min_length=1)
+
+
+class StockCountOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    store_id: uuid.UUID
+    title: str
+    status: str
+    items_json: str
+    notes: str | None
+    reconciled_at: datetime | None
     created_at: datetime
 
 
@@ -76,12 +122,34 @@ class StockMovementOut(BaseModel):
 class InvoiceItemInput(BaseModel):
     product_id: uuid.UUID
     qty: int = Field(gt=0, le=10000)
+    unit_price: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
+
+
+class CustomItemInput(BaseModel):
+    name: str = Field(min_length=1, max_length=180)
+    qty: int = Field(gt=0, le=10000)
+    unit_price: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
 
 
 class InvoiceCreateRequest(BaseModel):
     customer_name: str | None = Field(default=None, max_length=120)
     discount: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=12, decimal_places=2)
-    items: list[InvoiceItemInput] = Field(min_length=1)
+    order_type: Literal["sale", "purchase"] = "sale"
+    payment_method: str = Field(default="cash", max_length=30)
+    party_id: uuid.UUID | None = None
+    notes: str | None = Field(default=None, max_length=500)
+    items: list[InvoiceItemInput] = Field(default_factory=list)
+    custom_items: list[CustomItemInput] = Field(default_factory=list)
+
+
+class InvoiceUpdateRequest(BaseModel):
+    customer_name: str | None = Field(default=None, max_length=120)
+    discount: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
+    notes: str | None = Field(default=None, max_length=500)
+
+
+class InvoiceReturnRequest(BaseModel):
+    reason: str = Field(min_length=2, max_length=300)
 
 
 class InvoiceItemOut(BaseModel):
@@ -121,6 +189,12 @@ class InvoiceOut(BaseModel):
     invoice_number: str
     customer_name: str | None
     status: str
+    order_type: str = "sale"
+    payment_method: str = "cash"
+    party_id: uuid.UUID | None = None
+    notes: str | None = None
+    return_reason: str | None = None
+    custom_items_json: str | None = None
     subtotal: Decimal
     discount: Decimal
     total: Decimal

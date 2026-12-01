@@ -1,8 +1,11 @@
 
+from decimal import Decimal
 import uuid
 
 from sqlalchemy import (
+    Numeric,
     String,
+    Text,
     DateTime,
     ForeignKey,
     UniqueConstraint,
@@ -63,6 +66,10 @@ class Member(Base):
         nullable=False,
         default="active"
     )
+
+    custom_permissions_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    salary_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=Decimal("0.00"))
+    salary_cycle: Mapped[str] = mapped_column(String(30), nullable=False, default="monthly")
 
     created_at: Mapped[DateTime] = mapped_column(
         DateTime(timezone=True),
