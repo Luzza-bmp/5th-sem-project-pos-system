@@ -1,3 +1,4 @@
+
 from collections.abc import Generator
 from typing import Any
 
@@ -8,25 +9,22 @@ from app.config import get_settings
 
 
 class Base(DeclarativeBase):
-    """Base class for all SQLAlchemy ORM models."""
+    pass
 
 
 def _build_engine(database_url: str):
     connect_args: dict[str, Any] = {}
     if database_url.startswith("sqlite"):
         connect_args["check_same_thread"] = False
-    engine = create_engine(
-        database_url,
-        connect_args=connect_args,
-        pool_pre_ping=True,
-        future=True,
-    )
+
+    engine = create_engine(database_url, connect_args=connect_args, pool_pre_ping=True)
     if database_url.startswith("sqlite"):
         @event.listens_for(engine, "connect")
-        def _set_sqlite_pragma(dbapi_connection, _connection_record):
+        def _enable_sqlite_foreign_keys(dbapi_connection, _connection_record):
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.close()
+
     return engine
 
 

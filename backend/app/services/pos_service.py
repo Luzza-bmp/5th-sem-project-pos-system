@@ -170,7 +170,7 @@ def finalize_invoice(
                     delta_qty=-item.qty,
                     balance_after=updated_product.stock_qty,
                     reference_type="invoice",
-                    reference_id=str(invoice.id),
+                    reference_id=invoice.id,
                     note=f"Sale {invoice.invoice_number}",
                 )
             )

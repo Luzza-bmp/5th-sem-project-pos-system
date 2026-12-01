@@ -1,41 +1,130 @@
+from decimal import Decimal
 import uuid
 from datetime import datetime, timezone
-from decimal import Decimal
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, Numeric, String, Uuid
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import (
+    String,
+    Text,
+    Integer,
+    Numeric,
+    DateTime,
+    ForeignKey,
+    UniqueConstraint,
+    CheckConstraint,
+    Uuid as UUID,
+)
+from sqlalchemy.orm import Mapped, mapped_column, synonym
+from sqlalchemy.ext.hybrid import hybrid_property
+from sqlalchemy.sql import func
 
 from app.database import Base
 
 
 class Product(Base):
     __tablename__ = "products"
+
     __table_args__ = (
-        CheckConstraint("stock_qty >= 0", name="ck_products_stock_non_negative"),
-        CheckConstraint("unit_price >= 0", name="ck_products_unit_price_non_negative"),
+        UniqueConstraint(
+            "store_id",
+            "sku",
+            name="uq_product_store_sku"
+        ),
+        UniqueConstraint(
+            "id",
+            "store_id",
+            name="uq_product_id_store"
+        ),
+        CheckConstraint(
+            "price >= 0",
+            name="ck_product_price_nonnegative"
+        ),
+        CheckConstraint(
+            "cost_price IS NULL OR cost_price >= 0",
+            name="ck_product_cost_nonnegative"
+        ),
+        CheckConstraint(
+            "stock >= 0",
+            name="ck_product_stock_nonnegative"
+        ),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4
+    )
+
     store_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("stores.id", ondelete="CASCADE"), index=True, nullable=False
-    )
-    name: Mapped[str] = mapped_column(String(180), index=True, nullable=False)
-    sku: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
-    category: Mapped[str] = mapped_column(String(80), default="General", nullable=False)
-    unit_type: Mapped[str] = mapped_column(String(24), default="pcs", nullable=False)
-    unit_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
-    cost_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
-    stock_qty: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    low_stock_threshold: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=lambda: datetime.now(timezone.utc),
-        onupdate=lambda: datetime.now(timezone.utc),
-        nullable=False,
+        UUID(as_uuid=True),
+        ForeignKey("stores.id"),
+        nullable=False
     )
 
-    store = relationship("Store", back_populates="products")
+    name: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False
+    )
+
+    description: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
+    sku: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True
+    )
+
+    price: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2),
+        nullable=False
+    )
+
+    cost_price: Mapped[Decimal | None] = mapped_column(
+        Numeric(12, 2),
+        nullable=True
+    )
+
+    stock: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0
+    )
+
+    category: Mapped[str] = mapped_column(String(100), nullable=False, default="")
+    unit_type: Mapped[str] = mapped_column(String(40), nullable=False, default="unit")
+    low_stock_threshold: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+
+    unit_price = synonym("price")
+    stock_qty = synonym("stock")
+
+    created_at: Mapped[DateTime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+
+    updated_at: Mapped[DateTime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False
+    )
+
+    deleted_at: Mapped[DateTime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    @hybrid_property
+    def is_active(self) -> bool:
+        return self.deleted_at is None
+
+    @is_active.setter
+    def is_active(self, value: bool) -> None:
+        self.deleted_at = None if value else datetime.now(timezone.utc)
+
+    @is_active.expression
+    def is_active(cls):
+        return cls.deleted_at.is_(None)

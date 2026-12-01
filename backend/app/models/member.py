@@ -1,28 +1,93 @@
-import uuid
-from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, UniqueConstraint, Uuid
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+import uuid
+
+from sqlalchemy import (
+    String,
+    DateTime,
+    ForeignKey,
+    UniqueConstraint,
+    CheckConstraint,
+    Uuid as UUID,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.ext.hybrid import hybrid_property
+from sqlalchemy.sql import func
 
 from app.database import Base
 
 
-class StockMember(Base):
-    __tablename__ = "stock_members"
-    __table_args__ = (UniqueConstraint("user_id", "store_id", name="uq_stock_members_user_store"),)
+class Member(Base):
+    __tablename__ = "members"
 
-    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "store_id",
+            name="uq_member_user_store"
+        ),
+         CheckConstraint(
+            "role IN ('owner', 'manager', 'cashier')",
+            name="ck_member_role_valid"
+        ),
+        CheckConstraint(
+            "status IN ('active', 'inactive', 'suspended')",
+            name="ck_member_status_valid"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4
+    )
+
     user_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
-    )
-    store_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("stores.id", ondelete="CASCADE"), index=True, nullable=False
-    )
-    role: Mapped[str] = mapped_column(String(20), nullable=False)  # owner | manager | cashier
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+        UUID(as_uuid=True),
+        ForeignKey("users.id"),
+        nullable=False
     )
 
-    user = relationship("User", back_populates="memberships")
-    store = relationship("Store", back_populates="members")
+    store_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("stores.id"),
+        nullable=False
+    )
+
+    role: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False
+    )
+
+    status: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        default="active"
+    )
+
+    created_at: Mapped[DateTime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+
+    updated_at: Mapped[DateTime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False
+    )
+
+    @hybrid_property
+    def is_active(self) -> bool:
+        return self.status == "active"
+
+    @is_active.setter
+    def is_active(self, value: bool) -> None:
+        self.status = "active" if value else "inactive"
+
+    @is_active.expression
+    def is_active(cls):
+        return cls.status == "active"
+
+
+StockMember = Member

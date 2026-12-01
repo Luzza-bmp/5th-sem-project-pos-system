@@ -71,7 +71,7 @@ def create_product(
                 delta_qty=payload.stock_qty,
                 balance_after=payload.stock_qty,
                 reference_type="initial_stock",
-                reference_id=str(product.id),
+                reference_id=product.id,
                 note="Initial opening stock",
             )
         )
@@ -138,7 +138,7 @@ def adjust_stock(
             delta_qty=payload.delta_qty,
             balance_after=new_qty,
             reference_type="manual_adjustment",
-            reference_id=str(product.id),
+            reference_id=product.id,
             note=payload.note.strip(),
         )
     )

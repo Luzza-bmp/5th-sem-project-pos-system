@@ -262,7 +262,7 @@ def review_restock_batch(
                 delta_qty=line.requested_qty,
                 balance_after=updated_product.stock_qty,
                 reference_type="restock_batch",
-                reference_id=str(batch.id),
+                reference_id=batch.id,
                 note=f"AI restock approved: {line.raw_item_name}",
             )
         )

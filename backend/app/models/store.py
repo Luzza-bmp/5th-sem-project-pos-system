@@ -1,8 +1,9 @@
-import uuid
-from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, String, Uuid
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+import uuid
+
+from sqlalchemy import String, Text, DateTime, Uuid as UUID
+from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.sql import func
 
 from app.database import Base
 
@@ -10,15 +11,35 @@ from app.database import Base
 class Store(Base):
     __tablename__ = "stores"
 
-    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    name: Mapped[str] = mapped_column(String(150), nullable=False)
-    theme_color: Mapped[str] = mapped_column(String(7), default="#FF8E00", nullable=False)
-    currency_code: Mapped[str] = mapped_column(String(8), default="NPR", nullable=False)
-    address: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    phone: Mapped[str | None] = mapped_column(String(40), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4
     )
 
-    members = relationship("StockMember", back_populates="store", cascade="all, delete-orphan")
-    products = relationship("Product", back_populates="store", cascade="all, delete-orphan")
+    name: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False
+    )
+
+    address: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
+    theme_color: Mapped[str] = mapped_column(String(7), nullable=False, default="#2563EB")
+    currency_code: Mapped[str] = mapped_column(String(3), nullable=False, default="NPR")
+    phone: Mapped[str | None] = mapped_column(String(30), nullable=True)
+
+    created_at: Mapped[DateTime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+
+    updated_at: Mapped[DateTime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False
+    )
