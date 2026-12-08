@@ -16,6 +16,9 @@ __pycache__/
 # Testing
 .pytest_cache/
 
+# Local SQLite databases
+*.db
+
 # IDE
 .vscode/
 
