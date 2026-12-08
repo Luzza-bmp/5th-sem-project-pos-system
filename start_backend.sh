@@ -5,16 +5,14 @@
 set -e
 cd "$(dirname "$0")"
 
-PORT="${1:-8000}"
-ENV_FILE=".env"
+PORT="8000"
+if [ "${1:-}" = "--port" ] && [ -n "${2:-}" ]; then
+  PORT="$2"
+elif [ -n "${1:-}" ]; then
+  PORT="$1"
+fi
 
 echo "🚀 Starting Pasaley backend on port $PORT"
-
-# Create .env from example if it doesn't exist
-if [ ! -f "$ENV_FILE" ]; then
-  cp .env.example "$ENV_FILE"
-  echo "✅ Created .env from .env.example (using SQLite dev fallback)"
-fi
 
 # Create virtualenv if missing
 if [ ! -d ".venv" ]; then
@@ -25,10 +23,14 @@ if [ ! -d ".venv" ]; then
   echo "✅ Dependencies installed"
 fi
 
-# Run Alembic migrations (auto-applies for SQLite)
-cd backend
-../.venv/bin/alembic upgrade head
-cd ..
+# Run Alembic migrations only when MIGRATION_DATABASE_URL is configured
+if PYTHONPATH=backend .venv/bin/python -c "from app.config import get_settings; url = get_settings().migration_database_url or ''; exit(0 if url and 'YOUR_' not in url else 1)"; then
+  cd backend
+  ../.venv/bin/alembic upgrade head
+  cd ..
+else
+  echo "ℹ️  Using SQLite dev fallback (tables auto-create on startup)"
+fi
 
 echo ""
 echo "  API docs:     http://localhost:$PORT/docs"
