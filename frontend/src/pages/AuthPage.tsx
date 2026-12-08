@@ -14,7 +14,13 @@ const loginSchema = z.object({
 const registerSchema = z.object({
   full_name: z.string().min(2, "Full name must be at least 2 characters"),
   email: z.string().email("Enter a valid email"),
-  password: z.string().min(8, "Password must be at least 8 characters"),
+  password: z
+    .string()
+    .min(8, "Password must be at least 8 characters")
+    .max(72, "Password must be at most 72 characters")
+    .regex(/[A-Z]/, "Password must contain at least one uppercase letter")
+    .regex(/[a-z]/, "Password must contain at least one lowercase letter")
+    .regex(/[0-9]/, "Password must contain at least one digit"),
 });
 
 const storeSchema = z.object({
@@ -323,8 +329,11 @@ export function AuthPage() {
               )}
             </div>
             <div>
-              <label style={{ fontSize: 13, fontWeight: 600 }}>Password (min 8 chars)</label>
+              <label style={{ fontSize: 13, fontWeight: 600 }}>Password</label>
               <input className="input" type="password" placeholder="••••••••" {...registerForm.register("password")} />
+              <small style={{ display: "block", color: "var(--text-muted)", marginTop: 4 }}>
+                8–72 chars with uppercase, lowercase, and a number.
+              </small>
               {registerForm.formState.errors.password && (
                 <small style={{ color: "var(--danger)" }}>{registerForm.formState.errors.password.message}</small>
               )}

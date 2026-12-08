@@ -1,26 +1,38 @@
 import json
 import random
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.database import get_db
 from app.dependencies import ROLE_PERMISSIONS, get_current_user
 from app.models.member import StockMember
+from app.models.refresh_token import RefreshToken
 from app.models.store import Store
 from app.models.user import User
 from app.schemas.auth import (
     AuthResponse,
+    ChangePasswordRequest,
     EmailVerifyRequest,
     LoginRequest,
     PinSetupRequest,
     PinVerifyRequest,
     ProfileUpdateRequest,
+    RefreshRequest,
     RegisterRequest,
     StoreMembershipSummary,
     UserOut,
 )
-from app.security import create_access_token, hash_password, normalize_email, verify_password
+from app.security import (
+    create_access_token,
+    generate_refresh_token,
+    hash_password,
+    hash_token,
+    normalize_email,
+    verify_password,
+)
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
@@ -61,7 +73,39 @@ def _user_store_summaries(db: Session, user: User) -> list[StoreMembershipSummar
     ]
 
 
+def _issue_auth_response(
+    db: Session,
+    user: User,
+    *,
+    include_refresh: bool = True,
+    include_stores: bool = True,
+) -> AuthResponse:
+    settings = get_settings()
+    token = create_access_token(str(user.id), extra_claims={"email": user.email})
+    raw_refresh: str | None = None
+    if include_refresh:
+        now = datetime.now(timezone.utc)
+        raw_refresh = generate_refresh_token()
+        db.add(
+            RefreshToken(
+                user_id=user.id,
+                token_hash=hash_token(raw_refresh),
+                expires_at=now + timedelta(days=settings.refresh_token_expire_days),
+            )
+        )
+        db.commit()
+
+    return AuthResponse(
+        access_token=token,
+        refresh_token=raw_refresh,
+        expires_in=settings.access_token_expire_minutes * 60,
+        user=UserOut.model_validate(user),
+        stores=_user_store_summaries(db, user) if include_stores else [],
+    )
+
+
 @router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/signup", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
 def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> AuthResponse:
     email = normalize_email(payload.email)
     existing = db.query(User).filter(User.email == email).first()
@@ -74,13 +118,13 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> AuthRes
         password_hash=hash_password(payload.password),
         email_verified=False,
         verification_code=f"{random.randint(100000, 999999)}",
+        last_login_at=datetime.now(timezone.utc),
     )
     db.add(user)
     db.commit()
     db.refresh(user)
 
-    token = create_access_token(str(user.id))
-    return AuthResponse(access_token=token, user=UserOut.model_validate(user), stores=[])
+    return _issue_auth_response(db, user, include_stores=False)
 
 
 @router.post("/login", response_model=AuthResponse)
@@ -93,22 +137,71 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> AuthResponse:
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is disabled")
 
-    token = create_access_token(str(user.id))
-    return AuthResponse(
-        access_token=token,
-        user=UserOut.model_validate(user),
-        stores=_user_store_summaries(db, user),
+    user.last_login_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(user)
+    return _issue_auth_response(db, user)
+
+
+@router.post("/refresh", response_model=AuthResponse)
+def refresh_tokens(payload: RefreshRequest, db: Session = Depends(get_db)) -> AuthResponse:
+    token_row = (
+        db.query(RefreshToken)
+        .filter(RefreshToken.token_hash == hash_token(payload.refresh_token))
+        .first()
     )
+    now = datetime.now(timezone.utc)
+    if token_row is None or token_row.revoked:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or revoked refresh token")
+
+    expires_at = (
+        token_row.expires_at.replace(tzinfo=timezone.utc)
+        if token_row.expires_at.tzinfo is None
+        else token_row.expires_at
+    )
+    if expires_at <= now:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token has expired")
+
+    user = db.get(User, token_row.user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account unavailable")
+
+    token_row.revoked = True
+    return _issue_auth_response(db, user)
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout(payload: RefreshRequest, db: Session = Depends(get_db)) -> None:
+    token_row = (
+        db.query(RefreshToken)
+        .filter(RefreshToken.token_hash == hash_token(payload.refresh_token))
+        .first()
+    )
+    if token_row is not None and not token_row.revoked:
+        token_row.revoked = True
+        db.commit()
+
+
+@router.post("/change-password", status_code=status.HTTP_204_NO_CONTENT)
+def change_password(
+    payload: ChangePasswordRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    if not verify_password(payload.current_password, user.password_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Current password is incorrect")
+
+    user.password_hash = hash_password(payload.new_password)
+    db.query(RefreshToken).filter(
+        RefreshToken.user_id == user.id,
+        RefreshToken.revoked.is_(False),
+    ).update({"revoked": True})
+    db.commit()
 
 
 @router.get("/me", response_model=AuthResponse)
 def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> AuthResponse:
-    token = create_access_token(str(user.id))
-    return AuthResponse(
-        access_token=token,
-        user=UserOut.model_validate(user),
-        stores=_user_store_summaries(db, user),
-    )
+    return _issue_auth_response(db, user, include_refresh=False)
 
 
 @router.post("/resend-verification")

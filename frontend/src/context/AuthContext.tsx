@@ -1,5 +1,14 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
-import { apiFetch, AuthResponse, getStoredToken, setStoredToken, StoreSummary, User } from "../api/client";
+import {
+  apiFetch,
+  AuthResponse,
+  getStoredRefreshToken,
+  getStoredToken,
+  setStoredRefreshToken,
+  setStoredToken,
+  StoreSummary,
+  User,
+} from "../api/client";
 
 interface AuthContextValue {
   user: User | null;
@@ -36,6 +45,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const applyAuth = (auth: AuthResponse) => {
     setStoredToken(auth.access_token);
+    if (auth.refresh_token) {
+      setStoredRefreshToken(auth.refresh_token);
+    }
     setUser(auth.user);
     setStores(auth.stores);
     if (auth.stores.length > 0) {
@@ -48,17 +60,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshSession = async () => {
     const token = getStoredToken();
-    if (!token) {
+    const refreshToken = getStoredRefreshToken();
+    if (!token && !refreshToken) {
       setUser(null);
       setStores([]);
       setLoading(false);
       return;
     }
     try {
-      const auth = await apiFetch<AuthResponse>("/auth/me");
+      const auth = token
+        ? await apiFetch<AuthResponse>("/auth/me")
+        : await apiFetch<AuthResponse>("/auth/refresh", {
+            method: "POST",
+            body: JSON.stringify({ refresh_token: refreshToken }),
+          });
       applyAuth(auth);
     } catch {
       setStoredToken(null);
+      setStoredRefreshToken(null);
       setUser(null);
       setStores([]);
     } finally {
@@ -67,7 +86,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = () => {
+    const refreshToken = getStoredRefreshToken();
+    if (refreshToken) {
+      void apiFetch("/auth/logout", {
+        method: "POST",
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      }).catch(() => {});
+    }
     setStoredToken(null);
+    setStoredRefreshToken(null);
     localStorage.removeItem(ACTIVE_STORE_KEY);
     setUser(null);
     setStores([]);

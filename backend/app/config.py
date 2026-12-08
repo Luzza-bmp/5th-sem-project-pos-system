@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     jwt_secret_key: str = "pasaley-dev-secret-change-in-production-32chars"
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 120
+    refresh_token_expire_days: int = 7
 
     groq_api_key: str = ""
     groq_model: str = "llama-3.3-70b-versatile"

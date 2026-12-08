@@ -1,4 +1,4 @@
-import { LifeBuoy, Lock, Mail, Palette, Save, Store as StoreIcon } from "lucide-react";
+import { KeyRound, LifeBuoy, Lock, Mail, Palette, Save, Store as StoreIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { apiFetch, SupportTicket } from "../api/client";
 import { useAuth } from "../context/AuthContext";
@@ -18,6 +18,9 @@ export function SettingsSupportPage() {
 
   const [pin, setPin] = useState("");
   const [appLockEnabled, setAppLockEnabled] = useState(Boolean(user?.app_lock_enabled));
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
 
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [ticketSubject, setTicketSubject] = useState("");
@@ -91,6 +94,39 @@ export function SettingsSupportPage() {
       setPin("");
       await refreshSession();
       setMessage("PIN & App Lock preferences updated.");
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setMessage(null);
+    if (newPassword.length < 8 || newPassword.length > 72) {
+      setError("New password must be between 8 and 72 characters.");
+      return;
+    }
+    if (!/[A-Z]/.test(newPassword) || !/[a-z]/.test(newPassword) || !/[0-9]/.test(newPassword)) {
+      setError("New password must include uppercase, lowercase, and a digit.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setError("New password and confirmation do not match.");
+      return;
+    }
+    try {
+      await apiFetch<void>("/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+        }),
+      });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setMessage("Password changed. Other sessions have been signed out.");
     } catch (err) {
       setError((err as Error).message);
     }
@@ -213,6 +249,39 @@ export function SettingsSupportPage() {
                 </button>
               )}
             </div>
+          </form>
+
+          <form className="card" style={{ padding: 18, display: "grid", gap: 10 }} onSubmit={handleChangePassword}>
+            <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
+              <KeyRound size={16} /> Change Password
+            </div>
+            <input
+              className="input"
+              type="password"
+              placeholder="Current Password"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              required
+            />
+            <input
+              className="input"
+              type="password"
+              placeholder="New Password (8+ chars, upper, lower, digit)"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              required
+            />
+            <input
+              className="input"
+              type="password"
+              placeholder="Confirm New Password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              required
+            />
+            <button className="btn btn-secondary" type="submit">
+              Update Password
+            </button>
           </form>
         </div>
       </div>

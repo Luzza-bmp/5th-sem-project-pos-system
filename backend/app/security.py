@@ -1,5 +1,6 @@
 import hashlib
 import secrets
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -23,8 +24,25 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     return password_hash.verify(plain_password, hashed_password)
 
 
+def validate_password_strength(password: str) -> str:
+    """Enforce password complexity and bcrypt-compatible 72-byte ceiling."""
+    if len(password.encode("utf-8")) > 72:
+        raise ValueError("Password must be at most 72 bytes.")
+    if not any(c.isupper() for c in password):
+        raise ValueError("Password must contain at least one uppercase letter.")
+    if not any(c.islower() for c in password):
+        raise ValueError("Password must contain at least one lowercase letter.")
+    if not any(c.isdigit() for c in password):
+        raise ValueError("Password must contain at least one digit.")
+    return password
+
+
 def generate_invite_token() -> str:
     return secrets.token_urlsafe(32)
+
+
+def generate_refresh_token() -> str:
+    return secrets.token_urlsafe(48)
 
 
 def hash_token(raw_token: str) -> str:
@@ -41,6 +59,8 @@ def create_access_token(
     expire = now + (expires_delta or timedelta(minutes=settings.access_token_expire_minutes))
     payload: dict[str, Any] = {
         "sub": subject,
+        "type": "access",
+        "jti": str(uuid.uuid4()),
         "iat": int(now.timestamp()),
         "exp": int(expire.timestamp()),
     }

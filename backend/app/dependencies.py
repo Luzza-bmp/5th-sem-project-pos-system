@@ -6,6 +6,7 @@ from typing import Callable
 import jwt
 from fastapi import Depends, HTTPException, Path, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -77,9 +78,17 @@ def get_current_user(
 
     try:
         payload = decode_access_token(credentials.credentials)
+        if payload.get("type") is not None and payload.get("type") != "access":
+            raise ValueError("Invalid token type")
         user_id = uuid.UUID(str(payload.get("sub")))
     except (jwt.PyJWTError, ValueError):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        db.execute(
+            text("SELECT set_config('app.current_user_id', :uid, true)"),
+            {"uid": str(user_id)},
+        )
 
     user = db.get(User, user_id)
     if user is None or not user.is_active:

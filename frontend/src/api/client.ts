@@ -6,6 +6,7 @@ export interface User {
   is_active: boolean;
   email_verified?: boolean;
   app_lock_enabled?: boolean;
+  last_login_at?: string | null;
   created_at: string;
 }
 
@@ -24,7 +25,9 @@ export interface StoreSummary {
 
 export interface AuthResponse {
   access_token: string;
+  refresh_token?: string | null;
   token_type: string;
+  expires_in?: number;
   user: User;
   stores: StoreSummary[];
 }
@@ -278,6 +281,17 @@ export function hasPermission(store: StoreSummary | null, perm: string): boolean
 }
 
 const TOKEN_KEY = "pasaley_token";
+const REFRESH_TOKEN_KEY = "pasaley_refresh_token";
+const NO_REFRESH_PATHS = new Set([
+  "/auth/login",
+  "/auth/register",
+  "/auth/signup",
+  "/auth/refresh",
+  "/auth/logout",
+  "/auth/change-password",
+  "/auth/pin/verify",
+]);
+let refreshPromise: Promise<boolean> | null = null;
 
 export function getStoredToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
@@ -291,7 +305,67 @@ export function setStoredToken(token: string | null): void {
   }
 }
 
-export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+export function getStoredRefreshToken(): string | null {
+  return localStorage.getItem(REFRESH_TOKEN_KEY);
+}
+
+export function setStoredRefreshToken(token: string | null): void {
+  if (token) {
+    localStorage.setItem(REFRESH_TOKEN_KEY, token);
+  } else {
+    localStorage.removeItem(REFRESH_TOKEN_KEY);
+  }
+}
+
+function extractErrorMessage(errBody: unknown, status: number): string {
+  const detail = (errBody as { detail?: unknown } | null)?.detail;
+  if (typeof detail === "string") {
+    return detail;
+  }
+  if (Array.isArray(detail) && detail.length > 0) {
+    const first = detail[0] as { msg?: unknown };
+    if (typeof first?.msg === "string") {
+      return first.msg.replace(/^Value error,\s*/i, "");
+    }
+  }
+  return `Request failed with status ${status}`;
+}
+
+async function attemptTokenRefresh(): Promise<boolean> {
+  const refreshToken = getStoredRefreshToken();
+  if (!refreshToken) return false;
+  if (!refreshPromise) {
+    refreshPromise = (async () => {
+      try {
+        const res = await fetch("/api/v1/auth/refresh", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh_token: refreshToken }),
+        });
+        if (!res.ok) {
+          setStoredToken(null);
+          setStoredRefreshToken(null);
+          return false;
+        }
+        const auth = (await res.json()) as AuthResponse;
+        setStoredToken(auth.access_token);
+        if (auth.refresh_token) {
+          setStoredRefreshToken(auth.refresh_token);
+        }
+        return true;
+      } catch {
+        setStoredToken(null);
+        setStoredRefreshToken(null);
+        return false;
+      } finally {
+        refreshPromise = null;
+      }
+    })();
+  }
+  return refreshPromise;
+}
+
+export async function apiFetch<T>(path: string, options: RequestInit = {}, allowRetry = true): Promise<T> {
   const token = getStoredToken();
   const headers = new Headers(options.headers);
   if (!headers.has("Content-Type") && options.body) {
@@ -306,13 +380,19 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
     headers,
   });
 
+  if (response.status === 401 && allowRetry && !NO_REFRESH_PATHS.has(path) && getStoredRefreshToken()) {
+    const refreshed = await attemptTokenRefresh();
+    if (refreshed) {
+      return apiFetch<T>(path, options, false);
+    }
+  }
+
   if (!response.ok) {
     const errBody = await response.json().catch(() => ({}));
-    const message =
-      typeof errBody.detail === "string"
-        ? errBody.detail
-        : `Request failed with status ${response.status}`;
-    throw new Error(message);
+    throw new Error(extractErrorMessage(errBody, response.status));
+  }
+  if (response.status === 204) {
+    return undefined as T;
   }
   return response.json() as Promise<T>;
 }

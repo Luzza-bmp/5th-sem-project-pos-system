@@ -20,6 +20,7 @@ def _sync_sqlite_columns() -> None:
         ("users", "phone", "VARCHAR(30)"),
         ("users", "pin_hash", "VARCHAR(255)"),
         ("users", "app_lock_enabled", "BOOLEAN NOT NULL DEFAULT 0"),
+        ("users", "last_login_at", "DATETIME"),
         ("stores", "workspace_type", "VARCHAR(30) NOT NULL DEFAULT 'store'"),
         ("stores", "setup_completed", "BOOLEAN NOT NULL DEFAULT 1"),
         ("stores", "store_photo_url", "TEXT"),
