@@ -26,6 +26,7 @@ __pycache__/
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/
+*.tsbuildinfo
 npm-debug.log*
 
 # IDE and OS
