@@ -56,7 +56,7 @@ def _fallback_parse_instruction(instruction_text: str) -> ParsedRestockPayload:
 
     if not items:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Could not extract restock items from instruction. Try e.g. 'Add 20 Wai Wai, 15 Dairy Milk'",
         )
     return ParsedRestockPayload(items=items)
@@ -89,7 +89,7 @@ def _extract_with_groq(instruction_text: str) -> tuple[ParsedRestockPayload, str
         return parsed, "groq"
     except (ValidationError, json.JSONDecodeError, KeyError, ValueError) as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"AI returned invalid restock structure: {exc}",
         ) from exc
     except Exception:
