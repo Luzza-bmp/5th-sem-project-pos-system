@@ -1,0 +1,371 @@
+import csv
+import io
+import json
+import uuid
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import or_
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.dependencies import StoreContext, require_permission
+from app.models.product import Product
+from app.models.stock_count import StockCount
+from app.models.stock_movement import StockMovement
+from app.schemas.pos import (
+    CsvImportRequest,
+    ProductCreateRequest,
+    ProductOut,
+    ProductUpdateRequest,
+    StockAdjustRequest,
+    StockCountCreateRequest,
+    StockCountOut,
+    StockMovementOut,
+)
+from app.services.audit_service import create_notification, log_audit
+
+router = APIRouter(prefix="/stores/{store_id}/products", tags=["Products & Inventory"])
+
+
+@router.get("", response_model=list[ProductOut])
+def list_products(
+    q: str | None = Query(default=None, description="Search by product name, SKU, or category"),
+    include_inactive: bool = Query(default=False),
+    ctx: StoreContext = Depends(require_permission("product:read")),
+    db: Session = Depends(get_db),
+):
+    query = db.query(Product).filter(Product.store_id == ctx.store.id)
+    if not include_inactive:
+        query = query.filter(Product.is_active.is_(True))
+    if q:
+        pattern = f"%{q.strip()}%"
+        query = query.filter(
+            or_(
+                Product.name.ilike(pattern),
+                Product.sku.ilike(pattern),
+                Product.category.ilike(pattern),
+            )
+        )
+    return query.order_by(Product.name.asc()).all()
+
+
+@router.post("", response_model=ProductOut, status_code=status.HTTP_201_CREATED)
+def create_product(
+    payload: ProductCreateRequest,
+    ctx: StoreContext = Depends(require_permission("product:write")),
+    db: Session = Depends(get_db),
+):
+    product = Product(
+        store_id=ctx.store.id,
+        name=payload.name.strip(),
+        sku=payload.sku.strip() if payload.sku else None,
+        category=payload.category.strip(),
+        unit_type=payload.unit_type.strip(),
+        unit_price=payload.unit_price,
+        cost_price=payload.cost_price,
+        stock_qty=payload.stock_qty,
+        low_stock_threshold=payload.low_stock_threshold,
+        mrp=payload.mrp,
+        photo_url=payload.photo_url,
+        variants_json=payload.variants_json,
+        metadata_json=payload.metadata_json,
+        is_downloadable=payload.is_downloadable,
+        download_url=payload.download_url,
+    )
+    db.add(product)
+    db.flush()
+
+    if payload.stock_qty > 0:
+        db.add(
+            StockMovement(
+                store_id=ctx.store.id,
+                product_id=product.id,
+                actor_user_id=ctx.user.id,
+                movement_type="restock",
+                delta_qty=payload.stock_qty,
+                balance_after=payload.stock_qty,
+                reference_type="initial_stock",
+                reference_id=product.id,
+                note="Initial opening stock",
+            )
+        )
+
+    db.commit()
+    db.refresh(product)
+    return product
+
+
+@router.patch("/{product_id}", response_model=ProductOut)
+def update_product(
+    product_id: uuid.UUID,
+    payload: ProductUpdateRequest,
+    ctx: StoreContext = Depends(require_permission("product:write")),
+    db: Session = Depends(get_db),
+):
+    product = (
+        db.query(Product)
+        .filter(Product.id == product_id, Product.store_id == ctx.store.id)
+        .first()
+    )
+    if product is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
+
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        if isinstance(value, str):
+            value = value.strip()
+        setattr(product, field, value)
+
+    db.commit()
+    db.refresh(product)
+    return product
+
+
+@router.post("/{product_id}/adjust-stock", response_model=ProductOut)
+def adjust_stock(
+    product_id: uuid.UUID,
+    payload: StockAdjustRequest,
+    ctx: StoreContext = Depends(require_permission("product:write")),
+    db: Session = Depends(get_db),
+):
+    product = (
+        db.query(Product)
+        .filter(Product.id == product_id, Product.store_id == ctx.store.id)
+        .first()
+    )
+    if product is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
+
+    new_qty = product.stock_qty + payload.delta_qty
+    if new_qty < 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Adjustment would result in negative stock ({new_qty})",
+        )
+
+    product.stock_qty = new_qty
+    db.add(
+        StockMovement(
+            store_id=ctx.store.id,
+            product_id=product.id,
+            actor_user_id=ctx.user.id,
+            movement_type="adjustment",
+            delta_qty=payload.delta_qty,
+            balance_after=new_qty,
+            reference_type="manual_adjustment",
+            reference_id=product.id,
+            note=payload.note.strip(),
+        )
+    )
+    db.commit()
+    db.refresh(product)
+    return product
+
+
+@router.get("/movements", response_model=list[StockMovementOut])
+def list_stock_movements(
+    product_id: uuid.UUID | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    ctx: StoreContext = Depends(require_permission("product:read")),
+    db: Session = Depends(get_db),
+):
+    query = db.query(StockMovement).filter(StockMovement.store_id == ctx.store.id)
+    if product_id is not None:
+        query = query.filter(StockMovement.product_id == product_id)
+    return query.order_by(StockMovement.created_at.desc()).limit(limit).all()
+
+
+@router.get("/downloadable", response_model=list[ProductOut])
+def list_downloadable_products(
+    ctx: StoreContext = Depends(require_permission("product:read")),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(Product)
+        .filter(Product.store_id == ctx.store.id, Product.is_active.is_(True), Product.is_downloadable.is_(True))
+        .order_by(Product.name.asc())
+        .all()
+    )
+
+
+@router.post("/import-csv")
+def import_products_csv(
+    payload: CsvImportRequest,
+    ctx: StoreContext = Depends(require_permission("product:write")),
+    db: Session = Depends(get_db),
+):
+    reader = csv.DictReader(io.StringIO(payload.csv_text.strip()))
+    created = 0
+    updated = 0
+    errors: list[str] = []
+
+    for idx, row in enumerate(reader, start=2):
+        name = (row.get("name") or row.get("Name") or "").strip()
+        if not name:
+            errors.append(f"Row {idx}: missing product name")
+            continue
+        try:
+            unit_price = Decimal(str(row.get("unit_price") or row.get("price") or "0").strip())
+            cost_price = Decimal(str(row.get("cost_price") or "0").strip())
+            stock_qty = int(str(row.get("stock_qty") or row.get("stock") or "0").strip())
+            mrp_raw = (row.get("mrp") or "").strip()
+            mrp = Decimal(mrp_raw) if mrp_raw else None
+        except (InvalidOperation, ValueError) as exc:
+            errors.append(f"Row {idx} ({name}): invalid numeric value ({exc})")
+            continue
+
+        sku = (row.get("sku") or "").strip() or None
+        category = (row.get("category") or "General").strip() or "General"
+        unit_type = (row.get("unit_type") or "pcs").strip() or "pcs"
+
+        existing = None
+        if sku:
+            existing = db.query(Product).filter(Product.store_id == ctx.store.id, Product.sku == sku).first()
+
+        if existing:
+            existing.name = name
+            existing.category = category
+            existing.unit_type = unit_type
+            existing.unit_price = unit_price
+            existing.cost_price = cost_price
+            existing.stock_qty = stock_qty
+            existing.mrp = mrp
+            updated += 1
+        else:
+            p = Product(
+                store_id=ctx.store.id,
+                name=name,
+                sku=sku,
+                category=category,
+                unit_type=unit_type,
+                unit_price=unit_price,
+                cost_price=cost_price,
+                stock_qty=stock_qty,
+                mrp=mrp,
+            )
+            db.add(p)
+            created += 1
+
+    log_audit(
+        db,
+        store_id=ctx.store.id,
+        actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
+        action="product.csv_import",
+        entity_type="product",
+        summary=f"CSV import: {created} created, {updated} updated, {len(errors)} errors",
+    )
+    db.commit()
+    return {"created": created, "updated": updated, "errors": errors}
+
+
+@router.get("/stock-counts", response_model=list[StockCountOut])
+def list_stock_counts(
+    ctx: StoreContext = Depends(require_permission("product:read")),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(StockCount)
+        .filter(StockCount.store_id == ctx.store.id)
+        .order_by(StockCount.created_at.desc())
+        .all()
+    )
+
+
+@router.post("/stock-counts", response_model=StockCountOut, status_code=status.HTTP_201_CREATED)
+def create_stock_count(
+    payload: StockCountCreateRequest,
+    ctx: StoreContext = Depends(require_permission("product:write")),
+    db: Session = Depends(get_db),
+):
+    product_ids = [item.product_id for item in payload.items]
+    products = {
+        p.id: p
+        for p in db.query(Product).filter(Product.store_id == ctx.store.id, Product.id.in_(product_ids)).all()
+    }
+    enriched = []
+    for item in payload.items:
+        p = products.get(item.product_id)
+        if p is None:
+            continue
+        enriched.append(
+            {
+                "product_id": str(p.id),
+                "product_name": p.name,
+                "system_qty": p.stock_qty,
+                "counted_qty": item.counted_qty,
+                "variance": item.counted_qty - p.stock_qty,
+            }
+        )
+    sc = StockCount(
+        store_id=ctx.store.id,
+        title=payload.title.strip(),
+        notes=payload.notes,
+        items_json=json.dumps(enriched),
+        created_by_user_id=ctx.user.id,
+    )
+    db.add(sc)
+    db.commit()
+    db.refresh(sc)
+    return sc
+
+
+@router.post("/stock-counts/{count_id}/reconcile", response_model=StockCountOut)
+def reconcile_stock_count(
+    count_id: uuid.UUID,
+    ctx: StoreContext = Depends(require_permission("product:write")),
+    db: Session = Depends(get_db),
+):
+    sc = db.query(StockCount).filter(StockCount.id == count_id, StockCount.store_id == ctx.store.id).first()
+    if sc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Stock count not found")
+    if sc.status == "reconciled":
+        return sc
+
+    items = json.loads(sc.items_json or "[]")
+    for entry in items:
+        pid = uuid.UUID(entry["product_id"])
+        p = db.query(Product).filter(Product.id == pid, Product.store_id == ctx.store.id).first()
+        if p is None:
+            continue
+        delta = int(entry["counted_qty"]) - p.stock_qty
+        if delta != 0:
+            p.stock_qty = int(entry["counted_qty"])
+            db.add(
+                StockMovement(
+                    store_id=ctx.store.id,
+                    product_id=p.id,
+                    actor_user_id=ctx.user.id,
+                    movement_type="adjustment",
+                    delta_qty=delta,
+                    balance_after=p.stock_qty,
+                    reference_type="stock_count",
+                    reference_id=sc.id,
+                    note=f"Physical count: {sc.title}",
+                )
+            )
+            if p.stock_qty <= p.low_stock_threshold:
+                create_notification(
+                    db,
+                    store_id=ctx.store.id,
+                    category="stock",
+                    title="Low Stock Alert",
+                    message=f"{p.name} has {p.stock_qty} {p.unit_type} left after stock count.",
+                )
+
+    sc.status = "reconciled"
+    sc.reconciled_at = datetime.now(timezone.utc)
+    log_audit(
+        db,
+        store_id=ctx.store.id,
+        actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
+        action="stock_count.reconcile",
+        entity_type="stock_count",
+        entity_id=str(sc.id),
+        summary=f"Reconciled physical stock count '{sc.title}'",
+    )
+    db.commit()
+    db.refresh(sc)
+    return sc

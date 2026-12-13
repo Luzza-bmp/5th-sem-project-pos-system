@@ -1,0 +1,147 @@
+def _auth_headers(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_extended_pos_accounting_reports_and_operations_flow(client):
+    # 1. Register + Email Verification + PIN Lock + Store Setup
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "owner2@pasaley.np", "full_name": "Owner Two", "password": "StrongPassword123"},
+    )
+    assert reg.status_code == 201
+    token = reg.json()["access_token"]
+    headers = _auth_headers(token)
+
+    resend = client.post("/api/v1/auth/resend-verification", headers=headers)
+    assert resend.status_code == 200
+    code = resend.json()["dev_code"]
+
+    verify_email = client.post("/api/v1/auth/verify-email", headers=headers, json={"code": code})
+    assert verify_email.status_code == 200
+    assert verify_email.json()["email_verified"] is True
+
+    pin_res = client.post("/api/v1/auth/pin", headers=headers, json={"pin": "4321", "app_lock_enabled": True})
+    assert pin_res.status_code == 200
+    assert pin_res.json()["app_lock_enabled"] is True
+    assert client.post("/api/v1/auth/pin/verify", headers=headers, json={"pin": "4321"}).status_code == 200
+    assert client.post("/api/v1/auth/pin/verify", headers=headers, json={"pin": "0000"}).status_code == 401
+
+    store_res = client.post(
+        "/api/v1/stores",
+        headers=headers,
+        json={"name": "Himalaya Mart", "theme_color": "#1E88E5", "currency_code": "NPR"},
+    )
+    assert store_res.status_code == 201
+    store_id = store_res.json()["id"]
+
+    # 2. CSV Product Import + Stock Count Reconcile
+    csv_res = client.post(
+        f"/api/v1/stores/{store_id}/products/import-csv",
+        headers=headers,
+        json={"csv_text": "name,sku,category,unit_type,unit_price,cost_price,mrp,stock_qty\nChiura 1kg,CH-1,Grains,pkt,120,90,130,20"},
+    )
+    assert csv_res.status_code == 200
+    assert csv_res.json()["created"] == 1
+
+    prods = client.get(f"/api/v1/stores/{store_id}/products", headers=headers).json()
+    prod_id = prods[0]["id"]
+
+    sc = client.post(
+        f"/api/v1/stores/{store_id}/products/stock-counts",
+        headers=headers,
+        json={"title": "Cycle Count", "items": [{"product_id": prod_id, "counted_qty": 18}]},
+    )
+    assert sc.status_code == 201
+    reconcile = client.post(f"/api/v1/stores/{store_id}/products/stock-counts/{sc.json()['id']}/reconcile", headers=headers)
+    assert reconcile.status_code == 200
+    assert reconcile.json()["status"] == "reconciled"
+
+    # 3. POS Custom Item + Cash Payment + Return
+    inv = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        headers=headers,
+        json={
+            "customer_name": "Ram",
+            "order_type": "sale",
+            "payment_method": "cash",
+            "items": [{"product_id": prod_id, "qty": 2, "unit_price": "115.00"}],
+            "custom_items": [{"name": "Carry Bag", "qty": 1, "unit_price": "10.00"}],
+        },
+    )
+    assert inv.status_code == 201
+    inv_id = inv.json()["id"]
+    assert float(inv.json()["total"]) == 240.0
+
+    pay = client.post(
+        f"/api/v1/stores/{store_id}/payments/initiate",
+        headers=headers,
+        json={"invoice_id": inv_id, "provider": "cash"},
+    ).json()
+    ver = client.post(
+        f"/api/v1/stores/{store_id}/payments/verify",
+        headers=headers,
+        json={"provider_ref": pay["provider_ref"], "paid_amount": pay["amount"], "simulate_outcome": "success"},
+    )
+    assert ver.status_code == 200
+    assert ver.json()["invoice"]["status"] == "paid"
+
+    ret = client.post(
+        f"/api/v1/stores/{store_id}/invoices/{inv_id}/return",
+        headers=headers,
+        json={"reason": "Customer changed mind"},
+    )
+    assert ret.status_code == 200
+    assert ret.json()["status"] == "refunded"
+
+    # 4. Parties + Accounting + Reports + AI + Search + Audit + Devices + Support
+    party = client.post(
+        f"/api/v1/stores/{store_id}/parties",
+        headers=headers,
+        json={"party_type": "supplier", "name": "CG Distributors", "payable_balance": 5000},
+    )
+    assert party.status_code == 201
+
+    entry = client.post(
+        f"/api/v1/stores/{store_id}/accounting/entries",
+        headers=headers,
+        json={"entry_type": "expense", "amount": 500, "description": "Electricity Bill"},
+    )
+    assert entry.status_code == 201
+
+    stmt = client.get(f"/api/v1/stores/{store_id}/accounting/statement", headers=headers)
+    assert stmt.status_code == 200
+    assert stmt.json()["expenses"]["operating_expenses"] == 500.0
+
+    analytics = client.get(f"/api/v1/stores/{store_id}/reports/analytics?period=monthly", headers=headers)
+    assert analytics.status_code == 200
+    assert analytics.json()["kpis"]["returned_orders"] == 1
+
+    csv_export = client.get(f"/api/v1/stores/{store_id}/reports/export/csv?period=monthly", headers=headers)
+    assert csv_export.status_code == 200
+    assert "Invoice Number" in csv_export.text
+
+    ai_ask = client.post(f"/api/v1/stores/{store_id}/ai/ask", headers=headers, json={"question": "How is my stock?"})
+    assert ai_ask.status_code == 200
+
+    search = client.get(f"/api/v1/stores/{store_id}/search?q=Chiura", headers=headers)
+    assert search.status_code == 200
+    assert len(search.json()["products"]) == 1
+
+    audit = client.get(f"/api/v1/stores/{store_id}/audit", headers=headers)
+    assert audit.status_code == 200
+    assert audit.json()["total"] >= 1
+
+    dev = client.post(
+        f"/api/v1/stores/{store_id}/devices",
+        headers=headers,
+        json={"device_name": "Counter 1", "device_type": "pos_terminal", "sync_mode": "lan"},
+    )
+    assert dev.status_code == 201
+    assert client.post(f"/api/v1/stores/{store_id}/devices/{dev.json()['id']}/sync", headers=headers).status_code == 200
+
+    ticket = client.post(
+        f"/api/v1/stores/{store_id}/support/tickets",
+        headers=headers,
+        json={"subject": "Printer setup", "category": "other", "description": "Need thermal printer help"},
+    )
+    assert ticket.status_code == 201

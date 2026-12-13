@@ -1,0 +1,398 @@
+export interface User {
+  id: string;
+  email: string;
+  full_name: string;
+  phone?: string | null;
+  is_active: boolean;
+  email_verified?: boolean;
+  app_lock_enabled?: boolean;
+  last_login_at?: string | null;
+  created_at: string;
+}
+
+export interface StoreSummary {
+  store_id: string;
+  store_name: string;
+  theme_color: string;
+  currency_code: string;
+  role: "owner" | "manager" | "cashier";
+  workspace_type?: string;
+  setup_completed?: boolean;
+  store_photo_url?: string | null;
+  support_email?: string | null;
+  permissions?: string[];
+}
+
+export interface AuthResponse {
+  access_token: string;
+  refresh_token?: string | null;
+  token_type: string;
+  expires_in?: number;
+  user: User;
+  stores: StoreSummary[];
+}
+
+export interface Product {
+  id: string;
+  store_id: string;
+  name: string;
+  sku: string | null;
+  category: string;
+  unit_type: string;
+  unit_price: string;
+  cost_price: string;
+  stock_qty: number;
+  low_stock_threshold: number;
+  is_active: boolean;
+  mrp?: string | null;
+  photo_url?: string | null;
+  variants_json?: string | null;
+  metadata_json?: string | null;
+  is_downloadable?: boolean;
+  download_url?: string | null;
+  created_at: string;
+}
+
+export interface StockMovement {
+  id: string;
+  store_id: string;
+  product_id: string;
+  movement_type: string;
+  delta_qty: number;
+  balance_after: number;
+  reference_type: string | null;
+  reference_id: string | null;
+  note: string | null;
+  created_at: string;
+}
+
+export interface InvoiceItem {
+  id: string;
+  product_id: string;
+  product_name_snapshot: string;
+  unit_type_snapshot: string;
+  qty: number;
+  unit_price: string;
+  line_total: string;
+}
+
+export interface Payment {
+  id: string;
+  store_id: string;
+  invoice_id: string;
+  provider: "esewa_test" | "khalti_test" | "cash";
+  provider_ref: string;
+  amount: string;
+  status: "initiated" | "verified" | "failed" | "expired";
+  qr_payload: string | null;
+  expires_at: string;
+  verified_at: string | null;
+  created_at: string;
+}
+
+export interface Invoice {
+  id: string;
+  store_id: string;
+  invoice_number: string;
+  customer_name: string | null;
+  status: string;
+  order_type?: "sale" | "purchase";
+  payment_method?: string;
+  party_id?: string | null;
+  notes?: string | null;
+  return_reason?: string | null;
+  custom_items_json?: string | null;
+  subtotal: string;
+  discount: string;
+  total: string;
+  finalized_at: string | null;
+  created_at: string;
+  items: InvoiceItem[];
+  payments: Payment[];
+}
+
+export interface RestockLine {
+  id: string;
+  batch_id: string;
+  raw_item_name: string;
+  requested_qty: number;
+  unit_note: string | null;
+  matched_product_id: string | null;
+  matched_product_name: string | null;
+  match_confidence: number;
+  status: "pending" | "unmatched" | "approved" | "rejected";
+  approved_at: string | null;
+}
+
+export interface RestockBatch {
+  id: string;
+  store_id: string;
+  instruction_text: string;
+  ai_provider: string;
+  status: string;
+  created_at: string;
+  reviewed_at: string | null;
+  lines: RestockLine[];
+}
+
+export interface StoreReportSummary {
+  store_name: string;
+  currency_code: string;
+  total_products: number;
+  low_stock_count: number;
+  paid_invoices_count: number;
+  total_revenue: string;
+  pending_restock_batches: number;
+}
+
+export interface StoreMember {
+  id: string;
+  user_id: string;
+  email: string;
+  full_name: string;
+  role: "owner" | "manager" | "cashier";
+  is_active: boolean;
+  permissions?: string[];
+  salary_amount?: string;
+  salary_cycle?: string;
+  created_at: string;
+}
+
+export interface Party {
+  id: string;
+  store_id: string;
+  party_type: "customer" | "supplier";
+  name: string;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+  opening_balance: string;
+  receivable_balance: string;
+  payable_balance: string;
+  notes: string | null;
+  created_at: string;
+}
+
+export interface LedgerCategory {
+  id: string;
+  store_id: string;
+  name: string;
+  kind: "income" | "expense";
+  description: string | null;
+}
+
+export interface CashAccount {
+  id: string;
+  store_id: string;
+  name: string;
+  account_type: "cash" | "bank";
+  balance: string;
+  is_default: boolean;
+}
+
+export interface FinancialEntry {
+  id: string;
+  store_id: string;
+  entry_type: "income" | "expense";
+  category_id: string | null;
+  cash_account_id: string | null;
+  amount: string;
+  description: string;
+  entry_date: string;
+}
+
+export interface FinancialStatement {
+  currency_code: string;
+  income: { pos_sales: number; other_income: number; total_income: number };
+  expenses: { pos_purchases: number; operating_expenses: number; total_expenses: number };
+  net_profit: number;
+  balance_sheet: {
+    cash_and_bank: number;
+    accounts_receivable: number;
+    accounts_payable: number;
+    net_position: number;
+  };
+}
+
+export interface StockCount {
+  id: string;
+  store_id: string;
+  title: string;
+  status: "open" | "reconciled";
+  items_json: string;
+  notes: string | null;
+  reconciled_at: string | null;
+  created_at: string;
+}
+
+export interface AuditEventItem {
+  id: string;
+  actor_name: string;
+  device_name: string;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  summary: string;
+  created_at: string;
+}
+
+export interface RegisteredDevice {
+  id: string;
+  device_name: string;
+  device_type: string;
+  sync_mode: "cloud" | "lan" | "offline";
+  is_online: boolean;
+  last_synced_at: string;
+}
+
+export interface NotificationItem {
+  id: string;
+  category: string;
+  title: string;
+  message: string;
+  is_read: boolean;
+  created_at: string;
+}
+
+export interface NotificationPreferences {
+  transaction_alerts: boolean;
+  stock_alerts: boolean;
+  in_app_enabled: boolean;
+  email_enabled: boolean;
+  sound_enabled: boolean;
+}
+
+export interface SupportTicket {
+  id: string;
+  subject: string;
+  category: string;
+  description: string;
+  status: string;
+  created_at: string;
+}
+
+export function hasPermission(store: StoreSummary | null, perm: string): boolean {
+  if (!store) return false;
+  if (store.role === "owner") return true;
+  if (store.permissions && store.permissions.length > 0) {
+    return store.permissions.includes(perm);
+  }
+  return true;
+}
+
+const LEGACY_TOKEN_KEY = "pasaley_token";
+const LEGACY_REFRESH_TOKEN_KEY = "pasaley_refresh_token";
+const NO_REFRESH_PATHS = new Set([
+  "/auth/login",
+  "/auth/register",
+  "/auth/signup",
+  "/auth/refresh",
+  "/auth/logout",
+  "/auth/change-password",
+  "/auth/pin/verify",
+]);
+let accessTokenMemory: string | null = null;
+let refreshPromise: Promise<boolean> | null = null;
+
+export function getStoredToken(): string | null {
+  return accessTokenMemory;
+}
+
+export function setStoredToken(token: string | null): void {
+  accessTokenMemory = token;
+  if (token === null) {
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
+    localStorage.removeItem(LEGACY_REFRESH_TOKEN_KEY);
+  }
+}
+
+function extractErrorMessage(errBody: unknown, status: number): string {
+  const detail = (errBody as { detail?: unknown } | null)?.detail;
+  if (typeof detail === "string") {
+    return detail;
+  }
+  if (Array.isArray(detail) && detail.length > 0) {
+    const first = detail[0] as { msg?: unknown };
+    if (typeof first?.msg === "string") {
+      return first.msg.replace(/^Value error,\s*/i, "");
+    }
+  }
+  return `Request failed with status ${status}`;
+}
+
+async function attemptTokenRefresh(): Promise<boolean> {
+  if (!refreshPromise) {
+    refreshPromise = (async () => {
+      try {
+        const res = await fetch("/api/v1/auth/refresh", {
+          method: "POST",
+          credentials: "include",
+        });
+        if (!res.ok) {
+          setStoredToken(null);
+          return false;
+        }
+        const auth = (await res.json()) as AuthResponse;
+        setStoredToken(auth.access_token);
+        return true;
+      } catch {
+        setStoredToken(null);
+        return false;
+      } finally {
+        refreshPromise = null;
+      }
+    })();
+  }
+  return refreshPromise;
+}
+
+export async function apiFetch<T>(path: string, options: RequestInit = {}, allowRetry = true): Promise<T> {
+  const token = getStoredToken();
+  const headers = new Headers(options.headers);
+  if (!headers.has("Content-Type") && options.body) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  const response = await fetch(`/api/v1${path}`, {
+    ...options,
+    credentials: "include",
+    headers,
+  });
+
+  if (response.status === 401 && allowRetry && !NO_REFRESH_PATHS.has(path)) {
+    const refreshed = await attemptTokenRefresh();
+    if (refreshed) {
+      return apiFetch<T>(path, options, false);
+    }
+  }
+
+  if (!response.ok) {
+    const errBody = await response.json().catch(() => ({}));
+    throw new Error(extractErrorMessage(errBody, response.status));
+  }
+  if (response.status === 204) {
+    return undefined as T;
+  }
+  return response.json() as Promise<T>;
+}
+
+const MONOGRAM_PALETTE = [
+  { bg: "#ffdcc2", fg: "#6d3a00" },
+  { bg: "#dced4a", fg: "#333900" },
+  { bg: "#c6e5f7", fg: "#184e63" },
+  { bg: "#fadeca", fg: "#5f3b18" },
+  { bg: "#e7d7ff", fg: "#4f2d73" },
+  { bg: "#cdeccf", fg: "#1f4f2a" },
+];
+
+export function monogramColors(name: string): { bg: string; fg: string } {
+  let hash = 0;
+  const clean = name.trim().toLowerCase();
+  for (let i = 0; i < clean.length; i += 1) {
+    hash = (hash * 31 + clean.charCodeAt(i)) | 0;
+  }
+  return MONOGRAM_PALETTE[Math.abs(hash) % MONOGRAM_PALETTE.length];
+}

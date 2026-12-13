@@ -1,12 +1,9 @@
-# 5th-sem-project-pos-system
-# Pasaley
-### Multi-Tenant Cloud Point-of-Sale System with AI-Assisted Inventory Restocking
+# Pasaley — Multi-Tenant Cloud POS System
 
-Pasaley is a cloud-based Point-of-Sale (POS) system designed to help businesses manage sales, products, inventory, invoices, and payments from a centralized platform.
+<img src="https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white" /> <img src="https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black" /> <img src="https://img.shields.io/badge/TypeScript-5.6-3178C6?style=flat-square&logo=typescript&logoColor=white" /> <img src="https://img.shields.io/badge/PostgreSQL%20%2F%20SQLite-ready-blue?style=flat-square" /> <img src="https://img.shields.io/badge/tests-32%20passing-brightgreen?style=flat-square" />
 
-The system follows a **multi-tenant architecture**, allowing multiple independent stores to use the same application while keeping their data isolated and secure.
-
-It also aims to integrate AI-assisted inventory analysis to help store owners make better restocking decisions based on historical sales and stock information.
+> **5th Semester Project** — Multi-tenant Point-of-Sale (POS) system with store isolation, PostgreSQL Row-Level Security (RLS), eSewa/Khalti QR payment verification, Groq AI–assisted inventory restocking, and full cross-platform local setup for **Windows, macOS, and Linux**.  
+> **Branch:** `Dhunju` · **Database Guide:** [database_setup.md](database_setup.md)
 
 ---
 
@@ -14,371 +11,541 @@ It also aims to integrate AI-assisted inventory analysis to help store owners ma
 
 - [Project Overview](#project-overview)
 - [Objectives](#objectives)
-- [Key Features](#key-features)
-- [Technology Stack](#technology-stack)
-- [Database Design](#database-design)
-- [Database Security](#database-security)
+- [What's Built](#whats-built)
+- [Technology Stack & Architecture](#technology-stack--architecture)
+- [Getting Started (Windows, macOS & Linux)](#getting-started-windows-macos--linux)
+- [Database Design & Security](#database-design--security)
 - [Project Structure](#project-structure)
-- [Getting Started](#getting-started)
-- [Database Setup](#database-setup)
+- [Backend API](#backend-api)
+- [Frontend Pages](#frontend-pages)
+- [Payment Flow](#payment-flow)
+- [AI Restocking Flow](#ai-restocking-flow)
 - [Environment Variables](#environment-variables)
-- [Contributors](#contributors)
+- [Running Tests & Builds](#running-tests--builds)
+- [Recent Updates](#recent-updates)
+- [Contributors & License](#contributors--license)
 
 ---
 
 ## Project Overview
 
-Traditional small businesses often manage their sales and inventory manually or use disconnected systems. This can lead to inaccurate stock records, inefficient billing, difficulty tracking sales, and poor restocking decisions.
+Traditional small businesses often manage their sales and inventory manually or use disconnected tools, leading to inaccurate stock records, slow billing, and poor restocking decisions.
 
-Pasaley aims to solve these problems by providing a centralized POS platform with inventory management and AI-assisted restocking capabilities.
+Pasaley provides a centralized cloud POS platform built around three core principles:
 
-The system is designed around three important principles:
-
-1. **Multi-tenancy:** Multiple stores can operate independently on the same platform.
-2. **Security:** Store data must remain isolated, with access controlled by user roles and database-level security.
-3. **Intelligence:** Historical sales and inventory data can be used to generate useful restocking recommendations.
+1. **Multi-tenancy:** Multiple independent stores operate on the same platform with strict data isolation.
+2. **Security:** Access is controlled by JWT authentication, role-based permissions (`owner`, `manager`, `cashier`), and PostgreSQL Row-Level Security (RLS).
+3. **Intelligence:** Natural-language AI restocking (Groq + RapidFuzz) and an AI store assistant help owners manage inventory faster.
 
 ## Objectives
 
-- Develop a cloud-based POS system for multiple stores.
-- Provide secure user authentication and role-based access control.
-- Simplify product, inventory, sales, and payment management.
-- Maintain accurate stock records and transaction history.
-- Generate invoices and sales reports.
-- Implement AI-assisted inventory restocking recommendations.
-- Ensure secure data isolation between different stores.
-
-## Key Features
-
-### 1. User Authentication and Authorization
-- User registration and login.
-- Secure password storage.
-- JWT-based authentication.
-- Role-based access control.
-- Two-factor authentication.
-- Protected API endpoints.
-
-### 2. Multi-Tenant Store Management
-- Register and manage stores.
-- Manage store owners and employees.
-- Invite employees to stores.
-- Assign roles and permissions.
-- Keep each store's data isolated.
-
-### 3. Product and Inventory Management
-- Add, update, and manage products.
-- Track available stock.
-- Record stock movements.
-- Manage restocking batches.
-- Monitor inventory levels.
-- Generate low-stock alerts.
-
-### 4. Point-of-Sale Management
-- Search and select products.
-- Create sales transactions.
-- Calculate totals and discounts.
-- Generate invoices and receipts.
-- Record customer payments.
-- Maintain sales history.
-
-### 5. AI-Assisted Inventory Restocking
-- Analyze historical sales data.
-- Identify frequently sold products.
-- Estimate future inventory requirements.
-- Recommend restocking quantities.
-- Help store owners make informed inventory decisions.
-
-### 6. Reports and Analytics
-- View sales summaries.
-- Monitor inventory levels.
-- Track payments and transactions.
-- Analyze product performance.
-
-*Features are planned for implementation unless explicitly marked as completed in the project status section.*
+- Develop a cloud-based multi-tenant POS system for multiple stores.
+- Provide secure user authentication, refresh token rotation, and role-based access control.
+- Simplify product, inventory, stock count, sales/purchase, and payment management.
+- Maintain accurate stock movement and audit logs.
+- Generate invoices, financial statements, and sales reports.
+- Implement AI-assisted inventory restocking recommendations with human-in-the-loop approval.
+- Enforce secure data isolation between stores at both the API and database layers.
 
 ---
 
-## Technology Stack
+## What's Built
+
+| Feature | Status |
+|---|---|
+| Multi-tenant store registration & isolation | ✅ |
+| JWT auth (register, login, `HttpOnly` refresh cookie rotation, logout, change password, PIN lock, dev-gated verification codes & production config guard) | ✅ |
+| Role-based access control (`owner` / `manager` / `cashier`) + custom permissions | ✅ |
+| Staff invite token system & member management | ✅ |
+| Product & inventory management (edit modal gated by `product:write`, variants, CSV import) + physical stock counts | ✅ |
+| Stock movement & activity audit ledgers | ✅ |
+| POS checkout with server-side totals, manager/owner-only price overrides & custom items, order history, voids & returns | ✅ |
+| eSewa & Khalti test-mode QR payments + Cash payments | ✅ |
+| Server-side payment verification (amount check, expiry, duplicate-callback guard) | ✅ |
+| Atomic stock deduction & idempotent invoice finalization | ✅ |
+| Groq AI + RapidFuzz restock parser & human-in-the-loop approval | ✅ |
+| AI store assistant & transaction extractor | ✅ |
+| Customers & suppliers (`parties`) ledger | ✅ |
+| Accounting (categories, cash/bank accounts, entries, P&L / balance sheet) | ✅ |
+| Device sync, notifications, global search & support tickets | ✅ |
+| PostgreSQL / Supabase primary database with Alembic + RLS policies | ✅ |
+| SQLite dev fallback (zero-setup local run) | ✅ |
+| React + TypeScript + Vite SPA (13 pages) | ✅ |
+| Backend integration & PostgreSQL RLS test suite (`19 passed`) | ✅ |
+| Frontend Vitest & ESLint suite (`13 passed`, `0` lint errors) | ✅ |
+
+---
+
+## Technology Stack & Architecture
 
 | Component | Technology |
 |---|---|
-| Backend | Python, FastAPI |
-| Frontend | React |
-| Database | PostgreSQL |
-| Database Platform | Supabase |
-| ORM | SQLAlchemy |
-| Database Migrations | Alembic |
-| Data Validation | Pydantic |
-| Authentication | JWT |
-| Database Security | PostgreSQL Row-Level Security (RLS) |
-| Version Control | Git and GitHub |
-
----
-
-### Architecture Explanation
-
-- **React:** Provides the user interface.
-- **FastAPI:** Handles API requests and application logic.
-- **Authentication:** Verifies users and controls access to protected endpoints.
-- **SQLAlchemy:** Handles database interactions.
-- **PostgreSQL:** Stores application data.
-- **RLS:** Enforces row-level access restrictions inside the database.
-- **AI Restocking Service:** Analyzes inventory and sales information to generate recommendations.
-
----
-
-## Database Design
-
-The initial database schema contains 11 application tables.
-
-| Table | Purpose |
-|---|---|
-| `users` | Stores user account information |
-| `stores` | Stores registered shop information |
-| `members` | Connects users with stores and their roles |
-| `invites` | Manages store invitations |
-| `products` | Stores product information |
-| `invoices` | Stores sales invoices |
-| `items` | Stores individual invoice items |
-| `payments` | Stores payment records |
-| `stock_movements` | Tracks inventory changes |
-| `restock_batches` | Stores restocking batch information |
-| `restock_lines` | Stores individual items in restocking batches |
-
-The schema is managed using SQLAlchemy models and Alembic migrations.
-
-### Database Migrations
-
-Alembic is used to maintain database schema changes in version control.
-
-This allows every developer to reproduce the same database structure without manually creating tables.
-
-To apply all available migrations:
-
-```bash
-alembic upgrade head
-```
-
----
-
-## Database Security
-
-Database security is a core part of Pasaley because multiple independent stores share the same database infrastructure.
-
-### 1. PostgreSQL Roles
-
-Two database roles have been created to separate responsibilities:
-
-| Role | Responsibility |
-|---|---|
-| `pasaley_app` | Handles normal application database operations |
-| `pasaley_provisioner` | Provides restricted permissions for initial store provisioning |
-
-This follows the principle of **Least Privilege**, meaning each role receives only the permissions it needs.
-
-### 2. Row-Level Security (RLS)
-
-RLS is enabled on all 11 application tables.
-
-It ensures that users can only access records they are authorized to access.
-
-For example:
-- A store owner can access their own store's authorized data.
-- A manager can perform permitted management operations.
-- An active store member can access permitted store information.
-- Users cannot access another store's private records simply by changing an API request.
-
-### 3. Database Security Functions
-
-The security migration introduces functions such as:
-
-- `current_app_user_id()` — identifies the authenticated application user within the database transaction.
-- `has_store_role()` — checks whether a user has an allowed role in a store.
-- `is_active_store_member()` — checks active store membership.
-- `provision_initial_store()` — handles initial store provisioning.
-- `rls_auto_enable()` — supports automatic RLS enablement on newly created public tables.
-
-The backend must verify the user's JWT before setting the authenticated user ID in the database transaction. The user ID must never be trusted directly from frontend input.
-
-### 4. Security Migration
-
-The database security migration is:
-
-`6917bb725011_add_database_security_and_rls_policies.py`
-
-It adds the database roles' required privileges, security functions, RLS policies, and automatic RLS trigger.
-
----
-
-## Project Structure
-
-The repository is organized into separate frontend and backend components.
+| Backend | Python (3.11+, 3.12 recommended), FastAPI |
+| Frontend | React 18, TypeScript, Vite, TanStack Query |
+| Primary Database | PostgreSQL (Supabase) with Row-Level Security (RLS) |
+| Local Dev Fallback | SQLite (`pasaley_dev.db`) |
+| ORM & Migrations | SQLAlchemy, Alembic |
+| Data Validation | Pydantic v2 |
+| Authentication | JWT (Access + Refresh tokens), Argon2 password hashing |
+| AI & Matching | Groq (`llama-3.3-70b-versatile`), RapidFuzz |
 
 ```text
-5th-sem-project-pos-system/
-│
-├── backend/
-│   ├── app/
-│   │   ├── models/
-│   │   ├── routes/
-│   │   ├── services/
-│   │   └── ...
-│   │
-│   ├── database/
-│   │   └── bootstrap_roles.sql
-│   │
-│   ├── migrations/
-│   │   ├── versions/
-│   │   └── env.py
-│   │
-│   ├── requirements.txt
-│   ├── alembic.ini
-│   └── .env
-│
-├── frontend/
-│   └── ...
-│
-├── docs/
-│   └── ...
-│
-├── .gitignore
-└── README.md
+┌────────────────────────────────────────────────────────────────────┐
+│                        React / Vite SPA                            │
+│  POS · Orders · Inventory · Stock · Parties · Staff · Accounting   │
+│  Reports · AI Restock · Activity · Sync · Settings                 │
+│  Vite dev-proxy  →  http://localhost:5173/api → http://localhost:8000
+└──────────────────────────────┬─────────────────────────────────────┘
+                               │ HTTP / JSON
+┌──────────────────────────────▼─────────────────────────────────────┐
+│                    FastAPI Backend (/api/v1)                       │
+│  /auth · /stores · /products · /invoices · /payments               │
+│  /restock · /ai · /reports · /parties · /accounting · operations   │
+│                                                                    │
+│  ┌─────────────┐  ┌──────────────────┐  ┌──────────────────────┐  │
+│  │  JWT Auth   │  │  RBAC + RLS Ctx  │  │  Pydantic v2 Schemas │  │
+│  └─────────────┘  └──────────────────┘  └──────────────────────┘  │
+│  ┌─────────────┐  ┌──────────────────┐  ┌──────────────────────┐  │
+│  │  SQLAlchemy │  │  Payment Service │  │  Groq + RapidFuzz    │  │
+│  │  ORM        │  │  (eSewa/Khalti)  │  │  AI Restock          │  │
+│  └──────┬──────┘  └──────────────────┘  └──────────────────────┘  │
+└─────────┼──────────────────────────────────────────────────────────┘
+          │
+  ┌───────▼───────────────┐          ┌──────────────────────┐
+  │ PostgreSQL / Supabase │   OR     │  SQLite (local dev)  │
+  │ (Primary + RLS)       │          │  pasaley_dev.db      │
+  └───────────────────────┘          └──────────────────────┘
 ```
-
-*The structure will expand as additional modules are implemented.*
 
 ---
 
-## Getting Started
-
-Follow these instructions to set up your local development environment.
+## Getting Started (Windows, macOS & Linux)
 
 ### Prerequisites
 
 Make sure you have installed:
 
-- Python 3.12
-- Git
-- Node.js and npm (for frontend development)
-- A Supabase account
-- A code editor such as Visual Studio Code
+- **Python 3.11 or newer** (Python 3.12 recommended):
+  - **Windows:** Check **"Add python.exe to PATH"** during installation (or install via `winget install Python.Python.3.12`).
+  - **macOS:** Install via Homebrew (`brew install python@3.12`) so `python3` resolves to 3.11+ instead of the older system Python.
+- **Node.js 18 or newer** (includes `npm`; macOS: `brew install node`, Windows: `winget install OpenJS.NodeJS.LTS`).
+- **Git** (macOS: `xcode-select --install` or `brew install git`, Windows: `winget install Git.Git`).
+- **A Supabase account** (for the primary PostgreSQL + RLS database; optional if you only want the SQLite local fallback)
 
-### 1. Clone the Repository
+### 1 · Clone the Repository
+
+Run in **PowerShell** (Windows) or **Terminal** (macOS / Linux):
 
 ```bash
 git clone https://github.com/Luzza-bmp/5th-sem-project-pos-system.git
-```
-
-Navigate into the project:
-
-```bash
 cd 5th-sem-project-pos-system
+git checkout Dhunju
 ```
 
-Switch to the database development branch if you need the latest database migrations:
+### 2 · Configure the Database (Supabase / PostgreSQL — Primary)
 
+Each developer should use their own independent Supabase project. Follow [database_setup.md](database_setup.md) to:
+
+1. Create a Supabase project.
+2. Run [`backend/database/bootstrap_roles.sql`](backend/database/bootstrap_roles.sql) in the Supabase SQL Editor to create `pasaley_app` and `pasaley_provisioner`, and set a password for `pasaley_app`.
+3. Copy `.env.example` to **`backend/.env`** (note: the backend reads `backend/.env`, not the repo root):
+
+**Windows (PowerShell):**
+```powershell
+Copy-Item .env.example backend\.env
+```
+
+**macOS / Linux:**
 ```bash
-git checkout database
+cp .env.example backend/.env
 ```
 
-### 2. Set Up the Backend
+4. Edit `backend/.env` and fill in your Supabase `DATABASE_URL` (`pasaley_app`) and `MIGRATION_DATABASE_URL` (owner/postgres role), plus a strong `JWT_SECRET_KEY`.
 
-Navigate to the backend directory:
+> **Local Dev Fallback (SQLite — No Database Required):**  
+> If `backend/.env` is omitted or does not configure PostgreSQL URLs, the backend automatically uses SQLite (`pasaley_dev.db` at the repo root) and creates tables on startup.
 
+### 3 · Run the Backend & Frontend
+
+#### Option A: One-Command Startup Scripts (Recommended)
+
+Open **two terminals** at the repository root:
+
+**Windows (PowerShell):**
+```powershell
+# Terminal 1 (Backend)
+.\start_backend.ps1
+
+# Terminal 2 (Frontend)
+.\start_frontend.ps1
+```
+> *If Windows PowerShell blocks local scripts, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once and retry.*
+
+**macOS / Linux:**
 ```bash
-cd backend
+# If needed once: chmod +x start_backend.sh start_frontend.sh
+
+# Terminal 1 (Backend)
+./start_backend.sh
+
+# Terminal 2 (Frontend)
+./start_frontend.sh
 ```
 
-Create a virtual environment:
+Both sets of scripts automatically create `.venv` (if missing), install Python/npm dependencies, run `alembic upgrade head` when `MIGRATION_DATABASE_URL` is configured (or fall back to SQLite), and start the dev servers.
 
-```bash
-python -m venv .venv
+#### Option B: Manual Step-by-Step Setup
+
+**Windows (PowerShell):**
+```powershell
+# Terminal 1 — Backend
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+
+# Run migrations (only if MIGRATION_DATABASE_URL is set in backend\.env)
+Set-Location backend
+..\.venv\Scripts\alembic.exe upgrade head
+Set-Location ..
+
+.\.venv\Scripts\uvicorn.exe app.main:app --app-dir backend --host 0.0.0.0 --port 8000 --reload
 ```
-
-Activate it.
-
-**Windows PowerShell:**
 
 ```powershell
-.venv\Scripts\Activate.ps1
+# Terminal 2 — Frontend
+Set-Location frontend
+npm install
+npm run dev
 ```
 
-**Linux/macOS:**
+**macOS & Linux:**
+```bash
+# Terminal 1 — Backend
+python3 -m venv .venv
+.venv/bin/python -m pip install --upgrade pip
+.venv/bin/python -m pip install -r backend/requirements.txt
+
+# Run migrations (only if MIGRATION_DATABASE_URL is set in backend/.env)
+cd backend && ../.venv/bin/alembic upgrade head && cd ..
+
+.venv/bin/uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port 8000 --reload
+```
 
 ```bash
-source .venv/bin/activate
+# Terminal 2 — Frontend
+cd frontend
+npm install
+npm run dev
 ```
 
-Install the dependencies:
+### 4 · Open & Stop the App
 
+- **Frontend App:** http://localhost:5173
+- **Swagger API Docs:** http://localhost:8000/docs
+- **Health Check:** http://localhost:8000/health
+
+#### Stopping the Servers
+
+Press **`Ctrl + C`** in each terminal window. If a server is still running in the background or a port is stuck:
+
+**Windows (PowerShell):**
+```powershell
+Get-NetTCPConnection -LocalPort 8000,5173 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { Stop-Process -Id $_ -Force }
+```
+
+**macOS:**
 ```bash
-pip install -r requirements.txt
+lsof -ti :8000,:5173 | xargs kill
 ```
 
-### 3. Configure the Database
+**Linux:**
+```bash
+fuser -k 8000/tcp 5173/tcp
+```
 
-Create your own Supabase development project.
+#### Windows & macOS Notes
 
-Do not use another developer's database credentials. Each developer should use an independent development database.
-
-Follow the [Database Setup Guide](docs/DATABASE_SETUP.md) if it is available in the repository.
+- **Windows PowerShell script policy:** If `.\start_backend.ps1` is blocked by execution policy, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once. `start_backend.ps1` automatically tries `py -3` and falls back to `python`.
+- **macOS script permissions:** If `./start_backend.sh` or `./start_frontend.sh` says `Permission denied`, run `chmod +x start_backend.sh start_frontend.sh` once.
+- **Custom backend port:** Use `.\start_backend.ps1 -Port 8001` on Windows or `./start_backend.sh --port 8001` on macOS/Linux.
 
 ---
 
-## Database Setup
+## Database Design & Security
 
-The database uses two connection URLs.
+### Schema Tables
 
-| Variable | Purpose |
+The core schema contains **11 foundational tables** plus extended operational tables added in later migrations:
+
+| Core Table | Purpose |
 |---|---|
-| `DATABASE_URL` | Application runtime connection using `pasaley_app` |
-| `MIGRATION_DATABASE_URL` | Migration connection with the privileges required to apply schema and security migrations |
+| `users` | User accounts, password hashes, PIN lock & verification fields |
+| `stores` | Registered stores, theme, currency, tax rate & workspace settings |
+| `members` | Connects users to stores with roles & custom permissions |
+| `invites` | Store staff invitation tokens |
+| `products` | Store-scoped product catalog, pricing, variants & stock quantities |
+| `invoices` | POS sales & purchase orders, totals, discounts & status |
+| `items` | Individual invoice line items |
+| `payments` | eSewa, Khalti & cash payment records |
+| `stock_movements` | Inventory audit ledger |
+| `restock_batches` | AI restocking batch headers |
+| `restock_lines` | Individual items in restocking batches |
 
-Apply migrations:
+Extended tables: `refresh_tokens`, `parties`, `ledger_categories`, `cash_accounts`, `financial_entries`, `stock_counts`, `audit_events`, `registered_devices`, `notification_items`, `notification_preferences`, and `support_tickets`.
 
-```bash
-alembic upgrade head
-```
+### PostgreSQL Roles & Row-Level Security (RLS)
 
-Verify the current migration:
+Database security is enforced in PostgreSQL/Supabase using least-privilege roles and RLS:
 
-```sql
-SELECT version_num FROM alembic_version;
-```
+- **`pasaley_app`:** Application runtime role (`DATABASE_URL`).
+- **`pasaley_provisioner`:** Restricted role for initial store provisioning.
+- **Security Functions:** `current_app_user_id()`, `has_store_role()`, `is_active_store_member()`, `provision_initial_store()`, and `rls_auto_enable()`.
+- **JWT-Verified Transaction Context:** FastAPI verifies the caller's JWT first, then sets the authenticated user ID in the database transaction via `set_rls_user_context()` in [`backend/app/dependencies.py`](backend/app/dependencies.py).
+- **Migrations:** Security and RLS policies are defined in [`6917bb725011_add_database_security_and_rls_policies.py`](backend/migrations/versions/6917bb725011_add_database_security_and_rls_policies.py) and extended through [`f3b9d2c1a4e5_sync_extended_schema_and_supabase_rls.py`](backend/migrations/versions/f3b9d2c1a4e5_sync_extended_schema_and_supabase_rls.py).
 
-The latest database security migration revision is:
+---
+
+## Project Structure
 
 ```text
-6917bb725011
+5th-sem-project-pos-system/
+├── .env.example                 # Environment variable template (copy to backend/.env)
+├── .gitignore
+├── database_setup.md            # Step-by-step Supabase & PostgreSQL setup guide
+├── start_backend.ps1            # Windows PowerShell backend startup script
+├── start_frontend.ps1           # Windows PowerShell frontend startup script
+├── start_backend.sh             # macOS / Linux backend startup script
+├── start_frontend.sh            # macOS / Linux frontend startup script
+│
+├── backend/
+│   ├── alembic.ini
+│   ├── requirements.txt
+│   ├── database/
+│   │   └── bootstrap_roles.sql  # PostgreSQL roles bootstrap for Supabase
+│   ├── migrations/
+│   │   ├── env.py
+│   │   └── versions/            # Alembic schema & RLS migrations
+│   ├── app/
+│   │   ├── main.py              # FastAPI app, CORS & lifespan
+│   │   ├── config.py            # Pydantic settings (reads backend/.env)
+│   │   ├── database.py          # SQLAlchemy engine, session & RLS context helper
+│   │   ├── security.py          # JWT, Argon2 hashing, invite tokens
+│   │   ├── dependencies.py      # get_current_user, require_permission, RBAC
+│   │   ├── models/              # SQLAlchemy ORM models
+│   │   ├── schemas/             # Pydantic v2 request/response schemas
+│   │   ├── routes/              # auth, stores, products, pos, payments, ai_restock,
+│   │   │                        # reports, parties, accounting, operations
+│   │   └── services/            # pos_service, payment_service, ai_restock_service, audit_service
+│   └── tests/                   # Pytest integration tests
+│       ├── conftest.py
+│       ├── test_ai_restock.py
+│       ├── test_auth.py
+│       ├── test_authorization_tenancy.py
+│       ├── test_extended_features.py
+│       ├── test_payments.py
+│       ├── test_pos_concurrency.py
+│       └── test_postgres_rls.py
+│
+└── frontend/
+    ├── index.html
+    ├── eslint.config.js         # ESLint flat config (React Hooks + TypeScript)
+    ├── vite.config.ts           # Proxies /api and /health to http://127.0.0.1:8000
+    ├── vitest.config.ts         # Vitest + jsdom test configuration
+    ├── tsconfig.json
+    ├── package.json
+    └── src/
+        ├── main.tsx             # React entry + TanStack Query provider
+        ├── App.tsx              # App shell, navigation & routing
+        ├── index.css
+        ├── test/
+        │   └── setup.ts         # Testing Library DOM matchers
+        ├── api/
+        │   ├── client.ts        # apiFetch (with cookie refresh) & TypeScript types
+        │   └── client.test.ts   # API client unit tests
+        ├── context/
+        │   └── AuthContext.tsx  # JWT session, active store & store switcher
+        └── pages/
+            ├── AuthPage.tsx
+            ├── AuthPage.test.tsx
+            ├── PosCheckoutPage.tsx
+            ├── OrdersHistoryPage.tsx
+            ├── InventoryPage.tsx
+            ├── InventoryPage.test.tsx
+            ├── StockOperationsPage.tsx
+            ├── PartiesPage.tsx
+            ├── StaffSettingsPage.tsx
+            ├── AccountingPage.tsx
+            ├── InvoicesReportsPage.tsx
+            ├── AiRestockPage.tsx
+            ├── ActivitySearchPage.tsx
+            ├── SyncDevicesPage.tsx
+            └── SettingsSupportPage.tsx
 ```
 
-**Important:** The migration connection requires sufficient privileges for the operations in the migrations. Do not use the application runtime credentials to perform database migrations.
+---
+
+## Backend API
+
+Full interactive Swagger UI docs are available at **http://localhost:8000/docs**.
+
+| Route Group | Base Prefix | Capabilities |
+|---|---|---|
+| Auth | `/api/v1/auth` | Register, login, refresh, logout, `/me`, password change, email verification, profile, PIN lock |
+| Stores & Staff | `/api/v1/stores` | Create/list/update stores, list/update members, create & accept invites |
+| Products & Stock | `/api/v1/stores/{id}/products` | List/create/update products, manual stock adjustments, stock movements |
+| POS Invoices | `/api/v1/stores/{id}/invoices` | Create/list/get/update/finalize/void/return invoices |
+| Payments | `/api/v1/stores/{id}/payments` | Initiate & server-verify eSewa, Khalti, and cash payments |
+| AI Restock & Assistant | `/api/v1/stores/{id}/restock`, `/ai` | Propose restock batches, resolve unmatched lines, approve/reject, AI Q&A & extraction |
+| Reports | `/api/v1/stores/{id}/reports` | Store KPI summary & analytics |
+| Parties | `/api/v1/stores/{id}/parties` | Manage customers, suppliers & balances |
+| Accounting | `/api/v1/stores/{id}/accounting` | Ledger categories, cash/bank accounts, entries, financial statements |
+| Operations | `/api/v1/stores/{id}` | Global `/search`, `/audit`, `/devices`, `/notifications`, `/support/tickets` |
+
+---
+
+## Frontend Pages
+
+| Page | Route | Description |
+|---|---|---|
+| Auth | `/` (signed out) | Login, register, store onboarding & invite acceptance |
+| POS Checkout | `/` | Product grid, cart builder, QR payment modal |
+| Orders History | `/orders` | Sales & purchase order history, voids & returns |
+| Inventory | `/inventory` | Product catalog, edit modal, variants, downloadable items & CSV import |
+| Stock Operations | `/stock` | Stock adjustments & physical stock counts |
+| Parties | `/parties` | Customers & suppliers management |
+| Staff & Stores | `/staff` | Staff invites, roles, permissions & multi-store switcher |
+| Accounting | `/accounting` | Categories, cash/bank accounts, entries & statements |
+| Reports | `/reports` | KPI dashboard & sales reports |
+| AI Restock | `/ai-restock` | Natural-language restock parser, approval UI & AI assistant |
+| Activity & Search | `/activity` | Audit trail & store search |
+| Sync & Devices | `/sync` | Registered POS devices & sync status |
+| Settings & Support | `/settings` | Store settings, notification preferences & support tickets |
+
+---
+
+## Payment Flow
+
+```text
+Cashier selects items in cart
+         │
+         ▼
+POST /api/v1/stores/{id}/invoices   ← Server validates stock & computes totals
+         │
+         ▼
+POST /api/v1/stores/{id}/payments/initiate  ← Generates provider_ref + QR payload
+         │
+         ▼
+QR code shown in-browser  ← Customer scans with eSewa / Khalti app
+         │
+         ▼
+POST /api/v1/stores/{id}/payments/verify    ← Server checks:
+  ├── Amount matches invoice total (no tampering)
+  ├── Payment session not expired (15-min window)
+  ├── Not already verified (duplicate-callback guard)
+  ├── Provider API call (or sandbox simulation when enabled)
+  └── PASS → atomically deducts stock → marks invoice "paid"
+```
+
+When `PAYMENT_ALLOW_SANDBOX_SIMULATION=true` in `backend/.env`, the UI provides **Confirm**, **Simulate Failed**, and **Simulate Timeout** actions for end-to-end academic demos without live merchant credentials.
+
+---
+
+## AI Restocking Flow
+
+```text
+Manager enters natural language:
+  "Add 20 Wai Wai Noodles, 15 Dairy Milk and 10 Coke 500ml"
+         │
+         ▼
+Groq Llama-3.3-70b extracts structured JSON:
+  [{item_name, quantity, unit_note}, ...]
+  (falls back to regex parser if GROQ_API_KEY is not set)
+         │
+         ▼
+RapidFuzz WRatio matches each item to the store's catalog
+  (confidence >= 65% → auto-linked, else → "unmatched")
+         │
+         ▼
+Human-in-the-loop review:
+  ├── Approve matched lines   → stock updated atomically
+  ├── Reject lines            → no stock change
+  └── Unmatched lines         → manager manually links to a product
+         │
+         ▼
+Stock movements recorded in audit ledger
+```
 
 ---
 
 ## Environment Variables
 
-Create a `.env` file inside the `backend/` directory.
+Configure these in `backend/.env` (see `.env.example` for the starter template):
 
-Example:
-
-```env
-DATABASE_URL=postgresql://pasaley_app:YOUR_APP_PASSWORD@YOUR_HOST:5432/postgres
-
-MIGRATION_DATABASE_URL=postgresql://postgres:YOUR_DB_PASSWORD@YOUR_HOST:5432/postgres
-```
-
-Replace the placeholders with your own Supabase connection details.
-
-## Contributors
-
-This project is being developed collaboratively as an academic team project at Kathmandu University.
-
-All team members contribute to the development of different modules, including database management, backend development, frontend development, security, and AI-assisted inventory features.
+| Variable | Default | Description |
+|---|---|---|
+| `APP_ENV` | `development` | Runtime environment (`production` enforces 32+ char `JWT_SECRET_KEY`, `DEBUG=false`, and `PAYMENT_ALLOW_SANDBOX_SIMULATION=false`) |
+| `DEBUG` | `true` | Enables debug mode and exposes dev email verification codes when `true` |
+| `DATABASE_URL` | `sqlite:///.../pasaley_dev.db` | Runtime DB URL (`pasaley_app` for PostgreSQL/Supabase) |
+| `MIGRATION_DATABASE_URL` | *(none)* | Privileged PostgreSQL URL used by Alembic migrations |
+| `JWT_SECRET_KEY` | *(dev default)* | Secret key for signing JWT tokens (change in production) |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | `120` | Access token lifetime (minutes) |
+| `REFRESH_TOKEN_EXPIRE_DAYS` | `7` | Refresh token lifetime (days) |
+| `GROQ_API_KEY` | *(empty)* | Groq API key for AI restock & assistant (falls back to regex if unset) |
+| `GROQ_MODEL` | `llama-3.3-70b-versatile` | Groq model name |
+| `ESEWA_PRODUCT_CODE` | `EPAYTEST` | eSewa test merchant code |
+| `ESEWA_SECRET_KEY` | *(eSewa test key)* | eSewa sandbox secret |
+| `KHALTI_SECRET_KEY` | *(empty)* | Khalti test secret key |
+| `PAYMENT_ALLOW_SANDBOX_SIMULATION` | `true` | Enables demo payment verification without live provider calls |
 
 ---
 
-## License
+## Running Tests & Builds
 
-This project is developed for academic purposes as part of a Kathmandu University semester project.
+### Backend Tests (Pytest — `19 passed`)
 
+Includes integration tests and PostgreSQL Row-Level Security (RLS) policy tests (`test_postgres_rls.py`).
+
+**Windows (PowerShell):**
+```powershell
+$env:PYTHONPATH = "backend"
+.\.venv\Scripts\python.exe -m pytest backend\tests -v
+```
+
+**macOS / Linux:**
+```bash
+PYTHONPATH=backend .venv/bin/python -m pytest backend/tests -v
+```
+
+### Frontend Unit Tests, Lint & Production Build
+
+Run from `frontend/` (same on Windows PowerShell, macOS, and Linux):
+
+```bash
+cd frontend
+npm test        # Vitest unit & component tests (13 passed)
+npm run lint    # ESLint check (0 errors)
+npm run build   # TypeScript check & Vite production build
+```
+
+---
+
+## Recent Updates
+
+Changes on the `Dhunju` branch since the previous README update:
+
+- **Inventory Product Edit UI (`44b008c`):** Added an `Actions` column and `Edit` modal to `/inventory` (`InventoryPage.tsx`), gated by `product:write` permission and wired to `PATCH /api/v1/stores/{store_id}/products/{product_id}`, along with component tests in `InventoryPage.test.tsx`.
+- **Auth & Production Security Hardening (`cf4d64a`):** Migrated refresh tokens to `HttpOnly` cookies, gated dev verification code exposure behind `DEBUG=true`, and added `Settings.validate_runtime_security()` to reject unsafe defaults when `APP_ENV=production`.
+- **POS Price Override Authorization & ESLint Cleanup (`c1e2d08`):** Restricted POS unit price overrides and custom items to `owner` and `manager` roles (`test_authorization_tenancy.py`) and resolved all frontend ESLint warnings.
+- **FastAPI Status Code Cleanup (`849505f`):** Replaced deprecated `HTTP_422_UNPROCESSABLE_ENTITY` references in `ai_restock_service.py`.
+- **PostgreSQL RLS & Frontend Test Tooling (`892d650`):** Added PostgreSQL RLS isolation tests (`test_postgres_rls.py`) and configured ESLint + Vitest (`client.test.ts`, `AuthPage.test.tsx`).
+
+---
+
+## Contributors & License
+
+Developed collaboratively as a 5th-semester academic project at **Kathmandu University**.
+
+- **Pujan Shrestha** — Backend · AI Restock · Tests (`Dhunju` branch)
+- **Team Members** — Database & RLS Security, Auth, Frontend & Operations
+
+> Developed for academic purposes as part of a Kathmandu University semester project.

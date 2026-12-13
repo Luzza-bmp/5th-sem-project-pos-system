@@ -1,0 +1,131 @@
+from decimal import Decimal
+import uuid
+from datetime import datetime
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.dependencies import StoreContext, require_permission
+from app.models.party import Party
+from app.services.audit_service import log_audit
+
+router = APIRouter(prefix="/stores/{store_id}/parties", tags=["Customers & Suppliers"])
+
+
+class PartyCreateRequest(BaseModel):
+    party_type: Literal["customer", "supplier"]
+    name: str = Field(min_length=1, max_length=255)
+    phone: str | None = Field(default=None, max_length=40)
+    email: str | None = Field(default=None, max_length=255)
+    address: str | None = None
+    opening_balance: Decimal = Field(default=Decimal("0.00"))
+    receivable_balance: Decimal = Field(default=Decimal("0.00"), ge=0)
+    payable_balance: Decimal = Field(default=Decimal("0.00"), ge=0)
+    notes: str | None = None
+
+
+class PartyUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    phone: str | None = Field(default=None, max_length=40)
+    email: str | None = Field(default=None, max_length=255)
+    address: str | None = None
+    opening_balance: Decimal | None = None
+    receivable_balance: Decimal | None = Field(default=None, ge=0)
+    payable_balance: Decimal | None = Field(default=None, ge=0)
+    notes: str | None = None
+
+
+class PartyOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    store_id: uuid.UUID
+    party_type: str
+    name: str
+    phone: str | None
+    email: str | None
+    address: str | None
+    opening_balance: Decimal
+    receivable_balance: Decimal
+    payable_balance: Decimal
+    notes: str | None
+    created_at: datetime
+
+
+@router.get("", response_model=list[PartyOut])
+def list_parties(
+    party_type: Literal["customer", "supplier"] | None = Query(default=None),
+    ctx: StoreContext = Depends(require_permission("parties:read")),
+    db: Session = Depends(get_db),
+):
+    query = db.query(Party).filter(Party.store_id == ctx.store.id)
+    if party_type:
+        query = query.filter(Party.party_type == party_type)
+    return query.order_by(Party.name.asc()).all()
+
+
+@router.post("", response_model=PartyOut, status_code=status.HTTP_201_CREATED)
+def create_party(
+    payload: PartyCreateRequest,
+    ctx: StoreContext = Depends(require_permission("parties:write")),
+    db: Session = Depends(get_db),
+):
+    party = Party(
+        store_id=ctx.store.id,
+        party_type=payload.party_type,
+        name=payload.name.strip(),
+        phone=payload.phone,
+        email=payload.email,
+        address=payload.address,
+        opening_balance=payload.opening_balance,
+        receivable_balance=payload.receivable_balance,
+        payable_balance=payload.payable_balance,
+        notes=payload.notes,
+    )
+    db.add(party)
+    db.flush()
+    log_audit(
+        db,
+        store_id=ctx.store.id,
+        actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
+        action="party.create",
+        entity_type=payload.party_type,
+        entity_id=str(party.id),
+        summary=f"Added {payload.party_type} '{party.name}'",
+    )
+    db.commit()
+    db.refresh(party)
+    return party
+
+
+@router.patch("/{party_id}", response_model=PartyOut)
+def update_party(
+    party_id: uuid.UUID,
+    payload: PartyUpdateRequest,
+    ctx: StoreContext = Depends(require_permission("parties:write")),
+    db: Session = Depends(get_db),
+):
+    party = db.query(Party).filter(Party.id == party_id, Party.store_id == ctx.store.id).first()
+    if party is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Party not found")
+
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        setattr(party, field, value)
+
+    log_audit(
+        db,
+        store_id=ctx.store.id,
+        actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
+        action="party.update",
+        entity_type=party.party_type,
+        entity_id=str(party.id),
+        summary=f"Updated {party.party_type} '{party.name}'",
+    )
+    db.commit()
+    db.refresh(party)
+    return party
