@@ -300,7 +300,7 @@ export function AuthPage() {
           <form onSubmit={loginForm.handleSubmit(handleLogin)} style={{ display: "grid", gap: 12 }}>
             <div>
               <label style={{ fontSize: 13, fontWeight: 600 }}>Email</label>
-              <input className="input" type="email" placeholder="you@store.np" {...loginForm.register("email")} />
+              <input className="input" type="email" placeholder="you@gmail.com" {...loginForm.register("email")} />
               {loginForm.formState.errors.email && (
                 <small style={{ color: "var(--danger)" }}>{loginForm.formState.errors.email.message}</small>
               )}
@@ -320,14 +320,14 @@ export function AuthPage() {
           <form onSubmit={registerForm.handleSubmit(handleRegister)} style={{ display: "grid", gap: 12 }}>
             <div>
               <label style={{ fontSize: 13, fontWeight: 600 }}>Full Name</label>
-              <input className="input" placeholder="Pujan Shrestha" {...registerForm.register("full_name")} />
+              <input className="input" placeholder="" {...registerForm.register("full_name")} />
               {registerForm.formState.errors.full_name && (
                 <small style={{ color: "var(--danger)" }}>{registerForm.formState.errors.full_name.message}</small>
               )}
             </div>
             <div>
               <label style={{ fontSize: 13, fontWeight: 600 }}>Email</label>
-              <input className="input" type="email" placeholder="you@store.np" {...registerForm.register("email")} />
+              <input className="input" type="email" placeholder="you@gmail.com" {...registerForm.register("email")} />
               {registerForm.formState.errors.email && (
                 <small style={{ color: "var(--danger)" }}>{registerForm.formState.errors.email.message}</small>
               )}

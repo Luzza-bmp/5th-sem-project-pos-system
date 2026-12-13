@@ -28,11 +28,13 @@ describe("AuthPage", () => {
     render(<AuthPage />);
 
     expect(screen.getByText("Pasaley POS")).toBeInTheDocument();
-    expect(screen.getByPlaceholderText("you@store.np")).toBeInTheDocument();
-    expect(screen.queryByPlaceholderText("Pujan Shrestha")).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText("you@gmail.com")).toBeInTheDocument();
+    expect(screen.queryByText("Full Name")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Create Account" }));
 
-    expect(screen.getByPlaceholderText("Pujan Shrestha")).toBeInTheDocument();
+    expect(screen.getByText("Full Name")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("")).toHaveAttribute("name", "full_name");
+    expect(screen.getByPlaceholderText("you@gmail.com")).toBeInTheDocument();
   });
 });
