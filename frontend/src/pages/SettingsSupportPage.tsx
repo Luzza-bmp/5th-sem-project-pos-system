@@ -3,12 +3,12 @@ import { useEffect, useState } from "react";
 import { apiFetch, SupportTicket } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
-const COLOR_PRESETS = ["#FF8E00", "#1E88E5", "#2E7D32", "#8E24AA", "#D81B60", "#00897B"];
+const COLOR_PRESETS = ["#D81B60", "#1E88E5", "#2E7D32", "#8E24AA", "#00897B"];
 
 export function SettingsSupportPage() {
   const { user, activeStore, refreshSession, lockApp } = useAuth();
   const [storeName, setStoreName] = useState(activeStore?.store_name || "");
-  const [themeColor, setThemeColor] = useState(activeStore?.theme_color || "#FF8E00");
+  const [themeColor, setThemeColor] = useState(activeStore?.theme_color || "#D81B60");
   const [supportEmail, setSupportEmail] = useState(activeStore?.support_email || "support@pasaley.np");
   const [storePhotoUrl, setStorePhotoUrl] = useState(activeStore?.store_photo_url || "");
   const [currencyCode, setCurrencyCode] = useState(activeStore?.currency_code || "NPR");

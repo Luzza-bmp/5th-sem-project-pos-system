@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 class StoreCreateRequest(BaseModel):
     name: str = Field(min_length=2, max_length=150)
-    theme_color: str = Field(default="#FF8E00", pattern=r"^#[0-9A-Fa-f]{6}$")
+    theme_color: str = Field(default="#D81B60", pattern=r"^#[0-9A-Fa-f]{6}$")
     currency_code: str = Field(default="NPR", min_length=3, max_length=8)
     address: str | None = Field(default=None, max_length=255)
     phone: str | None = Field(default=None, max_length=40)

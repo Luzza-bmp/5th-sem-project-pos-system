@@ -5,9 +5,9 @@
   --border: #e4e7ec;
   --text: #18181b;
   --text-muted: #64748b;
-  --primary: #ff8e00;
-  --primary-hover: #e57e00;
-  --primary-soft: #fff3e0;
+  --primary: #d81b60;
+  --primary-hover: #ad1457;
+  --primary-soft: #fce4ec;
   --success: #2e7d32;
   --success-soft: #e8f5e9;
   --danger: #c62828;
@@ -102,7 +102,7 @@ textarea {
 
 .nav-item.active {
   background: var(--primary-soft);
-  color: #b45309;
+  color: #ad1457;
   font-weight: 600;
 }
 
@@ -203,7 +203,7 @@ textarea {
 .select:focus,
 .textarea:focus {
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(255, 142, 0, 0.16);
+  box-shadow: 0 0 0 3px rgba(216, 27, 96, 0.16);
 }
 
 .badge {
@@ -227,7 +227,7 @@ textarea {
 }
 
 .badge-warning {
-  background: var(--primary-soft);
+  background: #fff3e0;
   color: #b45309;
 }
 

@@ -50,7 +50,7 @@ export function AuthPage() {
   });
   const storeForm = useForm<z.infer<typeof storeSchema>>({
     resolver: zodResolver(storeSchema),
-    defaultValues: { theme_color: "#FF8E00", currency_code: "NPR", business_category: "Retail & Grocery" },
+    defaultValues: { theme_color: "#D81B60", currency_code: "NPR", business_category: "Retail & Grocery" },
   });
 
   const handleLogin = async (values: z.infer<typeof loginSchema>) => {
@@ -221,7 +221,7 @@ export function AuthPage() {
             <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 10 }}>
               <input className="input" placeholder="Phone (optional)" {...storeForm.register("phone")} />
               <select className="select" {...storeForm.register("theme_color")}>
-                <option value="#FF8E00">Orange</option>
+                <option value="#D81B60">Pink</option>
                 <option value="#1E88E5">Blue</option>
                 <option value="#43A047">Green</option>
                 <option value="#8E24AA">Violet</option>
