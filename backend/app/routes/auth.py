@@ -1,12 +1,14 @@
 import json
 import random
+import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.database import get_db
+from app.database import get_db, set_rls_user_context
 from app.dependencies import ROLE_PERMISSIONS, get_current_user
 from app.models.member import StockMember
 from app.models.refresh_token import RefreshToken
@@ -104,15 +106,38 @@ def _issue_auth_response(
     )
 
 
+def _lookup_user_id_by_email(db: Session, email: str) -> uuid.UUID | None:
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        result = db.execute(
+            text("SELECT public.lookup_user_id_by_email(:email)"),
+            {"email": email},
+        ).scalar()
+        return uuid.UUID(str(result)) if result is not None else None
+    return db.query(User.id).filter(User.email == email).scalar()
+
+
+def _lookup_refresh_token_user_id(db: Session, token_hash: str) -> uuid.UUID | None:
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        result = db.execute(
+            text("SELECT public.lookup_refresh_token_user_id(:token_hash)"),
+            {"token_hash": token_hash},
+        ).scalar()
+        return uuid.UUID(str(result)) if result is not None else None
+    return db.query(RefreshToken.user_id).filter(RefreshToken.token_hash == token_hash).scalar()
+
+
 @router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
 @router.post("/signup", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
 def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> AuthResponse:
     email = normalize_email(payload.email)
-    existing = db.query(User).filter(User.email == email).first()
-    if existing is not None:
+    if _lookup_user_id_by_email(db, email) is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email is already registered")
 
+    user_id = uuid.uuid4()
+    set_rls_user_context(db, user_id)
+
     user = User(
+        id=user_id,
         email=email,
         full_name=payload.full_name.strip(),
         password_hash=hash_password(payload.password),
@@ -130,7 +155,12 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> AuthRes
 @router.post("/login", response_model=AuthResponse)
 def login(payload: LoginRequest, db: Session = Depends(get_db)) -> AuthResponse:
     email = normalize_email(payload.email)
-    user = db.query(User).filter(User.email == email).first()
+    uid = _lookup_user_id_by_email(db, email)
+    if uid is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
+
+    set_rls_user_context(db, uid)
+    user = db.get(User, uid)
     if user is None or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
 
@@ -145,9 +175,15 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> AuthResponse:
 
 @router.post("/refresh", response_model=AuthResponse)
 def refresh_tokens(payload: RefreshRequest, db: Session = Depends(get_db)) -> AuthResponse:
+    digest = hash_token(payload.refresh_token)
+    uid = _lookup_refresh_token_user_id(db, digest)
+    if uid is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or revoked refresh token")
+
+    set_rls_user_context(db, uid)
     token_row = (
         db.query(RefreshToken)
-        .filter(RefreshToken.token_hash == hash_token(payload.refresh_token))
+        .filter(RefreshToken.token_hash == digest)
         .first()
     )
     now = datetime.now(timezone.utc)
@@ -172,9 +208,15 @@ def refresh_tokens(payload: RefreshRequest, db: Session = Depends(get_db)) -> Au
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 def logout(payload: RefreshRequest, db: Session = Depends(get_db)) -> None:
+    digest = hash_token(payload.refresh_token)
+    uid = _lookup_refresh_token_user_id(db, digest)
+    if uid is None:
+        return None
+
+    set_rls_user_context(db, uid)
     token_row = (
         db.query(RefreshToken)
-        .filter(RefreshToken.token_hash == hash_token(payload.refresh_token))
+        .filter(RefreshToken.token_hash == digest)
         .first()
     )
     if token_row is not None and not token_row.revoked:

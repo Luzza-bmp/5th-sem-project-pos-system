@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.database import get_db
+from app.database import get_db, set_rls_creating_store_context
 from app.dependencies import ROLE_PERMISSIONS, StoreContext, get_current_user, require_permission
 from app.models.invite import Invite
 from app.models.member import StockMember
@@ -76,32 +76,39 @@ def create_store(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Store:
-    store = Store(
-        name=payload.name.strip(),
-        theme_color=payload.theme_color.upper(),
-        currency_code=payload.currency_code.upper(),
-        address=payload.address,
-        phone=payload.phone,
-        business_category=payload.business_category,
-        support_email=payload.support_email,
-        store_photo_url=payload.store_photo_url,
-        setup_completed=payload.setup_completed,
-    )
-    db.add(store)
-    db.flush()
+    store_id = uuid.uuid4()
+    set_rls_creating_store_context(db, store_id)
+    try:
+        store = Store(
+            id=store_id,
+            name=payload.name.strip(),
+            theme_color=payload.theme_color.upper(),
+            currency_code=payload.currency_code.upper(),
+            address=payload.address,
+            phone=payload.phone,
+            business_category=payload.business_category,
+            support_email=payload.support_email,
+            store_photo_url=payload.store_photo_url,
+            setup_completed=payload.setup_completed,
+        )
+        db.add(store)
+        db.flush()
 
-    db.add(StockMember(user_id=user.id, store_id=store.id, role="owner", is_active=True))
-    log_audit(
-        db,
-        store_id=store.id,
-        actor_user_id=user.id,
-        actor_name=user.full_name or user.email,
-        action="store.create",
-        entity_type="store",
-        entity_id=str(store.id),
-        summary=f"Created workspace '{store.name}'",
-    )
-    db.commit()
+        db.add(StockMember(user_id=user.id, store_id=store.id, role="owner", is_active=True))
+        log_audit(
+            db,
+            store_id=store.id,
+            actor_user_id=user.id,
+            actor_name=user.full_name or user.email,
+            action="store.create",
+            entity_type="store",
+            entity_id=str(store.id),
+            summary=f"Created workspace '{store.name}'",
+        )
+        db.commit()
+    finally:
+        set_rls_creating_store_context(db, None)
+
     db.refresh(store)
     return store
 
@@ -314,6 +321,7 @@ def accept_invite(
             )
         )
 
+    db.flush()
     invite.accepted_at = datetime.now(timezone.utc)
     db.commit()
 

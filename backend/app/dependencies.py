@@ -6,10 +6,9 @@ from typing import Callable
 import jwt
 from fastapi import Depends, HTTPException, Path, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.database import get_db
+from app.database import get_db, set_rls_user_context
 from app.models.member import StockMember
 from app.models.store import Store
 from app.models.user import User
@@ -84,11 +83,7 @@ def get_current_user(
     except (jwt.PyJWTError, ValueError):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
 
-    if db.bind is not None and db.bind.dialect.name == "postgresql":
-        db.execute(
-            text("SELECT set_config('app.current_user_id', :uid, true)"),
-            {"uid": str(user_id)},
-        )
+    set_rls_user_context(db, user_id)
 
     user = db.get(User, user_id)
     if user is None or not user.is_active:
