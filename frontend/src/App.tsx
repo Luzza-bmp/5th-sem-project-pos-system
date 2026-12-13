@@ -63,25 +63,27 @@ function AppShell() {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [showNotifDrawer, setShowNotifDrawer] = useState(false);
 
-  useEffect(() => {
-    if (!activeStore) return;
-    apiFetch<NotificationItem[]>(`/stores/${activeStore.store_id}/notifications`)
-      .then(setNotifications)
-      .catch(() => {});
-  }, [activeStore?.store_id]);
+  const activeStoreId = activeStore?.store_id;
 
   useEffect(() => {
-    if (!activeStore || searchQuery.trim().length < 2) {
+    if (!activeStoreId) return;
+    apiFetch<NotificationItem[]>(`/stores/${activeStoreId}/notifications`)
+      .then(setNotifications)
+      .catch(() => {});
+  }, [activeStoreId]);
+
+  useEffect(() => {
+    if (!activeStoreId || searchQuery.trim().length < 2) {
       setSearchResults(null);
       return;
     }
     const t = setTimeout(() => {
-      apiFetch<SearchResults>(`/stores/${activeStore.store_id}/search?q=${encodeURIComponent(searchQuery.trim())}`)
+      apiFetch<SearchResults>(`/stores/${activeStoreId}/search?q=${encodeURIComponent(searchQuery.trim())}`)
         .then(setSearchResults)
         .catch(() => setSearchResults(null));
     }, 220);
     return () => clearTimeout(t);
-  }, [searchQuery, activeStore?.store_id]);
+  }, [searchQuery, activeStoreId]);
 
   const markAllRead = async () => {
     if (!activeStore) return;

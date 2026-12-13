@@ -1,5 +1,5 @@
 import { Ban, Edit3, Printer, RotateCcw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { apiFetch, Invoice } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
@@ -17,19 +17,21 @@ export function OrdersHistoryPage() {
   const [receiptInvoice, setReceiptInvoice] = useState<Invoice | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const loadOrders = async () => {
-    if (!activeStore) return;
+  const storeId = activeStore?.store_id;
+
+  const loadOrders = useCallback(async () => {
+    if (!storeId) return;
     try {
-      const data = await apiFetch<Invoice[]>(`/stores/${activeStore.store_id}/invoices?limit=150`);
+      const data = await apiFetch<Invoice[]>(`/stores/${storeId}/invoices?limit=150`);
       setInvoices(data);
     } catch (e) {
       setError((e as Error).message);
     }
-  };
+  }, [storeId]);
 
   useEffect(() => {
     void loadOrders();
-  }, [activeStore?.store_id]);
+  }, [loadOrders]);
 
   if (!activeStore) return null;
 

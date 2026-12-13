@@ -1,5 +1,5 @@
 import { Bell, Laptop, Plus, RefreshCw, Smartphone, Wifi } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { apiFetch, NotificationPreferences, RegisteredDevice } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
@@ -19,23 +19,25 @@ export function SyncDevicesPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const loadAll = async () => {
-    if (!activeStore) return;
+  const storeId = activeStore?.store_id;
+
+  const loadAll = useCallback(async () => {
+    if (!storeId) return;
     try {
       const [devs, np] = await Promise.all([
-        apiFetch<RegisteredDevice[]>(`/stores/${activeStore.store_id}/devices`),
-        apiFetch<NotificationPreferences>(`/stores/${activeStore.store_id}/notifications/preferences`),
+        apiFetch<RegisteredDevice[]>(`/stores/${storeId}/devices`),
+        apiFetch<NotificationPreferences>(`/stores/${storeId}/notifications/preferences`),
       ]);
       setDevices(devs);
       setPrefs(np);
     } catch (e) {
       setError((e as Error).message);
     }
-  };
+  }, [storeId]);
 
   useEffect(() => {
     void loadAll();
-  }, [activeStore?.store_id]);
+  }, [loadAll]);
 
   if (!activeStore) return null;
 

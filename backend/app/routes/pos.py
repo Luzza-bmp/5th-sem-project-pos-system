@@ -49,6 +49,7 @@ def create_pos_invoice(
         store_id=ctx.store.id,
         cashier_user_id=ctx.user.id,
         payload=payload,
+        allow_price_override=ctx.membership.role in {"owner", "manager"},
     )
 
 

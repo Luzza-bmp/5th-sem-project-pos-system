@@ -1,5 +1,5 @@
 import { Landmark, Plus, Wallet } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { apiFetch, CashAccount, FinancialEntry, FinancialStatement, LedgerCategory } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
@@ -26,28 +26,30 @@ export function AccountingPage() {
 
   const [error, setError] = useState<string | null>(null);
 
-  const loadAll = async () => {
-    if (!activeStore) return;
+  const storeId = activeStore?.store_id;
+
+  const loadAll = useCallback(async () => {
+    if (!storeId) return;
     try {
       const [cats, accs, ents, stmt] = await Promise.all([
-        apiFetch<LedgerCategory[]>(`/stores/${activeStore.store_id}/accounting/categories`),
-        apiFetch<CashAccount[]>(`/stores/${activeStore.store_id}/accounting/accounts`),
-        apiFetch<FinancialEntry[]>(`/stores/${activeStore.store_id}/accounting/entries`),
-        apiFetch<FinancialStatement>(`/stores/${activeStore.store_id}/accounting/statement`),
+        apiFetch<LedgerCategory[]>(`/stores/${storeId}/accounting/categories`),
+        apiFetch<CashAccount[]>(`/stores/${storeId}/accounting/accounts`),
+        apiFetch<FinancialEntry[]>(`/stores/${storeId}/accounting/entries`),
+        apiFetch<FinancialStatement>(`/stores/${storeId}/accounting/statement`),
       ]);
       setCategories(cats);
       setAccounts(accs);
       setEntries(ents);
       setStatement(stmt);
-      if (accs.length > 0 && !accountId) setAccountId(accs[0].id);
+      if (accs.length > 0) setAccountId((prev) => prev || accs[0].id);
     } catch (e) {
       setError((e as Error).message);
     }
-  };
+  }, [storeId]);
 
   useEffect(() => {
     void loadAll();
-  }, [activeStore?.store_id]);
+  }, [loadAll]);
 
   if (!activeStore) return null;
 

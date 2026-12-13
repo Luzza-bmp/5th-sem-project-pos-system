@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, ClipboardCheck, PackageX, RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { apiFetch, Product, StockCount } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
@@ -16,17 +16,19 @@ export function StockOperationsPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const loadData = async () => {
-    if (!activeStore) return;
+  const storeId = activeStore?.store_id;
+
+  const loadData = useCallback(async () => {
+    if (!storeId) return;
     try {
       const [prods, sc] = await Promise.all([
-        apiFetch<Product[]>(`/stores/${activeStore.store_id}/products`),
-        apiFetch<StockCount[]>(`/stores/${activeStore.store_id}/products/stock-counts`),
+        apiFetch<Product[]>(`/stores/${storeId}/products`),
+        apiFetch<StockCount[]>(`/stores/${storeId}/products/stock-counts`),
       ]);
       setProducts(prods);
       setCounts(sc);
-      if (prods.length > 0 && !adjustProductId) {
-        setAdjustProductId(prods[0].id);
+      if (prods.length > 0) {
+        setAdjustProductId((prev) => prev || prods[0].id);
       }
       const initial: Record<string, number> = {};
       prods.forEach((p) => {
@@ -36,11 +38,11 @@ export function StockOperationsPage() {
     } catch (e) {
       setError((e as Error).message);
     }
-  };
+  }, [storeId]);
 
   useEffect(() => {
     void loadData();
-  }, [activeStore?.store_id]);
+  }, [loadData]);
 
   if (!activeStore) return null;
 

@@ -1,5 +1,5 @@
 import { Plus, Truck, UserCheck } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { apiFetch, Party } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
@@ -15,19 +15,21 @@ export function PartiesPage() {
   const [payable, setPayable] = useState("0");
   const [error, setError] = useState<string | null>(null);
 
-  const loadParties = async () => {
-    if (!activeStore) return;
+  const storeId = activeStore?.store_id;
+
+  const loadParties = useCallback(async () => {
+    if (!storeId) return;
     try {
-      const data = await apiFetch<Party[]>(`/stores/${activeStore.store_id}/parties`);
+      const data = await apiFetch<Party[]>(`/stores/${storeId}/parties`);
       setParties(data);
     } catch (e) {
       setError((e as Error).message);
     }
-  };
+  }, [storeId]);
 
   useEffect(() => {
     void loadParties();
-  }, [activeStore?.store_id]);
+  }, [loadParties]);
 
   if (!activeStore) return null;
 

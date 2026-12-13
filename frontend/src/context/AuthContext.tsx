@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import {
   apiFetch,
   AuthResponse,
@@ -38,27 +38,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLocked, setIsLocked] = useState(false);
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
 
-  const setActiveStoreId = (storeId: string) => {
+  const setActiveStoreId = useCallback((storeId: string) => {
     setActiveStoreIdState(storeId);
     localStorage.setItem(ACTIVE_STORE_KEY, storeId);
-  };
+  }, []);
 
-  const applyAuth = (auth: AuthResponse) => {
+  const applyAuth = useCallback((auth: AuthResponse) => {
     setStoredToken(auth.access_token);
     if (auth.refresh_token) {
       setStoredRefreshToken(auth.refresh_token);
     }
     setUser(auth.user);
     setStores(auth.stores);
-    if (auth.stores.length > 0) {
-      const exists = auth.stores.some((s) => s.store_id === activeStoreId);
-      if (!exists) {
-        setActiveStoreId(auth.stores[0].store_id);
+    setActiveStoreIdState((prev) => {
+      if (auth.stores.length > 0 && !auth.stores.some((s) => s.store_id === prev)) {
+        const nextId = auth.stores[0].store_id;
+        localStorage.setItem(ACTIVE_STORE_KEY, nextId);
+        return nextId;
       }
-    }
-  };
+      return prev;
+    });
+  }, []);
 
-  const refreshSession = async () => {
+  const refreshSession = useCallback(async () => {
     const token = getStoredToken();
     const refreshToken = getStoredRefreshToken();
     if (!token && !refreshToken) {
@@ -83,7 +85,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoading(false);
     }
-  };
+  }, [applyAuth]);
 
   const logout = () => {
     const refreshToken = getStoredRefreshToken();
@@ -126,7 +128,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
     };
-  }, []);
+  }, [refreshSession]);
 
   const activeStore = stores.find((s) => s.store_id === activeStoreId) ?? stores[0] ?? null;
 
@@ -159,6 +161,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useAuth(): AuthContextValue {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error("useAuth must be used inside AuthProvider");

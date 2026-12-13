@@ -44,6 +44,7 @@ export function PosCheckoutPage() {
   const { activeStore } = useAuth();
   const queryClient = useQueryClient();
   const storeId = activeStore?.store_id ?? "";
+  const canOverridePrice = activeStore?.role === "owner" || activeStore?.role === "manager";
   const storageKey = `pasaley_draft_carts_${storeId}`;
 
   const [sessions, setSessions] = useState<DraftSession[]>([makeEmptySession(1)]);
@@ -77,12 +78,12 @@ export function PosCheckoutPage() {
     const fresh = makeEmptySession(1);
     setSessions([fresh]);
     setActiveSessionId(fresh.id);
-  }, [storeId]);
+  }, [storeId, storageKey]);
 
   useEffect(() => {
     if (!storeId || sessions.length === 0) return;
     localStorage.setItem(storageKey, JSON.stringify(sessions));
-  }, [sessions, storeId]);
+  }, [sessions, storeId, storageKey]);
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
 
@@ -109,13 +110,15 @@ export function PosCheckoutPage() {
           items: activeSession.cart.map((c) => ({
             product_id: c.product.id,
             qty: c.qty,
-            unit_price: c.customPrice !== undefined ? c.customPrice.toFixed(2) : undefined,
+            unit_price: canOverridePrice && c.customPrice !== undefined ? c.customPrice.toFixed(2) : undefined,
           })),
-          custom_items: activeSession.customItems.map((ci) => ({
-            name: ci.name,
-            qty: ci.qty,
-            unit_price: ci.unit_price.toFixed(2),
-          })),
+          custom_items: canOverridePrice
+            ? activeSession.customItems.map((ci) => ({
+                name: ci.name,
+                qty: ci.qty,
+                unit_price: ci.unit_price.toFixed(2),
+              }))
+            : [],
         }),
       });
       const payment = await apiFetch<Payment>(`/stores/${storeId}/payments/initiate`, {
@@ -300,9 +303,11 @@ export function PosCheckoutPage() {
           >
             Purchase Mode
           </button>
-          <button className="btn btn-secondary" onClick={() => setShowCustomModal(true)}>
-            + Custom Item
-          </button>
+          {canOverridePrice && (
+            <button className="btn btn-secondary" onClick={() => setShowCustomModal(true)}>
+              + Custom Item
+            </button>
+          )}
         </div>
       </div>
 
@@ -439,14 +444,18 @@ export function PosCheckoutPage() {
                     </div>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
                       <span style={{ color: "var(--text-muted)" }}>Unit Price:</span>
-                      <input
-                        type="number"
-                        step="0.01"
-                        className="input"
-                        style={{ width: 95, padding: "4px 8px", fontSize: 12 }}
-                        value={line.customPrice ?? Number(line.product.unit_price)}
-                        onChange={(e) => adjustPrice(line.product.id, Number(e.target.value))}
-                      />
+                      {canOverridePrice ? (
+                        <input
+                          type="number"
+                          step="0.01"
+                          className="input"
+                          style={{ width: 95, padding: "4px 8px", fontSize: 12 }}
+                          value={line.customPrice ?? Number(line.product.unit_price)}
+                          onChange={(e) => adjustPrice(line.product.id, Number(e.target.value))}
+                        />
+                      ) : (
+                        <span style={{ fontWeight: 600 }}>{Number(line.product.unit_price).toFixed(2)}</span>
+                      )}
                     </div>
                   </div>
                 ))}

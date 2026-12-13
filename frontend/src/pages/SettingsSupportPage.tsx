@@ -30,6 +30,8 @@ export function SettingsSupportPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const storeId = activeStore?.store_id;
+
   useEffect(() => {
     if (!activeStore) return;
     setStoreName(activeStore.store_name);
@@ -37,10 +39,14 @@ export function SettingsSupportPage() {
     setSupportEmail(activeStore.support_email || "support@pasaley.np");
     setStorePhotoUrl(activeStore.store_photo_url || "");
     setCurrencyCode(activeStore.currency_code);
-    apiFetch<SupportTicket[]>(`/stores/${activeStore.store_id}/support/tickets`)
+  }, [activeStore]);
+
+  useEffect(() => {
+    if (!storeId) return;
+    apiFetch<SupportTicket[]>(`/stores/${storeId}/support/tickets`)
       .then(setTickets)
       .catch(() => {});
-  }, [activeStore?.store_id]);
+  }, [storeId]);
 
   if (!activeStore || !user) return null;
 

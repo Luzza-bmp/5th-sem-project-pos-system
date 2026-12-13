@@ -1,5 +1,5 @@
 import { Activity, ChevronLeft, ChevronRight, Monitor } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { apiFetch, AuditEventItem } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
@@ -17,21 +17,23 @@ export function ActivitySearchPage() {
   const [data, setData] = useState<AuditPageResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const loadFeed = async (targetPage: number, dev: string) => {
-    if (!activeStore) return;
+  const storeId = activeStore?.store_id;
+
+  const loadFeed = useCallback(async (targetPage: number, dev: string) => {
+    if (!storeId) return;
     try {
       const qs = new URLSearchParams({ page: String(targetPage), limit: "15" });
       if (dev.trim()) qs.set("device", dev.trim());
-      const res = await apiFetch<AuditPageResponse>(`/stores/${activeStore.store_id}/audit?${qs.toString()}`);
+      const res = await apiFetch<AuditPageResponse>(`/stores/${storeId}/audit?${qs.toString()}`);
       setData(res);
     } catch (e) {
       setError((e as Error).message);
     }
-  };
+  }, [storeId]);
 
   useEffect(() => {
     void loadFeed(page, deviceFilter);
-  }, [activeStore?.store_id, page]);
+  }, [loadFeed, page, deviceFilter]);
 
   if (!activeStore) return null;
 

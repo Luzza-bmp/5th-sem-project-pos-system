@@ -40,12 +40,25 @@ def create_invoice(
     store_id: uuid.UUID,
     cashier_user_id: uuid.UUID,
     payload: InvoiceCreateRequest,
+    allow_price_override: bool = False,
 ) -> Invoice:
     if not payload.items and not payload.custom_items:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Invoice must contain at least one catalog or custom item",
         )
+
+    if not allow_price_override:
+        if any(item.unit_price is not None for item in payload.items):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only managers and owners can override catalog item prices",
+            )
+        if payload.custom_items:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only managers and owners can add custom items to an invoice",
+            )
 
     # Aggregate requested quantities and optional price overrides per product_id
     qty_by_product: dict[uuid.UUID, int] = {}
