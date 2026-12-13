@@ -52,6 +52,7 @@ def _sync_sqlite_columns() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    get_settings().validate_runtime_security()
     # Create tables automatically when running with SQLite dev fallback
     if settings.database_url.startswith("sqlite"):
         Base.metadata.create_all(bind=engine)

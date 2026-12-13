@@ -2,9 +2,11 @@ from functools import lru_cache
 from pathlib import Path
 from typing import List
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
+DEFAULT_JWT_SECRET_KEY = "pasaley-dev-secret-change-in-production-32chars"
 
 
 class Settings(BaseSettings):
@@ -17,7 +19,7 @@ class Settings(BaseSettings):
     database_url: str = f"sqlite:///{ROOT_DIR / 'pasaley_dev.db'}"
     migration_database_url: str | None = None
 
-    jwt_secret_key: str = "pasaley-dev-secret-change-in-production-32chars"
+    jwt_secret_key: str = DEFAULT_JWT_SECRET_KEY
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 120
     refresh_token_expire_days: int = 7
@@ -41,6 +43,32 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> List[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    def validate_runtime_security(self) -> None:
+        if self.app_env.strip().lower() != "production":
+            return
+
+        errors: list[str] = []
+        secret = self.jwt_secret_key.strip()
+        if (
+            not secret
+            or secret == DEFAULT_JWT_SECRET_KEY
+            or "CHANGE_ME" in secret.upper()
+            or len(secret) < 32
+        ):
+            errors.append("JWT_SECRET_KEY must be set to a strong random secret (at least 32 characters) in production")
+        if self.payment_allow_sandbox_simulation:
+            errors.append("PAYMENT_ALLOW_SANDBOX_SIMULATION must be false in production")
+        if self.debug:
+            errors.append("DEBUG must be false in production")
+
+        if errors:
+            raise ValueError("Unsafe production configuration: " + "; ".join(errors))
+
+    @model_validator(mode="after")
+    def _check_production_security(self) -> "Settings":
+        self.validate_runtime_security()
+        return self
 
 
 @lru_cache

@@ -1,11 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   apiFetch,
-  getStoredRefreshToken,
   getStoredToken,
   hasPermission,
   monogramColors,
-  setStoredRefreshToken,
   setStoredToken,
   StoreSummary,
 } from "./client";
@@ -51,21 +49,23 @@ describe("monogramColors", () => {
 describe("token storage helpers", () => {
   beforeEach(() => {
     localStorage.clear();
+    setStoredToken(null);
   });
 
-  it("stores and clears access and refresh tokens", () => {
+  it("stores access token in memory only and clears legacy localStorage keys", () => {
     expect(getStoredToken()).toBeNull();
-    expect(getStoredRefreshToken()).toBeNull();
 
     setStoredToken("access-123");
-    setStoredRefreshToken("refresh-456");
     expect(getStoredToken()).toBe("access-123");
-    expect(getStoredRefreshToken()).toBe("refresh-456");
+    expect(localStorage.getItem("pasaley_token")).toBeNull();
+    expect(localStorage.getItem("pasaley_refresh_token")).toBeNull();
 
+    localStorage.setItem("pasaley_token", "legacy");
+    localStorage.setItem("pasaley_refresh_token", "legacy-refresh");
     setStoredToken(null);
-    setStoredRefreshToken(null);
     expect(getStoredToken()).toBeNull();
-    expect(getStoredRefreshToken()).toBeNull();
+    expect(localStorage.getItem("pasaley_token")).toBeNull();
+    expect(localStorage.getItem("pasaley_refresh_token")).toBeNull();
   });
 });
 
@@ -74,14 +74,16 @@ describe("apiFetch", () => {
 
   beforeEach(() => {
     localStorage.clear();
+    setStoredToken(null);
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    setStoredToken(null);
     vi.restoreAllMocks();
   });
 
-  it("attaches Authorization and Content-Type headers when token and body are present", async () => {
+  it("attaches Authorization, Content-Type, and credentials: include", async () => {
     setStoredToken("jwt-token");
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ ok: true }), {
@@ -100,6 +102,7 @@ describe("apiFetch", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("/api/v1/stores");
+    expect(init.credentials).toBe("include");
     const headers = init.headers as Headers;
     expect(headers.get("Authorization")).toBe("Bearer jwt-token");
     expect(headers.get("Content-Type")).toBe("application/json");
@@ -128,9 +131,8 @@ describe("apiFetch", () => {
     );
   });
 
-  it("refreshes expired token on 401 and retries once", async () => {
+  it("refreshes expired token via HttpOnly cookie on 401 and retries once", async () => {
     setStoredToken("expired-access");
-    setStoredRefreshToken("valid-refresh");
 
     const fetchMock = vi
       .fn()
@@ -139,7 +141,7 @@ describe("apiFetch", () => {
         new Response(
           JSON.stringify({
             access_token: "fresh-access",
-            refresh_token: "fresh-refresh",
+            refresh_token: null,
             token_type: "bearer",
             user: { id: "u1", email: "a@b.com", full_name: "A", is_active: true, created_at: "" },
             stores: [],
@@ -155,7 +157,7 @@ describe("apiFetch", () => {
     expect(result).toEqual({ items: [1, 2] });
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/auth/refresh");
+    expect(fetchMock.mock.calls[1][1].credentials).toBe("include");
     expect(getStoredToken()).toBe("fresh-access");
-    expect(getStoredRefreshToken()).toBe("fresh-refresh");
   });
 });

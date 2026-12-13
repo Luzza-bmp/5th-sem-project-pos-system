@@ -105,10 +105,14 @@ export function AuthPage() {
     setError(null);
     setBusy(true);
     try {
-      const res = await apiFetch<{ message: string; dev_code: string }>("/auth/resend-verification", {
+      const res = await apiFetch<{ message: string; dev_code?: string }>("/auth/resend-verification", {
         method: "POST",
       });
-      setVerifyMessage(`Code sent to ${user?.email} (Dev code: ${res.dev_code} or 123456)`);
+      setVerifyMessage(
+        res.dev_code
+          ? `Code sent to ${user?.email} (Dev code: ${res.dev_code} or 123456)`
+          : `Code sent to ${user?.email}`
+      );
     } catch (e) {
       setError((e as Error).message);
     } finally {

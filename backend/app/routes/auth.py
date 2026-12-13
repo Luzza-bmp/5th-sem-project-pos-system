@@ -1,9 +1,9 @@
 import json
-import random
+import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -37,6 +37,39 @@ from app.security import (
 )
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
+REFRESH_COOKIE_NAME = "pasaley_refresh_token"
+
+
+def _generate_verification_code() -> str:
+    return f"{secrets.randbelow(900000) + 100000}"
+
+
+def _refresh_cookie_path() -> str:
+    return f"{get_settings().api_prefix}/auth"
+
+
+def _set_refresh_cookie(response: Response, raw_refresh: str) -> None:
+    settings = get_settings()
+    response.set_cookie(
+        key=REFRESH_COOKIE_NAME,
+        value=raw_refresh,
+        httponly=True,
+        secure=settings.app_env == "production",
+        samesite="lax",
+        path=_refresh_cookie_path(),
+        max_age=settings.refresh_token_expire_days * 24 * 60 * 60,
+    )
+
+
+def _clear_refresh_cookie(response: Response) -> None:
+    settings = get_settings()
+    response.delete_cookie(
+        key=REFRESH_COOKIE_NAME,
+        path=_refresh_cookie_path(),
+        httponly=True,
+        secure=settings.app_env == "production",
+        samesite="lax",
+    )
 
 
 def _member_permissions(member: StockMember) -> list[str]:
@@ -79,6 +112,7 @@ def _issue_auth_response(
     db: Session,
     user: User,
     *,
+    response: Response | None = None,
     include_refresh: bool = True,
     include_stores: bool = True,
 ) -> AuthResponse:
@@ -96,6 +130,8 @@ def _issue_auth_response(
             )
         )
         db.commit()
+        if response is not None:
+            _set_refresh_cookie(response, raw_refresh)
 
     return AuthResponse(
         access_token=token,
@@ -128,7 +164,7 @@ def _lookup_refresh_token_user_id(db: Session, token_hash: str) -> uuid.UUID | N
 
 @router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
 @router.post("/signup", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
-def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> AuthResponse:
+def register(payload: RegisterRequest, response: Response, db: Session = Depends(get_db)) -> AuthResponse:
     email = normalize_email(payload.email)
     if _lookup_user_id_by_email(db, email) is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email is already registered")
@@ -142,18 +178,18 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> AuthRes
         full_name=payload.full_name.strip(),
         password_hash=hash_password(payload.password),
         email_verified=False,
-        verification_code=f"{random.randint(100000, 999999)}",
+        verification_code=_generate_verification_code(),
         last_login_at=datetime.now(timezone.utc),
     )
     db.add(user)
     db.commit()
     db.refresh(user)
 
-    return _issue_auth_response(db, user, include_stores=False)
+    return _issue_auth_response(db, user, response=response, include_stores=False)
 
 
 @router.post("/login", response_model=AuthResponse)
-def login(payload: LoginRequest, db: Session = Depends(get_db)) -> AuthResponse:
+def login(payload: LoginRequest, response: Response, db: Session = Depends(get_db)) -> AuthResponse:
     email = normalize_email(payload.email)
     uid = _lookup_user_id_by_email(db, email)
     if uid is None:
@@ -170,14 +206,27 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> AuthResponse:
     user.last_login_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(user)
-    return _issue_auth_response(db, user)
+    return _issue_auth_response(db, user, response=response)
 
 
 @router.post("/refresh", response_model=AuthResponse)
-def refresh_tokens(payload: RefreshRequest, db: Session = Depends(get_db)) -> AuthResponse:
-    digest = hash_token(payload.refresh_token)
+def refresh_tokens(
+    request: Request,
+    response: Response,
+    payload: RefreshRequest | None = Body(default=None),
+    db: Session = Depends(get_db),
+) -> AuthResponse:
+    raw_refresh = (payload.refresh_token if payload and payload.refresh_token else None) or request.cookies.get(
+        REFRESH_COOKIE_NAME
+    )
+    if not raw_refresh:
+        _clear_refresh_cookie(response)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or revoked refresh token")
+
+    digest = hash_token(raw_refresh)
     uid = _lookup_refresh_token_user_id(db, digest)
     if uid is None:
+        _clear_refresh_cookie(response)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or revoked refresh token")
 
     set_rls_user_context(db, uid)
@@ -188,6 +237,7 @@ def refresh_tokens(payload: RefreshRequest, db: Session = Depends(get_db)) -> Au
     )
     now = datetime.now(timezone.utc)
     if token_row is None or token_row.revoked:
+        _clear_refresh_cookie(response)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or revoked refresh token")
 
     expires_at = (
@@ -196,19 +246,33 @@ def refresh_tokens(payload: RefreshRequest, db: Session = Depends(get_db)) -> Au
         else token_row.expires_at
     )
     if expires_at <= now:
+        _clear_refresh_cookie(response)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token has expired")
 
     user = db.get(User, token_row.user_id)
     if user is None or not user.is_active:
+        _clear_refresh_cookie(response)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account unavailable")
 
     token_row.revoked = True
-    return _issue_auth_response(db, user)
+    return _issue_auth_response(db, user, response=response)
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-def logout(payload: RefreshRequest, db: Session = Depends(get_db)) -> None:
-    digest = hash_token(payload.refresh_token)
+def logout(
+    request: Request,
+    response: Response,
+    payload: RefreshRequest | None = Body(default=None),
+    db: Session = Depends(get_db),
+) -> None:
+    _clear_refresh_cookie(response)
+    raw_refresh = (payload.refresh_token if payload and payload.refresh_token else None) or request.cookies.get(
+        REFRESH_COOKIE_NAME
+    )
+    if not raw_refresh:
+        return None
+
+    digest = hash_token(raw_refresh)
     uid = _lookup_refresh_token_user_id(db, digest)
     if uid is None:
         return None
@@ -227,6 +291,7 @@ def logout(payload: RefreshRequest, db: Session = Depends(get_db)) -> None:
 @router.post("/change-password", status_code=status.HTTP_204_NO_CONTENT)
 def change_password(
     payload: ChangePasswordRequest,
+    response: Response,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> None:
@@ -239,6 +304,7 @@ def change_password(
         RefreshToken.revoked.is_(False),
     ).update({"revoked": True})
     db.commit()
+    _clear_refresh_cookie(response)
 
 
 @router.get("/me", response_model=AuthResponse)
@@ -248,10 +314,13 @@ def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)) ->
 
 @router.post("/resend-verification")
 def resend_verification(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    code = f"{random.randint(100000, 999999)}"
+    code = _generate_verification_code()
     user.verification_code = code
     db.commit()
-    return {"message": "Verification code sent", "dev_code": code}
+    body: dict[str, str] = {"message": "Verification code sent"}
+    if get_settings().debug:
+        body["dev_code"] = code
+    return body
 
 
 @router.post("/verify-email", response_model=UserOut)
@@ -261,7 +330,10 @@ def verify_email(
     db: Session = Depends(get_db),
 ) -> UserOut:
     code = payload.code.strip()
-    if code != "123456" and user.verification_code != code:
+    is_debug_bypass = get_settings().debug and code == "123456"
+    if not is_debug_bypass and (
+        not user.verification_code or not secrets.compare_digest(user.verification_code, code)
+    ):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid verification code")
     user.email_verified = True
     user.verification_code = None

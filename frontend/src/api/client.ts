@@ -280,8 +280,8 @@ export function hasPermission(store: StoreSummary | null, perm: string): boolean
   return true;
 }
 
-const TOKEN_KEY = "pasaley_token";
-const REFRESH_TOKEN_KEY = "pasaley_refresh_token";
+const LEGACY_TOKEN_KEY = "pasaley_token";
+const LEGACY_REFRESH_TOKEN_KEY = "pasaley_refresh_token";
 const NO_REFRESH_PATHS = new Set([
   "/auth/login",
   "/auth/register",
@@ -291,29 +291,18 @@ const NO_REFRESH_PATHS = new Set([
   "/auth/change-password",
   "/auth/pin/verify",
 ]);
+let accessTokenMemory: string | null = null;
 let refreshPromise: Promise<boolean> | null = null;
 
 export function getStoredToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+  return accessTokenMemory;
 }
 
 export function setStoredToken(token: string | null): void {
-  if (token) {
-    localStorage.setItem(TOKEN_KEY, token);
-  } else {
-    localStorage.removeItem(TOKEN_KEY);
-  }
-}
-
-export function getStoredRefreshToken(): string | null {
-  return localStorage.getItem(REFRESH_TOKEN_KEY);
-}
-
-export function setStoredRefreshToken(token: string | null): void {
-  if (token) {
-    localStorage.setItem(REFRESH_TOKEN_KEY, token);
-  } else {
-    localStorage.removeItem(REFRESH_TOKEN_KEY);
+  accessTokenMemory = token;
+  if (token === null) {
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
+    localStorage.removeItem(LEGACY_REFRESH_TOKEN_KEY);
   }
 }
 
@@ -332,30 +321,22 @@ function extractErrorMessage(errBody: unknown, status: number): string {
 }
 
 async function attemptTokenRefresh(): Promise<boolean> {
-  const refreshToken = getStoredRefreshToken();
-  if (!refreshToken) return false;
   if (!refreshPromise) {
     refreshPromise = (async () => {
       try {
         const res = await fetch("/api/v1/auth/refresh", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ refresh_token: refreshToken }),
+          credentials: "include",
         });
         if (!res.ok) {
           setStoredToken(null);
-          setStoredRefreshToken(null);
           return false;
         }
         const auth = (await res.json()) as AuthResponse;
         setStoredToken(auth.access_token);
-        if (auth.refresh_token) {
-          setStoredRefreshToken(auth.refresh_token);
-        }
         return true;
       } catch {
         setStoredToken(null);
-        setStoredRefreshToken(null);
         return false;
       } finally {
         refreshPromise = null;
@@ -377,10 +358,11 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}, allow
 
   const response = await fetch(`/api/v1${path}`, {
     ...options,
+    credentials: "include",
     headers,
   });
 
-  if (response.status === 401 && allowRetry && !NO_REFRESH_PATHS.has(path) && getStoredRefreshToken()) {
+  if (response.status === 401 && allowRetry && !NO_REFRESH_PATHS.has(path)) {
     const refreshed = await attemptTokenRefresh();
     if (refreshed) {
       return apiFetch<T>(path, options, false);

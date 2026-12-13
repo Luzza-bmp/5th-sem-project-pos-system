@@ -118,3 +118,81 @@ def test_change_password_revokes_refresh_tokens_and_updates_credentials(client):
         json={"email": "pw@pasaley.np", "password": "NewPassword123"},
     )
     assert new_login.status_code == 200
+
+
+def test_httponly_cookie_refresh_rotation_and_logout(client):
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "cookie@pasaley.np", "full_name": "Cookie User", "password": "Password123"},
+    )
+    assert reg.status_code == 201
+    set_cookie_header = reg.headers.get("set-cookie", "")
+    assert "pasaley_refresh_token=" in set_cookie_header
+    assert "httponly" in set_cookie_header.lower()
+    assert "samesite=lax" in set_cookie_header.lower()
+
+    refreshed = client.post("/api/v1/auth/refresh")
+    assert refreshed.status_code == 200
+    assert refreshed.json()["access_token"]
+    assert "pasaley_refresh_token=" in refreshed.headers.get("set-cookie", "")
+
+    logged_out = client.post("/api/v1/auth/logout")
+    assert logged_out.status_code == 204
+    assert "pasaley_refresh_token=" in logged_out.headers.get("set-cookie", "")
+
+    after_logout = client.post("/api/v1/auth/refresh")
+    assert after_logout.status_code == 401
+
+
+def test_verification_code_gating_in_debug_and_production(client, monkeypatch):
+    from app.config import Settings
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "verify@pasaley.np", "full_name": "Verify User", "password": "Password123"},
+    )
+    assert reg.status_code == 201
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    debug_resend = client.post("/api/v1/auth/resend-verification", headers=headers)
+    assert debug_resend.status_code == 200
+    dev_code = debug_resend.json().get("dev_code")
+    assert dev_code is not None and len(dev_code) == 6 and dev_code.isdigit()
+
+    monkeypatch.setattr("app.routes.auth.get_settings", lambda: Settings(debug=False))
+    prod_resend = client.post("/api/v1/auth/resend-verification", headers=headers)
+    assert prod_resend.status_code == 200
+    assert "dev_code" not in prod_resend.json()
+
+    bypass_attempt = client.post("/api/v1/auth/verify-email", headers=headers, json={"code": "123456"})
+    assert bypass_attempt.status_code == 400
+
+
+def test_production_config_rejects_unsafe_defaults():
+    import pytest
+    from app.config import Settings
+
+    with pytest.raises(ValueError) as exc_info:
+        Settings(_env_file=None, app_env="production")
+    msg = str(exc_info.value)
+    assert "JWT_SECRET_KEY" in msg
+    assert "PAYMENT_ALLOW_SANDBOX_SIMULATION" in msg
+    assert "DEBUG" in msg
+
+    with pytest.raises(ValueError, match="JWT_SECRET_KEY"):
+        Settings(
+            _env_file=None,
+            app_env="production",
+            debug=False,
+            payment_allow_sandbox_simulation=False,
+            jwt_secret_key="short",
+        )
+
+    valid = Settings(
+        _env_file=None,
+        app_env="production",
+        debug=False,
+        payment_allow_sandbox_simulation=False,
+        jwt_secret_key="a" * 40,
+    )
+    assert valid.app_env == "production"
