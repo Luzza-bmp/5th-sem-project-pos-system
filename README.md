@@ -1,6 +1,6 @@
 # Pasaley — Multi-Tenant Cloud POS System
 
-<img src="https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white" /> <img src="https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black" /> <img src="https://img.shields.io/badge/TypeScript-5.6-3178C6?style=flat-square&logo=typescript&logoColor=white" /> <img src="https://img.shields.io/badge/PostgreSQL%20%2F%20SQLite-ready-blue?style=flat-square" /> <img src="https://img.shields.io/badge/tests-10%20passing-brightgreen?style=flat-square" />
+<img src="https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white" /> <img src="https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black" /> <img src="https://img.shields.io/badge/TypeScript-5.6-3178C6?style=flat-square&logo=typescript&logoColor=white" /> <img src="https://img.shields.io/badge/PostgreSQL%20%2F%20SQLite-ready-blue?style=flat-square" /> <img src="https://img.shields.io/badge/tests-32%20passing-brightgreen?style=flat-square" />
 
 > **5th Semester Project** — Multi-tenant Point-of-Sale (POS) system with store isolation, PostgreSQL Row-Level Security (RLS), eSewa/Khalti QR payment verification, Groq AI–assisted inventory restocking, and full cross-platform local setup for **Windows, macOS, and Linux**.  
 > **Branch:** `Dhunju` · **Database Guide:** [database_setup.md](database_setup.md)
@@ -22,6 +22,7 @@
 - [AI Restocking Flow](#ai-restocking-flow)
 - [Environment Variables](#environment-variables)
 - [Running Tests & Builds](#running-tests--builds)
+- [Recent Updates](#recent-updates)
 - [Contributors & License](#contributors--license)
 
 ---
@@ -53,12 +54,12 @@ Pasaley provides a centralized cloud POS platform built around three core princi
 | Feature | Status |
 |---|---|
 | Multi-tenant store registration & isolation | ✅ |
-| JWT auth (register, login, refresh token rotation, logout, change password, PIN lock) | ✅ |
+| JWT auth (register, login, `HttpOnly` refresh cookie rotation, logout, change password, PIN lock, dev-gated verification codes & production config guard) | ✅ |
 | Role-based access control (`owner` / `manager` / `cashier`) + custom permissions | ✅ |
 | Staff invite token system & member management | ✅ |
-| Product & inventory management + physical stock counts | ✅ |
+| Product & inventory management (edit modal gated by `product:write`, variants, CSV import) + physical stock counts | ✅ |
 | Stock movement & activity audit ledgers | ✅ |
-| POS checkout with server-side totals, order history, voids & returns | ✅ |
+| POS checkout with server-side totals, manager/owner-only price overrides & custom items, order history, voids & returns | ✅ |
 | eSewa & Khalti test-mode QR payments + Cash payments | ✅ |
 | Server-side payment verification (amount check, expiry, duplicate-callback guard) | ✅ |
 | Atomic stock deduction & idempotent invoice finalization | ✅ |
@@ -70,7 +71,8 @@ Pasaley provides a centralized cloud POS platform built around three core princi
 | PostgreSQL / Supabase primary database with Alembic + RLS policies | ✅ |
 | SQLite dev fallback (zero-setup local run) | ✅ |
 | React + TypeScript + Vite SPA (13 pages) | ✅ |
-| Backend integration test suite (`10 passed`) | ✅ |
+| Backend integration & PostgreSQL RLS test suite (`19 passed`) | ✅ |
+| Frontend Vitest & ESLint suite (`13 passed`, `0` lint errors) | ✅ |
 
 ---
 
@@ -123,9 +125,11 @@ Pasaley provides a centralized cloud POS platform built around three core princi
 
 Make sure you have installed:
 
-- **Python 3.11 or newer** (Python 3.12 recommended; on Windows, check **"Add python.exe to PATH"** during installation)
-- **Node.js 18 or newer** (includes `npm`)
-- **Git**
+- **Python 3.11 or newer** (Python 3.12 recommended):
+  - **Windows:** Check **"Add python.exe to PATH"** during installation (or install via `winget install Python.Python.3.12`).
+  - **macOS:** Install via Homebrew (`brew install python@3.12`) so `python3` resolves to 3.11+ instead of the older system Python.
+- **Node.js 18 or newer** (includes `npm`; macOS: `brew install node`, Windows: `winget install OpenJS.NodeJS.LTS`).
+- **Git** (macOS: `xcode-select --install` or `brew install git`, Windows: `winget install Git.Git`).
 - **A Supabase account** (for the primary PostgreSQL + RLS database; optional if you only want the SQLite local fallback)
 
 ### 1 · Clone the Repository
@@ -234,13 +238,36 @@ npm install
 npm run dev
 ```
 
-### 4 · Open the App
+### 4 · Open & Stop the App
 
 - **Frontend App:** http://localhost:5173
 - **Swagger API Docs:** http://localhost:8000/docs
 - **Health Check:** http://localhost:8000/health
 
-Press **Ctrl+C** in each terminal to stop the servers.
+#### Stopping the Servers
+
+Press **`Ctrl + C`** in each terminal window. If a server is still running in the background or a port is stuck:
+
+**Windows (PowerShell):**
+```powershell
+Get-NetTCPConnection -LocalPort 8000,5173 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { Stop-Process -Id $_ -Force }
+```
+
+**macOS:**
+```bash
+lsof -ti :8000,:5173 | xargs kill
+```
+
+**Linux:**
+```bash
+fuser -k 8000/tcp 5173/tcp
+```
+
+#### Windows & macOS Notes
+
+- **Windows PowerShell script policy:** If `.\start_backend.ps1` is blocked by execution policy, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once. `start_backend.ps1` automatically tries `py -3` and falls back to `python`.
+- **macOS script permissions:** If `./start_backend.sh` or `./start_frontend.sh` says `Permission denied`, run `chmod +x start_backend.sh start_frontend.sh` once.
+- **Custom backend port:** Use `.\start_backend.ps1 -Port 8001` on Windows or `./start_backend.sh --port 8001` on macOS/Linux.
 
 ---
 
@@ -316,26 +343,34 @@ Database security is enforced in PostgreSQL/Supabase using least-privilege roles
 │       ├── test_authorization_tenancy.py
 │       ├── test_extended_features.py
 │       ├── test_payments.py
-│       └── test_pos_concurrency.py
+│       ├── test_pos_concurrency.py
+│       └── test_postgres_rls.py
 │
 └── frontend/
     ├── index.html
+    ├── eslint.config.js         # ESLint flat config (React Hooks + TypeScript)
     ├── vite.config.ts           # Proxies /api and /health to http://127.0.0.1:8000
+    ├── vitest.config.ts         # Vitest + jsdom test configuration
     ├── tsconfig.json
     ├── package.json
     └── src/
         ├── main.tsx             # React entry + TanStack Query provider
         ├── App.tsx              # App shell, navigation & routing
         ├── index.css
+        ├── test/
+        │   └── setup.ts         # Testing Library DOM matchers
         ├── api/
-        │   └── client.ts        # apiFetch (with auto token refresh) & TypeScript types
+        │   ├── client.ts        # apiFetch (with cookie refresh) & TypeScript types
+        │   └── client.test.ts   # API client unit tests
         ├── context/
         │   └── AuthContext.tsx  # JWT session, active store & store switcher
         └── pages/
             ├── AuthPage.tsx
+            ├── AuthPage.test.tsx
             ├── PosCheckoutPage.tsx
             ├── OrdersHistoryPage.tsx
             ├── InventoryPage.tsx
+            ├── InventoryPage.test.tsx
             ├── StockOperationsPage.tsx
             ├── PartiesPage.tsx
             ├── StaffSettingsPage.tsx
@@ -375,7 +410,7 @@ Full interactive Swagger UI docs are available at **http://localhost:8000/docs**
 | Auth | `/` (signed out) | Login, register, store onboarding & invite acceptance |
 | POS Checkout | `/` | Product grid, cart builder, QR payment modal |
 | Orders History | `/orders` | Sales & purchase order history, voids & returns |
-| Inventory | `/inventory` | Product catalog & stock movement ledger |
+| Inventory | `/inventory` | Product catalog, edit modal, variants, downloadable items & CSV import |
 | Stock Operations | `/stock` | Stock adjustments & physical stock counts |
 | Parties | `/parties` | Customers & suppliers management |
 | Staff & Stores | `/staff` | Staff invites, roles, permissions & multi-store switcher |
@@ -448,6 +483,8 @@ Configure these in `backend/.env` (see `.env.example` for the starter template):
 
 | Variable | Default | Description |
 |---|---|---|
+| `APP_ENV` | `development` | Runtime environment (`production` enforces 32+ char `JWT_SECRET_KEY`, `DEBUG=false`, and `PAYMENT_ALLOW_SANDBOX_SIMULATION=false`) |
+| `DEBUG` | `true` | Enables debug mode and exposes dev email verification codes when `true` |
 | `DATABASE_URL` | `sqlite:///.../pasaley_dev.db` | Runtime DB URL (`pasaley_app` for PostgreSQL/Supabase) |
 | `MIGRATION_DATABASE_URL` | *(none)* | Privileged PostgreSQL URL used by Alembic migrations |
 | `JWT_SECRET_KEY` | *(dev default)* | Secret key for signing JWT tokens (change in production) |
@@ -464,26 +501,43 @@ Configure these in `backend/.env` (see `.env.example` for the starter template):
 
 ## Running Tests & Builds
 
-### Backend Tests (Pytest)
+### Backend Tests (Pytest — `19 passed`)
+
+Includes integration tests and PostgreSQL Row-Level Security (RLS) policy tests (`test_postgres_rls.py`).
 
 **Windows (PowerShell):**
 ```powershell
+$env:PYTHONPATH = "backend"
 .\.venv\Scripts\python.exe -m pytest backend\tests -v
 ```
 
 **macOS / Linux:**
 ```bash
-.venv/bin/python -m pytest backend/tests -v
+PYTHONPATH=backend .venv/bin/python -m pytest backend/tests -v
 ```
 
-### Frontend Type Check & Production Build
+### Frontend Unit Tests, Lint & Production Build
 
 Run from `frontend/` (same on Windows PowerShell, macOS, and Linux):
 
 ```bash
 cd frontend
-npm run build
+npm test        # Vitest unit & component tests (13 passed)
+npm run lint    # ESLint check (0 errors)
+npm run build   # TypeScript check & Vite production build
 ```
+
+---
+
+## Recent Updates
+
+Changes on the `Dhunju` branch since the previous README update:
+
+- **Inventory Product Edit UI (`44b008c`):** Added an `Actions` column and `Edit` modal to `/inventory` (`InventoryPage.tsx`), gated by `product:write` permission and wired to `PATCH /api/v1/stores/{store_id}/products/{product_id}`, along with component tests in `InventoryPage.test.tsx`.
+- **Auth & Production Security Hardening (`cf4d64a`):** Migrated refresh tokens to `HttpOnly` cookies, gated dev verification code exposure behind `DEBUG=true`, and added `Settings.validate_runtime_security()` to reject unsafe defaults when `APP_ENV=production`.
+- **POS Price Override Authorization & ESLint Cleanup (`c1e2d08`):** Restricted POS unit price overrides and custom items to `owner` and `manager` roles (`test_authorization_tenancy.py`) and resolved all frontend ESLint warnings.
+- **FastAPI Status Code Cleanup (`849505f`):** Replaced deprecated `HTTP_422_UNPROCESSABLE_ENTITY` references in `ai_restock_service.py`.
+- **PostgreSQL RLS & Frontend Test Tooling (`892d650`):** Added PostgreSQL RLS isolation tests (`test_postgres_rls.py`) and configured ESLint + Vitest (`client.test.ts`, `AuthPage.test.tsx`).
 
 ---
 
