@@ -305,7 +305,7 @@ export function SettingsSupportPage() {
               onChange={(e) => setTicketSubject(e.target.value)}
               required
             />
-            <select className="select" value={ticketCategory} onChange={(e) => setTicketCategory(e.target.value as any)}>
+            <select className="select" value={ticketCategory} onChange={(e) => setTicketCategory(e.target.value as typeof ticketCategory)}>
               <option value="bug">Bug Report</option>
               <option value="billing">Billing</option>
               <option value="feature">Feature Request</option>

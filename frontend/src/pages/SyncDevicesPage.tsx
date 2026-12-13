@@ -119,13 +119,13 @@ export function SyncDevicesPage() {
             onChange={(e) => setDeviceName(e.target.value)}
             required
           />
-          <select className="select" style={{ width: 150 }} value={deviceType} onChange={(e) => setDeviceType(e.target.value as any)}>
+          <select className="select" style={{ width: 150 }} value={deviceType} onChange={(e) => setDeviceType(e.target.value as typeof deviceType)}>
             <option value="pos_terminal">POS Terminal</option>
             <option value="desktop">Desktop</option>
             <option value="tablet">Tablet</option>
             <option value="mobile">Mobile</option>
           </select>
-          <select className="select" style={{ width: 140 }} value={syncMode} onChange={(e) => setSyncMode(e.target.value as any)}>
+          <select className="select" style={{ width: 140 }} value={syncMode} onChange={(e) => setSyncMode(e.target.value as typeof syncMode)}>
             <option value="cloud">Cloud Sync</option>
             <option value="lan">LAN Sync</option>
             <option value="offline">Offline Local</option>

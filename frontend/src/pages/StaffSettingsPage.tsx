@@ -297,7 +297,7 @@ export function StaffSettingsPage() {
                   value={salaryAmount}
                   onChange={(e) => setSalaryAmount(e.target.value)}
                 />
-                <select className="select" value={salaryCycle} onChange={(e) => setSalaryCycle(e.target.value as any)}>
+                <select className="select" value={salaryCycle} onChange={(e) => setSalaryCycle(e.target.value as typeof salaryCycle)}>
                   <option value="monthly">Monthly</option>
                   <option value="weekly">Weekly</option>
                   <option value="daily">Daily</option>

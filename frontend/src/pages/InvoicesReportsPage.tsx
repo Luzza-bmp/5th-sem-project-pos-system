@@ -90,7 +90,7 @@ export function InvoicesReportsPage() {
           </div>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          <select className="select" value={period} onChange={(e) => setPeriod(e.target.value as any)}>
+          <select className="select" value={period} onChange={(e) => setPeriod(e.target.value as typeof period)}>
             <option value="daily">Daily</option>
             <option value="weekly">Weekly</option>
             <option value="monthly">Monthly</option>
