@@ -7,6 +7,7 @@ import {
   StoreSummary,
   User,
 } from "../api/client";
+import { applyThemeColor, getStoredGuestThemeColor } from "../utils/theme";
 
 interface AuthContextValue {
   user: User | null;
@@ -113,8 +114,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (activeStore?.theme_color) {
-      document.documentElement.style.setProperty("--primary", activeStore.theme_color);
-      document.documentElement.style.setProperty("--primary-hover", activeStore.theme_color);
+      applyThemeColor(activeStore.theme_color);
+    } else {
+      applyThemeColor(getStoredGuestThemeColor());
     }
   }, [activeStore?.theme_color]);
 

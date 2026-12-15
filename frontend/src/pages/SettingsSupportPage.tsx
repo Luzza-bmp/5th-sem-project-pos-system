@@ -2,8 +2,9 @@ import { KeyRound, LifeBuoy, Lock, Mail, Palette, Save, Store as StoreIcon } fro
 import { useEffect, useState } from "react";
 import { apiFetch, SupportTicket } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+import { THEME_PRESETS, applyThemeColor } from "../utils/theme";
 
-const COLOR_PRESETS = ["#D81B60", "#1E88E5", "#2E7D32", "#8E24AA", "#00897B"];
+const COLOR_PRESETS = THEME_PRESETS.map((p) => p.value);
 
 export function SettingsSupportPage() {
   const { user, activeStore, refreshSession, lockApp } = useAuth();
@@ -50,6 +51,13 @@ export function SettingsSupportPage() {
     setTaxRate(activeStore.tax_rate != null ? String(activeStore.tax_rate) : "0");
     setIsTaxInclusive(Boolean(activeStore.is_tax_inclusive));
   }, [activeStore]);
+
+  useEffect(() => {
+    applyThemeColor(themeColor);
+    return () => {
+      applyThemeColor(activeStore?.theme_color);
+    };
+  }, [themeColor, activeStore?.theme_color]);
 
   useEffect(() => {
     if (!storeId) return;

@@ -8,6 +8,7 @@
   --primary: #d81b60;
   --primary-hover: #ad1457;
   --primary-soft: #fce4ec;
+  --primary-focus: rgba(216, 27, 96, 0.18);
   --success: #2e7d32;
   --success-soft: #e8f5e9;
   --danger: #c62828;
@@ -102,7 +103,7 @@ textarea {
 
 .nav-item.active {
   background: var(--primary-soft);
-  color: #ad1457;
+  color: var(--primary-hover);
   font-weight: 600;
 }
 
@@ -203,7 +204,7 @@ textarea {
 .select:focus,
 .textarea:focus {
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(216, 27, 96, 0.16);
+  box-shadow: 0 0 0 3px var(--primary-focus);
 }
 
 .badge {

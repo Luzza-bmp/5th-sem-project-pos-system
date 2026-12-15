@@ -1,10 +1,16 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Store as StoreIcon, TicketCheck } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { apiFetch, AuthResponse } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+import {
+  THEME_PRESETS,
+  applyThemeColor,
+  getStoredGuestThemeColor,
+  setStoredGuestThemeColor,
+} from "../utils/theme";
 
 const loginSchema = z.object({
   email: z.string().email("Enter a valid email"),
@@ -41,6 +47,7 @@ export function AuthPage() {
   const [verifyCode, setVerifyCode] = useState("");
   const [verifyMessage, setVerifyMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [guestTheme, setGuestTheme] = useState<string>(() => getStoredGuestThemeColor());
 
   const loginForm = useForm<z.infer<typeof loginSchema>>({
     resolver: zodResolver(loginSchema),
@@ -50,8 +57,27 @@ export function AuthPage() {
   });
   const storeForm = useForm<z.infer<typeof storeSchema>>({
     resolver: zodResolver(storeSchema),
-    defaultValues: { theme_color: "#D81B60", currency_code: "NPR", business_category: "Retail & Grocery" },
+    defaultValues: {
+      theme_color: getStoredGuestThemeColor(),
+      currency_code: "NPR",
+      business_category: "Retail & Grocery",
+    },
   });
+
+  const watchedThemeColor = storeForm.watch("theme_color");
+
+  useEffect(() => {
+    if (user && watchedThemeColor) {
+      applyThemeColor(watchedThemeColor);
+    }
+  }, [user, watchedThemeColor]);
+
+  const handleSelectTheme = (color: string) => {
+    setGuestTheme(color);
+    setStoredGuestThemeColor(color);
+    applyThemeColor(color);
+    storeForm.setValue("theme_color", color);
+  };
 
   const handleLogin = async (values: z.infer<typeof loginSchema>) => {
     setError(null);
@@ -220,11 +246,12 @@ export function AuthPage() {
             <input className="input" placeholder="Address (optional)" {...storeForm.register("address")} />
             <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 10 }}>
               <input className="input" placeholder="Phone (optional)" {...storeForm.register("phone")} />
-              <select className="select" {...storeForm.register("theme_color")}>
-                <option value="#D81B60">Pink</option>
-                <option value="#1E88E5">Blue</option>
-                <option value="#43A047">Green</option>
-                <option value="#8E24AA">Violet</option>
+              <select className="select" aria-label="Store theme color" {...storeForm.register("theme_color")}>
+                {THEME_PRESETS.map((p) => (
+                  <option key={p.value} value={p.value}>
+                    {p.label}
+                  </option>
+                ))}
               </select>
             </div>
             <input className="input" placeholder="Support Email (optional)" {...storeForm.register("support_email")} />
@@ -259,13 +286,55 @@ export function AuthPage() {
   return (
     <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 20 }}>
       <div className="card" style={{ maxWidth: 420, width: "100%", padding: 28 }}>
-        <div className="brand" style={{ padding: "0 0 18px" }}>
+        <div className="brand" style={{ padding: "0 0 12px" }}>
           <div className="brand-mark">P</div>
           <div>
             <div style={{ fontWeight: 800, fontSize: 18 }}>Pasaley POS</div>
             <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
               Multi-tenant Cloud POS & AI Restocking
             </div>
+          </div>
+        </div>
+
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            paddingBottom: 14,
+            marginBottom: 14,
+            borderBottom: "1px solid var(--border)",
+          }}
+        >
+          <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text-muted)" }}>Theme</span>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            {THEME_PRESETS.map((p) => (
+              <button
+                key={p.value}
+                type="button"
+                aria-label={`Theme ${p.label}`}
+                aria-pressed={guestTheme === p.value}
+                onClick={() => handleSelectTheme(p.value)}
+                style={{
+                  width: 22,
+                  height: 22,
+                  borderRadius: "50%",
+                  background: p.value,
+                  border: guestTheme === p.value ? "2px solid #18181b" : "2px solid #fff",
+                  boxShadow: "0 0 0 1px var(--border)",
+                  cursor: "pointer",
+                  padding: 0,
+                }}
+              />
+            ))}
+            <input
+              type="color"
+              aria-label="Custom theme color"
+              value={guestTheme}
+              onChange={(e) => handleSelectTheme(e.target.value)}
+              style={{ width: 28, height: 22, border: "none", background: "transparent", cursor: "pointer", padding: 0 }}
+            />
           </div>
         </div>
 
