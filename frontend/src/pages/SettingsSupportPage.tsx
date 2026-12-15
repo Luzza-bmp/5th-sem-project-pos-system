@@ -12,6 +12,10 @@ export function SettingsSupportPage() {
   const [supportEmail, setSupportEmail] = useState(activeStore?.support_email || "support@pasaley.np");
   const [storePhotoUrl, setStorePhotoUrl] = useState(activeStore?.store_photo_url || "");
   const [currencyCode, setCurrencyCode] = useState(activeStore?.currency_code || "NPR");
+  const [address, setAddress] = useState(activeStore?.address || "");
+  const [storePhone, setStorePhone] = useState(activeStore?.phone || "");
+  const [businessCategory, setBusinessCategory] = useState(activeStore?.business_category || "");
+  const [taxRate, setTaxRate] = useState(activeStore?.tax_rate != null ? String(activeStore.tax_rate) : "0");
 
   const [fullName, setFullName] = useState(user?.full_name || "");
   const [phone, setPhone] = useState(user?.phone || "");
@@ -39,6 +43,10 @@ export function SettingsSupportPage() {
     setSupportEmail(activeStore.support_email || "support@pasaley.np");
     setStorePhotoUrl(activeStore.store_photo_url || "");
     setCurrencyCode(activeStore.currency_code);
+    setAddress(activeStore.address || "");
+    setStorePhone(activeStore.phone || "");
+    setBusinessCategory(activeStore.business_category || "");
+    setTaxRate(activeStore.tax_rate != null ? String(activeStore.tax_rate) : "0");
   }, [activeStore]);
 
   useEffect(() => {
@@ -54,15 +62,25 @@ export function SettingsSupportPage() {
     e.preventDefault();
     setError(null);
     setMessage(null);
+    const trimmedTaxRate = taxRate.trim();
+    const parsedTaxRate = Number(trimmedTaxRate === "" ? "0" : trimmedTaxRate);
+    if (!Number.isFinite(parsedTaxRate) || parsedTaxRate < 0 || parsedTaxRate > 100) {
+      setError("Tax rate must be a number between 0 and 100.");
+      return;
+    }
     try {
       await apiFetch(`/stores/${activeStore.store_id}`, {
         method: "PATCH",
         body: JSON.stringify({
           name: storeName,
           theme_color: themeColor,
-          support_email: supportEmail,
-          store_photo_url: storePhotoUrl || null,
+          support_email: supportEmail.trim() || null,
+          store_photo_url: storePhotoUrl.trim() || null,
           currency_code: currencyCode,
+          address: address.trim() || null,
+          phone: storePhone.trim() || null,
+          business_category: businessCategory.trim() || null,
+          tax_rate: parsedTaxRate,
         }),
       });
       await refreshSession();
@@ -178,6 +196,25 @@ export function SettingsSupportPage() {
             <StoreIcon size={17} /> Store Settings & Photo
           </div>
           <input className="input" placeholder="Store Name" value={storeName} onChange={(e) => setStoreName(e.target.value)} required />
+          <input className="input" placeholder="Business Category (e.g., Retail & Grocery)" maxLength={100} value={businessCategory} onChange={(e) => setBusinessCategory(e.target.value)} />
+          <input className="input" placeholder="Store Address" maxLength={255} value={address} onChange={(e) => setAddress(e.target.value)} />
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 8 }}>
+            <input className="input" placeholder="Store Phone" maxLength={30} value={storePhone} onChange={(e) => setStorePhone(e.target.value)} />
+            <input
+              className="input"
+              type="number"
+              min={0}
+              max={100}
+              step="0.01"
+              placeholder="Tax Rate (%)"
+              aria-label="Default Tax Rate (%)"
+              value={taxRate}
+              onChange={(e) => setTaxRate(e.target.value)}
+            />
+          </div>
+          <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+            Default tax rate (%) is saved to your store profile; it is not yet auto-applied at POS checkout.
+          </div>
           <input className="input" placeholder="Store Photo URL (https://...)" value={storePhotoUrl} onChange={(e) => setStorePhotoUrl(e.target.value)} />
           <div style={{ display: "grid", gridTemplateColumns: "1fr 110px", gap: 8 }}>
             <input className="input" placeholder="Support Email" value={supportEmail} onChange={(e) => setSupportEmail(e.target.value)} />

@@ -70,6 +70,10 @@ def list_my_stores(user: User = Depends(get_current_user), db: Session = Depends
             setup_completed=store.setup_completed,
             store_photo_url=store.store_photo_url,
             support_email=store.support_email,
+            address=store.address,
+            phone=store.phone,
+            business_category=store.business_category,
+            tax_rate=store.tax_rate,
             permissions=_resolve_permissions(member),
         )
         for member, store in rows
@@ -133,22 +137,17 @@ def update_store(
     db: Session = Depends(get_db),
 ) -> Store:
     store = ctx.store
+    fields_set = payload.model_fields_set
     if payload.name is not None:
         store.name = payload.name.strip()
     if payload.theme_color is not None:
         store.theme_color = payload.theme_color.upper()
     if payload.currency_code is not None:
         store.currency_code = payload.currency_code.upper()
-    if payload.address is not None:
-        store.address = payload.address
-    if payload.phone is not None:
-        store.phone = payload.phone
-    if payload.business_category is not None:
-        store.business_category = payload.business_category
-    if payload.support_email is not None:
-        store.support_email = payload.support_email
-    if payload.store_photo_url is not None:
-        store.store_photo_url = payload.store_photo_url
+    for nullable_field in ("address", "phone", "business_category", "support_email", "store_photo_url"):
+        if nullable_field in fields_set:
+            val = getattr(payload, nullable_field)
+            setattr(store, nullable_field, (val.strip() or None) if isinstance(val, str) else None)
     if payload.tax_rate is not None:
         store.tax_rate = payload.tax_rate
     if payload.setup_completed is not None:
@@ -360,4 +359,12 @@ def accept_invite(
         theme_color=store.theme_color,
         currency_code=store.currency_code,
         role=invite.role,
+        workspace_type=store.workspace_type,
+        setup_completed=store.setup_completed,
+        store_photo_url=store.store_photo_url,
+        support_email=store.support_email,
+        address=store.address,
+        phone=store.phone,
+        business_category=store.business_category,
+        tax_rate=store.tax_rate,
     )

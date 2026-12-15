@@ -20,6 +20,10 @@ export interface StoreSummary {
   setup_completed?: boolean;
   store_photo_url?: string | null;
   support_email?: string | null;
+  address?: string | null;
+  phone?: string | null;
+  business_category?: string | null;
+  tax_rate?: string | number;
   permissions?: string[];
 }
 

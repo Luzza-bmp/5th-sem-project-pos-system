@@ -11,7 +11,7 @@ class StoreCreateRequest(BaseModel):
     theme_color: str = Field(default="#D81B60", pattern=r"^#[0-9A-Fa-f]{6}$")
     currency_code: str = Field(default="NPR", min_length=3, max_length=8)
     address: str | None = Field(default=None, max_length=255)
-    phone: str | None = Field(default=None, max_length=40)
+    phone: str | None = Field(default=None, max_length=30)
     business_category: str | None = Field(default=None, max_length=100)
     support_email: str | None = Field(default=None, max_length=255)
     store_photo_url: str | None = None
@@ -23,7 +23,7 @@ class StoreUpdateRequest(BaseModel):
     theme_color: str | None = Field(default=None, pattern=r"^#[0-9A-Fa-f]{6}$")
     currency_code: str | None = Field(default=None, min_length=3, max_length=8)
     address: str | None = Field(default=None, max_length=255)
-    phone: str | None = Field(default=None, max_length=40)
+    phone: str | None = Field(default=None, max_length=30)
     business_category: str | None = Field(default=None, max_length=100)
     support_email: str | None = Field(default=None, max_length=255)
     store_photo_url: str | None = None

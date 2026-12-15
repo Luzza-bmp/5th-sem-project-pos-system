@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
@@ -68,6 +69,10 @@ class StoreMembershipSummary(BaseModel):
     setup_completed: bool = True
     store_photo_url: str | None = None
     support_email: str | None = None
+    address: str | None = None
+    phone: str | None = None
+    business_category: str | None = None
+    tax_rate: Decimal = Decimal("0.00")
     permissions: list[str] = []
 
 
