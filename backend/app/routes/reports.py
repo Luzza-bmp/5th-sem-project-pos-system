@@ -53,13 +53,21 @@ def get_store_summary(
     )
     paid_invoices_count = (
         db.query(func.count(Invoice.id))
-        .filter(Invoice.store_id == ctx.store.id, Invoice.status == "paid")
+        .filter(
+            Invoice.store_id == ctx.store.id,
+            Invoice.status == "paid",
+            Invoice.order_type == "sale",
+        )
         .scalar()
         or 0
     )
     total_revenue = (
         db.query(func.coalesce(func.sum(Invoice.total), 0))
-        .filter(Invoice.store_id == ctx.store.id, Invoice.status == "paid")
+        .filter(
+            Invoice.store_id == ctx.store.id,
+            Invoice.status == "paid",
+            Invoice.order_type == "sale",
+        )
         .scalar()
         or Decimal("0.00")
     )

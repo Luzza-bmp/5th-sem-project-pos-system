@@ -6,6 +6,7 @@ import {
   ClipboardList,
   History,
   Landmark,
+  LayoutDashboard,
   Lock,
   LogOut,
   Search,
@@ -25,6 +26,7 @@ import { AccountingPage } from "./pages/AccountingPage";
 import { ActivitySearchPage } from "./pages/ActivitySearchPage";
 import { AiRestockPage } from "./pages/AiRestockPage";
 import { AuthPage } from "./pages/AuthPage";
+import { DashboardPage } from "./pages/DashboardPage";
 import { InventoryPage } from "./pages/InventoryPage";
 import { InvoicesReportsPage } from "./pages/InvoicesReportsPage";
 import { OrdersHistoryPage } from "./pages/OrdersHistoryPage";
@@ -168,6 +170,11 @@ function AppShell() {
         </div>
 
         <nav className="nav-list">
+          <div className="nav-group-label">Overview</div>
+          <NavLink to="/dashboard" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
+            <LayoutDashboard size={17} /> Dashboard
+          </NavLink>
+
           <div className="nav-group-label">POS & Orders</div>
           <NavLink to="/" end className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
             <ShoppingBag size={17} /> POS Checkout
@@ -387,6 +394,7 @@ function AppShell() {
         <main className="page-content">
           <Routes>
             <Route path="/" element={<PosCheckoutPage />} />
+            <Route path="/dashboard" element={<DashboardPage />} />
             <Route path="/orders" element={<OrdersHistoryPage />} />
             <Route path="/inventory" element={<InventoryPage />} />
             <Route path="/stock" element={<StockOperationsPage />} />

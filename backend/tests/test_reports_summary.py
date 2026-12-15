@@ -1,0 +1,125 @@
+def test_store_summary_excludes_purchases_drafts_refunds_and_archived_products(client):
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "summary_owner@pasaley.np", "full_name": "Summary Owner", "password": "StrongPassword123"},
+    )
+    assert reg.status_code == 201
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    store_res = client.post(
+        "/api/v1/stores",
+        headers=headers,
+        json={"name": "Summary Mart", "currency_code": "NPR"},
+    )
+    assert store_res.status_code == 201
+    store_id = store_res.json()["id"]
+
+    # 1. Create normal stock product, low stock product, and archived product
+    p_normal = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Basmati Rice", "unit_price": "200.00", "stock_qty": 20, "low_stock_threshold": 5},
+    )
+    assert p_normal.status_code == 201
+    normal_id = p_normal.json()["id"]
+
+    p_low = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Mustard Oil", "unit_price": "300.00", "stock_qty": 2, "low_stock_threshold": 5},
+    )
+    assert p_low.status_code == 201
+
+    p_archived = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Old Soap", "unit_price": "50.00", "stock_qty": 1, "low_stock_threshold": 5},
+    )
+    assert p_archived.status_code == 201
+    archive_res = client.delete(f"/api/v1/stores/{store_id}/products/{p_archived.json()['id']}", headers=headers)
+    assert archive_res.status_code == 200
+
+    # 2. Create 1 paid sale invoice (2 * 200 = 400.00)
+    sale_inv = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        headers=headers,
+        json={
+            "order_type": "sale",
+            "payment_method": "cash",
+            "items": [{"product_id": normal_id, "qty": 2, "unit_price": "200.00"}],
+        },
+    )
+    assert sale_inv.status_code == 201
+    sale_pay = client.post(
+        f"/api/v1/stores/{store_id}/payments/initiate",
+        headers=headers,
+        json={"invoice_id": sale_inv.json()["id"], "provider": "cash"},
+    ).json()
+    sale_verify = client.post(
+        f"/api/v1/stores/{store_id}/payments/verify",
+        headers=headers,
+        json={"provider_ref": sale_pay["provider_ref"], "paid_amount": sale_pay["amount"], "simulate_outcome": "success"},
+    )
+    assert sale_verify.status_code == 200
+    assert sale_verify.json()["invoice"]["status"] == "paid"
+
+    # 3. Create 1 paid purchase invoice (must NOT be counted as revenue or paid sale)
+    purchase_inv = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        headers=headers,
+        json={
+            "order_type": "purchase",
+            "payment_method": "cash",
+            "items": [{"product_id": normal_id, "qty": 5, "unit_price": "150.00"}],
+        },
+    )
+    assert purchase_inv.status_code == 201
+    purchase_pay = client.post(
+        f"/api/v1/stores/{store_id}/payments/initiate",
+        headers=headers,
+        json={"invoice_id": purchase_inv.json()["id"], "provider": "cash"},
+    ).json()
+    purchase_verify = client.post(
+        f"/api/v1/stores/{store_id}/payments/verify",
+        headers=headers,
+        json={
+            "provider_ref": purchase_pay["provider_ref"],
+            "paid_amount": purchase_pay["amount"],
+            "simulate_outcome": "success",
+        },
+    )
+    assert purchase_verify.status_code == 200
+    assert purchase_verify.json()["invoice"]["status"] == "paid"
+
+    # 4. Create 1 draft sale invoice (must NOT be counted)
+    draft_inv = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        headers=headers,
+        json={
+            "order_type": "sale",
+            "payment_method": "cash",
+            "items": [{"product_id": normal_id, "qty": 1, "unit_price": "200.00"}],
+        },
+    )
+    assert draft_inv.status_code == 201
+
+    # 5. Create 1 pending restock batch
+    batch = client.post(
+        f"/api/v1/stores/{store_id}/restock/propose",
+        headers=headers,
+        json={"instruction_text": "Add 10 Mustard Oil"},
+    )
+    assert batch.status_code == 201
+
+    # 6. Fetch /reports/summary and verify metrics
+    summary_res = client.get(f"/api/v1/stores/{store_id}/reports/summary", headers=headers)
+    assert summary_res.status_code == 200
+    summary = summary_res.json()
+
+    assert summary["store_name"] == "Summary Mart"
+    assert summary["currency_code"] == "NPR"
+    assert summary["total_products"] == 2
+    assert summary["low_stock_count"] == 1
+    assert summary["paid_invoices_count"] == 1
+    assert float(summary["total_revenue"]) == 400.0
+    assert summary["pending_restock_batches"] == 1

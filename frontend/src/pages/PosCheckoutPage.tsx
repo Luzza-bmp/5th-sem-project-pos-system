@@ -166,6 +166,7 @@ export function PosCheckoutPage() {
       void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
       void queryClient.invalidateQueries({ queryKey: ["invoices", storeId] });
       void queryClient.invalidateQueries({ queryKey: ["summary", storeId] });
+      void queryClient.invalidateQueries({ queryKey: ["analytics", storeId] });
     },
     onError: (err: Error) => {
       setErrorMsg(err.message);
