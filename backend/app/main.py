@@ -27,6 +27,7 @@ def _sync_sqlite_columns() -> None:
         ("stores", "support_email", "VARCHAR(255)"),
         ("stores", "business_category", "VARCHAR(100)"),
         ("stores", "tax_rate", "NUMERIC(5,2) NOT NULL DEFAULT 0.00"),
+        ("stores", "is_tax_inclusive", "BOOLEAN NOT NULL DEFAULT 0"),
         ("members", "custom_permissions_json", "TEXT"),
         ("members", "salary_amount", "NUMERIC(12,2) NOT NULL DEFAULT 0.00"),
         ("members", "salary_cycle", "VARCHAR(30) NOT NULL DEFAULT 'monthly'"),
@@ -42,6 +43,9 @@ def _sync_sqlite_columns() -> None:
         ("invoices", "notes", "TEXT"),
         ("invoices", "return_reason", "TEXT"),
         ("invoices", "custom_items_json", "TEXT"),
+        ("invoices", "tax_rate", "NUMERIC(5,2) NOT NULL DEFAULT 0.00"),
+        ("invoices", "tax_amount", "NUMERIC(12,2) NOT NULL DEFAULT 0.00"),
+        ("invoices", "is_tax_inclusive", "BOOLEAN NOT NULL DEFAULT 0"),
     ]
     with engine.begin() as conn:
         for table, column, col_def in alterations:

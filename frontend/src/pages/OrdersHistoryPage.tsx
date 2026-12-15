@@ -331,6 +331,14 @@ export function OrdersHistoryPage() {
                 <span>Discount</span>
                 <span>-{Number(receiptInvoice.discount).toFixed(2)}</span>
               </div>
+              {(Number(receiptInvoice.tax_rate ?? 0) > 0 || Number(receiptInvoice.tax_amount ?? 0) > 0) && (
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span>
+                    Tax ({Number(receiptInvoice.tax_rate ?? 0).toFixed(2)}%{receiptInvoice.is_tax_inclusive ? ", incl." : ""})
+                  </span>
+                  <span>{Number(receiptInvoice.tax_amount ?? 0).toFixed(2)}</span>
+                </div>
+              )}
               <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 800, fontSize: 15 }}>
                 <span>Total</span>
                 <span>

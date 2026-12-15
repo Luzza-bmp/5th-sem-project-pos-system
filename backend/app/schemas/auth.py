@@ -73,6 +73,7 @@ class StoreMembershipSummary(BaseModel):
     phone: str | None = None
     business_category: str | None = None
     tax_rate: Decimal = Decimal("0.00")
+    is_tax_inclusive: bool = False
     permissions: list[str] = []
 
 

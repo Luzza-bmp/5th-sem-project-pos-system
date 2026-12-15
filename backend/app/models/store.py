@@ -37,6 +37,7 @@ class Store(Base):
     support_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     business_category: Mapped[str | None] = mapped_column(String(100), nullable=True)
     tax_rate: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0.00"))
+    is_tax_inclusive: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     created_at: Mapped[DateTime] = mapped_column(
         DateTime(timezone=True),

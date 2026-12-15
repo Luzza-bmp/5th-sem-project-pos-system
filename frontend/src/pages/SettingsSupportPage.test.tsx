@@ -18,6 +18,7 @@ const mockActiveStore = {
   phone: "9801112222",
   business_category: "Retail & Grocery",
   tax_rate: "13.00",
+  is_tax_inclusive: false,
 };
 
 const mockUser = {
@@ -72,6 +73,7 @@ describe("SettingsSupportPage store profile fields", () => {
     expect((screen.getByPlaceholderText("Store Address") as HTMLInputElement).value).toBe("Durbar Marg, Kathmandu");
     expect((screen.getByPlaceholderText("Store Phone") as HTMLInputElement).value).toBe("9801112222");
     expect((screen.getByLabelText("Default Tax Rate (%)") as HTMLInputElement).value).toBe("13.00");
+    expect((screen.getByLabelText("Tax Inclusive Pricing") as HTMLInputElement).checked).toBe(false);
   });
 
   it("submits updated store profile fields and normalizes empty optional values to null", async () => {
@@ -89,6 +91,7 @@ describe("SettingsSupportPage store profile fields", () => {
     fireEvent.change(screen.getByLabelText("Default Tax Rate (%)"), {
       target: { value: "5.5" },
     });
+    fireEvent.click(screen.getByLabelText("Tax Inclusive Pricing"));
 
     fireEvent.click(screen.getByRole("button", { name: /Save Store Settings/i }));
 
@@ -114,6 +117,7 @@ describe("SettingsSupportPage store profile fields", () => {
       phone: "+977-9801234567",
       business_category: "Pharmacy",
       tax_rate: 5.5,
+      is_tax_inclusive: true,
     });
     expect(mockRefreshSession).toHaveBeenCalledTimes(1);
   });

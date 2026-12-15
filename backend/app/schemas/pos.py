@@ -136,6 +136,7 @@ class CustomItemInput(BaseModel):
 class InvoiceCreateRequest(BaseModel):
     customer_name: str | None = Field(default=None, max_length=120)
     discount: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=12, decimal_places=2)
+    tax_rate: Decimal | None = Field(default=None, ge=0, le=100, max_digits=5, decimal_places=2)
     order_type: Literal["sale", "purchase"] = "sale"
     payment_method: str = Field(default="cash", max_length=30)
     party_id: uuid.UUID | None = None
@@ -199,6 +200,9 @@ class InvoiceOut(BaseModel):
     custom_items_json: str | None = None
     subtotal: Decimal
     discount: Decimal
+    tax_rate: Decimal = Decimal("0.00")
+    tax_amount: Decimal = Decimal("0.00")
+    is_tax_inclusive: bool = False
     total: Decimal
     finalized_at: datetime | None
     created_at: datetime

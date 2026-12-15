@@ -106,6 +106,7 @@ def _user_store_summaries(db: Session, user: User) -> list[StoreMembershipSummar
             phone=store.phone,
             business_category=store.business_category,
             tax_rate=store.tax_rate,
+            is_tax_inclusive=store.is_tax_inclusive,
             permissions=_member_permissions(member),
         )
         for member, store in rows

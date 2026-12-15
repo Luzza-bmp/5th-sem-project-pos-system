@@ -74,6 +74,7 @@ def list_my_stores(user: User = Depends(get_current_user), db: Session = Depends
             phone=store.phone,
             business_category=store.business_category,
             tax_rate=store.tax_rate,
+            is_tax_inclusive=store.is_tax_inclusive,
             permissions=_resolve_permissions(member),
         )
         for member, store in rows
@@ -150,6 +151,8 @@ def update_store(
             setattr(store, nullable_field, (val.strip() or None) if isinstance(val, str) else None)
     if payload.tax_rate is not None:
         store.tax_rate = payload.tax_rate
+    if payload.is_tax_inclusive is not None:
+        store.is_tax_inclusive = payload.is_tax_inclusive
     if payload.setup_completed is not None:
         store.setup_completed = payload.setup_completed
 
@@ -367,4 +370,5 @@ def accept_invite(
         phone=store.phone,
         business_category=store.business_category,
         tax_rate=store.tax_rate,
+        is_tax_inclusive=store.is_tax_inclusive,
     )

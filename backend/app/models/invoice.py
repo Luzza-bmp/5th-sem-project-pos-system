@@ -2,6 +2,7 @@ from decimal import Decimal
 import uuid
 
 from sqlalchemy import (
+    Boolean,
     String,
     Text,
     Numeric,
@@ -32,7 +33,7 @@ class Invoice(Base):
             name="uq_invoice_id_store"
         ),
         CheckConstraint(
-            "subtotal >= 0 AND discount >= 0 AND total >= 0",
+            "subtotal >= 0 AND discount >= 0 AND tax_amount >= 0 AND total >= 0",
             name="ck_invoice_amounts_nonnegative"
         ),
         CheckConstraint(
@@ -74,6 +75,24 @@ class Invoice(Base):
         Numeric(12, 2),
         nullable=False,
         default=0
+    )
+
+    tax_rate: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2),
+        nullable=False,
+        default=Decimal("0.00")
+    )
+
+    tax_amount: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2),
+        nullable=False,
+        default=Decimal("0.00")
+    )
+
+    is_tax_inclusive: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False
     )
 
     total: Mapped[Decimal] = mapped_column(

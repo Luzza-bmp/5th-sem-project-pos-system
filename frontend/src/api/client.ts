@@ -24,6 +24,7 @@ export interface StoreSummary {
   phone?: string | null;
   business_category?: string | null;
   tax_rate?: string | number;
+  is_tax_inclusive?: boolean;
   permissions?: string[];
 }
 
@@ -111,6 +112,9 @@ export interface Invoice {
   custom_items_json?: string | null;
   subtotal: string;
   discount: string;
+  tax_rate?: string;
+  tax_amount?: string;
+  is_tax_inclusive?: boolean;
   total: string;
   finalized_at: string | null;
   created_at: string;

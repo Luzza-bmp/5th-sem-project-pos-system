@@ -24,6 +24,7 @@ interface DraftSession {
   orderType: "sale" | "purchase";
   customerName: string;
   discount: string;
+  taxRateOverride?: string;
   cart: CartLine[];
   customItems: CustomCartItem[];
 }
@@ -35,6 +36,7 @@ function makeEmptySession(idx: number): DraftSession {
     orderType: "sale",
     customerName: "",
     discount: "0",
+    taxRateOverride: "",
     cart: [],
     customItems: [],
   };
@@ -105,6 +107,7 @@ export function PosCheckoutPage() {
         body: JSON.stringify({
           customer_name: activeSession.customerName.trim() || null,
           discount: Number(activeSession.discount || 0).toFixed(2),
+          tax_rate: parsedTaxOverride !== null ? parsedTaxOverride.toFixed(2) : undefined,
           order_type: activeSession.orderType,
           payment_method: provider === "cash" ? "cash" : provider === "esewa_test" ? "esewa" : "khalti",
           items: activeSession.cart.map((c) => ({
@@ -152,7 +155,14 @@ export function PosCheckoutPage() {
       setErrorMsg(null);
       setActivePayment(null);
       setPaidReceipt(data.invoice);
-      updateActiveSession((s) => ({ ...s, cart: [], customItems: [], customerName: "", discount: "0" }));
+      updateActiveSession((s) => ({
+        ...s,
+        cart: [],
+        customItems: [],
+        customerName: "",
+        discount: "0",
+        taxRateOverride: "",
+      }));
       void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
       void queryClient.invalidateQueries({ queryKey: ["invoices", storeId] });
       void queryClient.invalidateQueries({ queryKey: ["summary", storeId] });
@@ -246,7 +256,27 @@ export function PosCheckoutPage() {
       0
     ) + activeSession.customItems.reduce((sum, ci) => sum + ci.unit_price * ci.qty, 0);
   const discountVal = Math.max(0, Number(activeSession.discount || 0));
-  const total = Math.max(0, subtotal - discountVal);
+  const storeTaxRate = Number(activeStore?.tax_rate ?? 0) || 0;
+  const isTaxInclusive = Boolean(activeStore?.is_tax_inclusive);
+  const rawTaxOverride = (activeSession.taxRateOverride ?? "").trim();
+  const hasTaxOverride = rawTaxOverride !== "";
+  const parsedTaxOverride = hasTaxOverride ? Math.min(100, Math.max(0, Number(rawTaxOverride) || 0)) : null;
+  const effectiveTaxRate =
+    parsedTaxOverride !== null ? parsedTaxOverride : activeSession.orderType === "sale" ? storeTaxRate : 0;
+
+  const taxableBase = Math.max(0, Math.round((subtotal - discountVal) * 100) / 100);
+  let taxAmount = 0;
+  let total = taxableBase;
+  if (effectiveTaxRate > 0 && taxableBase > 0) {
+    if (isTaxInclusive) {
+      const preTax = Math.round((taxableBase / (1 + effectiveTaxRate / 100)) * 100) / 100;
+      taxAmount = Math.round((taxableBase - preTax) * 100) / 100;
+      total = taxableBase;
+    } else {
+      taxAmount = Math.round(((taxableBase * effectiveTaxRate) / 100) * 100) / 100;
+      total = Math.round((taxableBase + taxAmount) * 100) / 100;
+    }
+  }
   const currency = activeStore?.currency_code ?? "NPR";
 
   return (
@@ -501,7 +531,7 @@ export function PosCheckoutPage() {
             onChange={(e) => updateActiveSession((s) => ({ ...s, customerName: e.target.value }))}
           />
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
             <div>
               <label style={{ fontSize: 12, color: "var(--text-muted)" }}>Discount ({currency})</label>
               <input
@@ -511,6 +541,20 @@ export function PosCheckoutPage() {
                 step="0.01"
                 value={activeSession.discount}
                 onChange={(e) => updateActiveSession((s) => ({ ...s, discount: e.target.value }))}
+              />
+            </div>
+            <div>
+              <label style={{ fontSize: 12, color: "var(--text-muted)" }}>Tax Rate (%)</label>
+              <input
+                className="input"
+                type="number"
+                min="0"
+                max="100"
+                step="0.01"
+                aria-label="Cart Tax Rate (%)"
+                placeholder={`Default (${activeSession.orderType === "sale" ? storeTaxRate : 0}%)`}
+                value={activeSession.taxRateOverride ?? ""}
+                onChange={(e) => updateActiveSession((s) => ({ ...s, taxRateOverride: e.target.value }))}
               />
             </div>
             <div>
@@ -534,6 +578,24 @@ export function PosCheckoutPage() {
                 {currency} {subtotal.toFixed(2)}
               </span>
             </div>
+            {discountVal > 0 && (
+              <div style={{ display: "flex", justifyContent: "space-between", color: "var(--text-muted)" }}>
+                <span>Discount</span>
+                <span>
+                  -{currency} {discountVal.toFixed(2)}
+                </span>
+              </div>
+            )}
+            {(effectiveTaxRate > 0 || taxAmount > 0) && (
+              <div style={{ display: "flex", justifyContent: "space-between", color: "var(--text-muted)" }}>
+                <span>
+                  Tax ({effectiveTaxRate}%{isTaxInclusive ? ", incl." : ""})
+                </span>
+                <span>
+                  {currency} {taxAmount.toFixed(2)}
+                </span>
+              </div>
+            )}
             <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 800, fontSize: 18 }}>
               <span>Total</span>
               <span>
@@ -621,6 +683,30 @@ export function PosCheckoutPage() {
             <p style={{ fontSize: 13, color: "var(--text-muted)" }}>
               Order finalized for {currency} {Number(paidReceipt.total).toFixed(2)}.
             </p>
+            <div style={{ borderTop: "1px dashed var(--border)", paddingTop: 10, marginBottom: 14, fontSize: 13, display: "grid", gap: 4 }}>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span>Subtotal</span>
+                <span>{currency} {Number(paidReceipt.subtotal).toFixed(2)}</span>
+              </div>
+              {Number(paidReceipt.discount) > 0 && (
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span>Discount</span>
+                  <span>-{currency} {Number(paidReceipt.discount).toFixed(2)}</span>
+                </div>
+              )}
+              {(Number(paidReceipt.tax_rate ?? 0) > 0 || Number(paidReceipt.tax_amount ?? 0) > 0) && (
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span>
+                    Tax ({Number(paidReceipt.tax_rate ?? 0).toFixed(2)}%{paidReceipt.is_tax_inclusive ? ", incl." : ""})
+                  </span>
+                  <span>{currency} {Number(paidReceipt.tax_amount ?? 0).toFixed(2)}</span>
+                </div>
+              )}
+              <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 800 }}>
+                <span>Total</span>
+                <span>{currency} {Number(paidReceipt.total).toFixed(2)}</span>
+              </div>
+            </div>
             <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
               <button className="btn btn-secondary" onClick={() => window.print()}>
                 <Printer size={14} /> Print Receipt

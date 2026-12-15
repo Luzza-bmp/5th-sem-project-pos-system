@@ -130,6 +130,8 @@ def get_analytics_report(
     paid_purchases = [i for i in invoices if i.status == "paid" and i.order_type == "purchase"]
 
     total_sales = sum((float(i.total) for i in paid_sales), 0.0)
+    total_tax = sum((float(i.tax_amount) for i in paid_sales), 0.0)
+    net_sales_ex_tax = sum((float(i.total - i.tax_amount) for i in paid_sales), 0.0)
     total_purchases = sum((float(i.total) for i in paid_purchases), 0.0)
     total_discounts = sum((float(i.discount) for i in paid_sales), 0.0)
 
@@ -150,7 +152,7 @@ def get_analytics_report(
     other_income = sum((float(e.amount) for e in entries if e.entry_type == "income"), 0.0)
     operating_expenses = sum((float(e.amount) for e in entries if e.entry_type == "expense"), 0.0)
 
-    gross_profit = total_sales - cogs
+    gross_profit = net_sales_ex_tax - cogs
     net_profit = gross_profit + other_income - operating_expenses
 
     # Daily trend buckets
@@ -182,6 +184,7 @@ def get_analytics_report(
         "currency_code": ctx.store.currency_code,
         "kpis": {
             "total_sales": round(total_sales, 2),
+            "total_tax": round(total_tax, 2),
             "total_purchases": round(total_purchases, 2),
             "total_orders": len(invoices),
             "paid_orders": len(paid_sales),
@@ -195,6 +198,8 @@ def get_analytics_report(
         },
         "profit_breakdown": {
             "gross_sales": round(total_sales, 2),
+            "total_tax": round(total_tax, 2),
+            "net_sales_ex_tax": round(net_sales_ex_tax, 2),
             "cogs": round(cogs, 2),
             "gross_profit": round(gross_profit, 2),
             "other_income": round(other_income, 2),
@@ -212,6 +217,8 @@ def get_analytics_report(
                 "customer_name": i.customer_name or "Walk-in",
                 "status": i.status,
                 "payment_method": i.payment_method,
+                "tax_rate": float(i.tax_rate),
+                "tax_amount": float(i.tax_amount),
                 "total": float(i.total),
                 "created_at": i.created_at.isoformat(),
             }
@@ -237,7 +244,7 @@ def export_report_csv(
     )
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["Invoice Number", "Type", "Customer", "Status", "Payment Method", "Subtotal", "Discount", "Total", "Created At"])
+    writer.writerow(["Invoice Number", "Type", "Customer", "Status", "Payment Method", "Subtotal", "Discount", "Tax Rate (%)", "Tax Amount", "Total", "Created At"])
     for inv in invoices:
         writer.writerow([
             inv.invoice_number,
@@ -247,6 +254,8 @@ def export_report_csv(
             inv.payment_method,
             str(inv.subtotal),
             str(inv.discount),
+            str(inv.tax_rate),
+            str(inv.tax_amount),
             str(inv.total),
             inv.created_at.isoformat(),
         ])

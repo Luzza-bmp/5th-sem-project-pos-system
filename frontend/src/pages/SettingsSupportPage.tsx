@@ -16,6 +16,7 @@ export function SettingsSupportPage() {
   const [storePhone, setStorePhone] = useState(activeStore?.phone || "");
   const [businessCategory, setBusinessCategory] = useState(activeStore?.business_category || "");
   const [taxRate, setTaxRate] = useState(activeStore?.tax_rate != null ? String(activeStore.tax_rate) : "0");
+  const [isTaxInclusive, setIsTaxInclusive] = useState(Boolean(activeStore?.is_tax_inclusive));
 
   const [fullName, setFullName] = useState(user?.full_name || "");
   const [phone, setPhone] = useState(user?.phone || "");
@@ -47,6 +48,7 @@ export function SettingsSupportPage() {
     setStorePhone(activeStore.phone || "");
     setBusinessCategory(activeStore.business_category || "");
     setTaxRate(activeStore.tax_rate != null ? String(activeStore.tax_rate) : "0");
+    setIsTaxInclusive(Boolean(activeStore.is_tax_inclusive));
   }, [activeStore]);
 
   useEffect(() => {
@@ -81,6 +83,7 @@ export function SettingsSupportPage() {
           phone: storePhone.trim() || null,
           business_category: businessCategory.trim() || null,
           tax_rate: parsedTaxRate,
+          is_tax_inclusive: isTaxInclusive,
         }),
       });
       await refreshSession();
@@ -212,8 +215,17 @@ export function SettingsSupportPage() {
               onChange={(e) => setTaxRate(e.target.value)}
             />
           </div>
+          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              aria-label="Tax Inclusive Pricing"
+              checked={isTaxInclusive}
+              onChange={(e) => setIsTaxInclusive(e.target.checked)}
+            />
+            Prices include tax (tax-inclusive)
+          </label>
           <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-            Default tax rate (%) is saved to your store profile; it is not yet auto-applied at POS checkout.
+            Default tax rate (%) is automatically applied to sales at POS checkout (can be overridden per cart).
           </div>
           <input className="input" placeholder="Store Photo URL (https://...)" value={storePhotoUrl} onChange={(e) => setStorePhotoUrl(e.target.value)} />
           <div style={{ display: "grid", gridTemplateColumns: "1fr 110px", gap: 8 }}>

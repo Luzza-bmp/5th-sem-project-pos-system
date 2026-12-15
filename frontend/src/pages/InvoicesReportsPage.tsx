@@ -9,6 +9,7 @@ interface AnalyticsReport {
   currency_code: string;
   kpis: {
     total_sales: number;
+    total_tax?: number;
     total_purchases: number;
     total_orders: number;
     paid_orders: number;
@@ -22,6 +23,8 @@ interface AnalyticsReport {
   };
   profit_breakdown: {
     gross_sales: number;
+    total_tax?: number;
+    net_sales_ex_tax?: number;
     cogs: number;
     gross_profit: number;
     other_income: number;
@@ -122,7 +125,9 @@ export function InvoicesReportsPage() {
               <div style={{ fontSize: 22, fontWeight: 800, color: "var(--primary)" }}>
                 {currency} {report.kpis.total_sales.toFixed(2)}
               </div>
-              <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{report.kpis.paid_orders} paid orders</div>
+              <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                {report.kpis.paid_orders} paid orders · Tax: {currency} {(report.kpis.total_tax ?? 0).toFixed(2)}
+              </div>
             </div>
             <div className="card" style={{ padding: 16 }}>
               <div style={{ fontSize: 12, color: "var(--text-muted)" }}>Net Profit</div>
@@ -185,6 +190,14 @@ export function InvoicesReportsPage() {
                 <div style={{ display: "flex", justifyContent: "space-between" }}>
                   <span>Gross Sales</span>
                   <strong>{currency} {report.profit_breakdown.gross_sales.toFixed(2)}</strong>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span>Less: Tax Collected</span>
+                  <span>-{currency} {(report.profit_breakdown.total_tax ?? 0).toFixed(2)}</span>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span>Net Sales (ex-tax)</span>
+                  <strong>{currency} {(report.profit_breakdown.net_sales_ex_tax ?? report.profit_breakdown.gross_sales).toFixed(2)}</strong>
                 </div>
                 <div style={{ display: "flex", justifyContent: "space-between" }}>
                   <span>Cost of Goods Sold (COGS)</span>
