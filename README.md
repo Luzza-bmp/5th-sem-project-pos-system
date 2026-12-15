@@ -1,6 +1,6 @@
 # Pasaley — Multi-Tenant Cloud POS System
 
-<img src="https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white" /> <img src="https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black" /> <img src="https://img.shields.io/badge/TypeScript-5.6-3178C6?style=flat-square&logo=typescript&logoColor=white" /> <img src="https://img.shields.io/badge/PostgreSQL%20%2F%20SQLite-ready-blue?style=flat-square" /> <img src="https://img.shields.io/badge/tests-32%20passing-brightgreen?style=flat-square" />
+<img src="https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white" /> <img src="https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black" /> <img src="https://img.shields.io/badge/TypeScript-5.6-3178C6?style=flat-square&logo=typescript&logoColor=white" /> <img src="https://img.shields.io/badge/PostgreSQL%20%2F%20SQLite-ready-blue?style=flat-square" /> <img src="https://img.shields.io/badge/tests-66%20passing-brightgreen?style=flat-square" />
 
 > **5th Semester Project** — Multi-tenant Point-of-Sale (POS) system with store isolation, PostgreSQL Row-Level Security (RLS), eSewa/Khalti QR payment verification, Groq AI–assisted inventory restocking, and full cross-platform local setup for **Windows, macOS, and Linux**.  
 > **Branch:** `Dhunju` · **Database Guide:** [database_setup.md](database_setup.md)
@@ -53,13 +53,14 @@ Pasaley provides a centralized cloud POS platform built around three core princi
 
 | Feature | Status |
 |---|---|
-| Multi-tenant store registration & isolation | ✅ |
+| Multi-tenant store registration & full store profile settings (phone, address, tax rate, tax-inclusive mode, theme defaulting to pink, currency, photo URL) | ✅ |
+| Operational Dashboard (`/dashboard` KPIs, daily analytics, low-stock alerts, payment breakdown & quick actions) | ✅ |
 | JWT auth (register, login, `HttpOnly` refresh cookie rotation, logout, change password, PIN lock, dev-gated verification codes & production config guard) | ✅ |
 | Role-based access control (`owner` / `manager` / `cashier`) + custom permissions | ✅ |
-| Staff invite token system & member management | ✅ |
-| Product & inventory management (edit modal gated by `product:write`, variants, CSV import) + physical stock counts | ✅ |
-| Stock movement & activity audit ledgers | ✅ |
-| POS checkout with server-side totals, manager/owner-only price overrides & custom items, order history, voids & returns | ✅ |
+| Staff invite token system, member management & role assignment edit modal (with permission sync & last-owner guard) | ✅ |
+| Product & inventory management (edit modal gated by `product:write`, archive/restore lifecycle, conditional permanent delete with `409 Conflict` guard, variants, CSV import) + physical stock counts | ✅ |
+| Enriched stock movement history API & Stock Operations UI tab + activity audit ledgers | ✅ |
+| POS checkout with server-side totals, store/per-cart tax calculation (exclusive & inclusive modes), tax-aware receipts & reports, analytics cache invalidation, manager/owner-only price overrides & custom items, order history, voids & returns | ✅ |
 | eSewa & Khalti test-mode QR payments + Cash payments | ✅ |
 | Server-side payment verification (amount check, expiry, duplicate-callback guard) | ✅ |
 | Atomic stock deduction & idempotent invoice finalization | ✅ |
@@ -68,11 +69,11 @@ Pasaley provides a centralized cloud POS platform built around three core princi
 | Customers & suppliers (`parties`) ledger | ✅ |
 | Accounting (categories, cash/bank accounts, entries, P&L / balance sheet) | ✅ |
 | Device sync, notifications, global search & support tickets | ✅ |
-| PostgreSQL / Supabase primary database with Alembic + RLS policies | ✅ |
+| PostgreSQL / Supabase primary database with Alembic + RLS policies (all 22 tables) | ✅ |
 | SQLite dev fallback (zero-setup local run) | ✅ |
-| React + TypeScript + Vite SPA (13 pages) | ✅ |
-| Backend integration & PostgreSQL RLS test suite (`19 passed`) | ✅ |
-| Frontend Vitest & ESLint suite (`13 passed`, `0` lint errors) | ✅ |
+| React + TypeScript + Vite SPA (14 pages) | ✅ |
+| Backend integration & PostgreSQL RLS test suite (`35 passed`) | ✅ |
+| Frontend Vitest & ESLint suite (`31 passed`, `0` lint errors) | ✅ |
 
 ---
 
@@ -92,8 +93,8 @@ Pasaley provides a centralized cloud POS platform built around three core princi
 ```text
 ┌────────────────────────────────────────────────────────────────────┐
 │                        React / Vite SPA                            │
-│  POS · Orders · Inventory · Stock · Parties · Staff · Accounting   │
-│  Reports · AI Restock · Activity · Sync · Settings                 │
+│  Dashboard · POS · Orders · Inventory · Stock · Parties · Staff    │
+│  Accounting · Reports · AI Restock · Activity · Sync · Settings    │
 │  Vite dev-proxy  →  http://localhost:5173/api → http://localhost:8000
 └──────────────────────────────┬─────────────────────────────────────┘
                                │ HTTP / JSON
@@ -280,11 +281,11 @@ The core schema contains **11 foundational tables** plus extended operational ta
 | Core Table | Purpose |
 |---|---|
 | `users` | User accounts, password hashes, PIN lock & verification fields |
-| `stores` | Registered stores, theme, currency, tax rate & workspace settings |
+| `stores` | Registered stores, theme, currency, tax rate, `is_tax_inclusive` & workspace settings |
 | `members` | Connects users to stores with roles & custom permissions |
 | `invites` | Store staff invitation tokens |
 | `products` | Store-scoped product catalog, pricing, variants & stock quantities |
-| `invoices` | POS sales & purchase orders, totals, discounts & status |
+| `invoices` | POS sales & purchase orders, totals, discounts, `tax_rate`, `tax_amount`, `is_tax_inclusive` & status |
 | `items` | Individual invoice line items |
 | `payments` | eSewa, Khalti & cash payment records |
 | `stock_movements` | Inventory audit ledger |
@@ -301,7 +302,8 @@ Database security is enforced in PostgreSQL/Supabase using least-privilege roles
 - **`pasaley_provisioner`:** Restricted role for initial store provisioning.
 - **Security Functions:** `current_app_user_id()`, `has_store_role()`, `is_active_store_member()`, `provision_initial_store()`, and `rls_auto_enable()`.
 - **JWT-Verified Transaction Context:** FastAPI verifies the caller's JWT first, then sets the authenticated user ID in the database transaction via `set_rls_user_context()` in [`backend/app/dependencies.py`](backend/app/dependencies.py).
-- **Migrations:** Security and RLS policies are defined in [`6917bb725011_add_database_security_and_rls_policies.py`](backend/migrations/versions/6917bb725011_add_database_security_and_rls_policies.py) and extended through [`f3b9d2c1a4e5_sync_extended_schema_and_supabase_rls.py`](backend/migrations/versions/f3b9d2c1a4e5_sync_extended_schema_and_supabase_rls.py).
+- **RLS Coverage:** PostgreSQL Row-Level Security is enabled across all **22** application tables (11 core tables, `refresh_tokens`, and 10 extended store-scoped tables).
+- **Migrations:** Security and RLS policies are defined in [`6917bb725011_add_database_security_and_rls_policies.py`](backend/migrations/versions/6917bb725011_add_database_security_and_rls_policies.py) and extended through [`f3b9d2c1a4e5_sync_extended_schema_and_supabase_rls.py`](backend/migrations/versions/f3b9d2c1a4e5_sync_extended_schema_and_supabase_rls.py), with the current Alembic head at [`a1c4e9b2d7f0_add_tax_fields_to_stores_and_invoices.py`](backend/migrations/versions/a1c4e9b2d7f0_add_tax_fields_to_stores_and_invoices.py).
 
 ---
 
@@ -344,7 +346,12 @@ Database security is enforced in PostgreSQL/Supabase using least-privilege roles
 │       ├── test_extended_features.py
 │       ├── test_payments.py
 │       ├── test_pos_concurrency.py
-│       └── test_postgres_rls.py
+│       ├── test_pos_tax.py
+│       ├── test_postgres_rls.py
+│       ├── test_product_lifecycle.py
+│       ├── test_reports_summary.py
+│       ├── test_stock_movements.py
+│       └── test_store_settings.py
 │
 └── frontend/
     ├── index.html
@@ -367,19 +374,25 @@ Database security is enforced in PostgreSQL/Supabase using least-privilege roles
         └── pages/
             ├── AuthPage.tsx
             ├── AuthPage.test.tsx
+            ├── DashboardPage.tsx
+            ├── DashboardPage.test.tsx
             ├── PosCheckoutPage.tsx
+            ├── PosCheckoutPage.test.tsx
             ├── OrdersHistoryPage.tsx
             ├── InventoryPage.tsx
             ├── InventoryPage.test.tsx
             ├── StockOperationsPage.tsx
+            ├── StockOperationsPage.test.tsx
             ├── PartiesPage.tsx
             ├── StaffSettingsPage.tsx
+            ├── StaffSettingsPage.test.tsx
             ├── AccountingPage.tsx
             ├── InvoicesReportsPage.tsx
             ├── AiRestockPage.tsx
             ├── ActivitySearchPage.tsx
             ├── SyncDevicesPage.tsx
-            └── SettingsSupportPage.tsx
+            ├── SettingsSupportPage.tsx
+            └── SettingsSupportPage.test.tsx
 ```
 
 ---
@@ -392,11 +405,11 @@ Full interactive Swagger UI docs are available at **http://localhost:8000/docs**
 |---|---|---|
 | Auth | `/api/v1/auth` | Register, login, refresh, logout, `/me`, password change, email verification, profile, PIN lock |
 | Stores & Staff | `/api/v1/stores` | Create/list/update stores, list/update members, create & accept invites |
-| Products & Stock | `/api/v1/stores/{id}/products` | List/create/update products, manual stock adjustments, stock movements |
-| POS Invoices | `/api/v1/stores/{id}/invoices` | Create/list/get/update/finalize/void/return invoices |
+| Products & Stock | `/api/v1/stores/{id}/products` | List/create/update/archive/restore/delete products, manual stock adjustments, enriched stock movement history |
+| POS Invoices | `/api/v1/stores/{id}/invoices` | Create/list/get/update/finalize/void/return invoices with store/per-cart tax & inclusive mode |
 | Payments | `/api/v1/stores/{id}/payments` | Initiate & server-verify eSewa, Khalti, and cash payments |
 | AI Restock & Assistant | `/api/v1/stores/{id}/restock`, `/ai` | Propose restock batches, resolve unmatched lines, approve/reject, AI Q&A & extraction |
-| Reports | `/api/v1/stores/{id}/reports` | Store KPI summary & analytics |
+| Reports | `/api/v1/stores/{id}/reports` | Tax-aware store KPI summary & daily analytics |
 | Parties | `/api/v1/stores/{id}/parties` | Manage customers, suppliers & balances |
 | Accounting | `/api/v1/stores/{id}/accounting` | Ledger categories, cash/bank accounts, entries, financial statements |
 | Operations | `/api/v1/stores/{id}` | Global `/search`, `/audit`, `/devices`, `/notifications`, `/support/tickets` |
@@ -408,18 +421,19 @@ Full interactive Swagger UI docs are available at **http://localhost:8000/docs**
 | Page | Route | Description |
 |---|---|---|
 | Auth | `/` (signed out) | Login, register, store onboarding & invite acceptance |
-| POS Checkout | `/` | Product grid, cart builder, QR payment modal |
+| Dashboard | `/dashboard` | Operational KPIs, daily analytics, low-stock alerts, payment breakdown & quick actions |
+| POS Checkout | `/` | Product grid, cart builder, store/per-cart tax & inclusive mode, receipts & QR payment modal |
 | Orders History | `/orders` | Sales & purchase order history, voids & returns |
-| Inventory | `/inventory` | Product catalog, edit modal, variants, downloadable items & CSV import |
-| Stock Operations | `/stock` | Stock adjustments & physical stock counts |
+| Inventory | `/inventory` | Product catalog, edit modal, archive/restore & conditional permanent delete, variants, downloadable items & CSV import |
+| Stock Operations | `/stock` | Stock adjustments, enriched stock movement history tab & physical stock counts |
 | Parties | `/parties` | Customers & suppliers management |
-| Staff & Stores | `/staff` | Staff invites, roles, permissions & multi-store switcher |
+| Staff & Stores | `/staff` | Staff invites, role assignment modal (with permission sync & last-owner guard), permissions & multi-store switcher |
 | Accounting | `/accounting` | Categories, cash/bank accounts, entries & statements |
-| Reports | `/reports` | KPI dashboard & sales reports |
+| Reports | `/reports` | Tax-aware KPI dashboard & sales reports |
 | AI Restock | `/ai-restock` | Natural-language restock parser, approval UI & AI assistant |
 | Activity & Search | `/activity` | Audit trail & store search |
 | Sync & Devices | `/sync` | Registered POS devices & sync status |
-| Settings & Support | `/settings` | Store settings, notification preferences & support tickets |
+| Settings & Support | `/settings` | Full store profile, tax rate/inclusive mode, theme, notification preferences & support tickets |
 
 ---
 
@@ -501,7 +515,7 @@ Configure these in `backend/.env` (see `.env.example` for the starter template):
 
 ## Running Tests & Builds
 
-### Backend Tests (Pytest — `19 passed`)
+### Backend Tests (Pytest — `35 passed`)
 
 Includes integration tests and PostgreSQL Row-Level Security (RLS) policy tests (`test_postgres_rls.py`).
 
@@ -522,7 +536,7 @@ Run from `frontend/` (same on Windows PowerShell, macOS, and Linux):
 
 ```bash
 cd frontend
-npm test        # Vitest unit & component tests (13 passed)
+npm test        # Vitest unit & component tests (31 passed, 8 test files)
 npm run lint    # ESLint check (0 errors)
 npm run build   # TypeScript check & Vite production build
 ```
@@ -531,13 +545,16 @@ npm run build   # TypeScript check & Vite production build
 
 ## Recent Updates
 
-Changes on the `Dhunju` branch since the previous README update:
+Changes on the `Dhunju` branch:
 
-- **Inventory Product Edit UI (`44b008c`):** Added an `Actions` column and `Edit` modal to `/inventory` (`InventoryPage.tsx`), gated by `product:write` permission and wired to `PATCH /api/v1/stores/{store_id}/products/{product_id}`, along with component tests in `InventoryPage.test.tsx`.
-- **Auth & Production Security Hardening (`cf4d64a`):** Migrated refresh tokens to `HttpOnly` cookies, gated dev verification code exposure behind `DEBUG=true`, and added `Settings.validate_runtime_security()` to reject unsafe defaults when `APP_ENV=production`.
-- **POS Price Override Authorization & ESLint Cleanup (`c1e2d08`):** Restricted POS unit price overrides and custom items to `owner` and `manager` roles (`test_authorization_tenancy.py`) and resolved all frontend ESLint warnings.
-- **FastAPI Status Code Cleanup (`849505f`):** Replaced deprecated `HTTP_422_UNPROCESSABLE_ENTITY` references in `ai_restock_service.py`.
-- **PostgreSQL RLS & Frontend Test Tooling (`892d650`):** Added PostgreSQL RLS isolation tests (`test_postgres_rls.py`) and configured ESLint + Vitest (`client.test.ts`, `AuthPage.test.tsx`).
+- **Operational Dashboard & Summary Revenue Fix (`421c177`):** Added `/dashboard` (`DashboardPage.tsx`, `DashboardPage.test.tsx`) with operational KPIs, daily analytics, low-stock alerts, payment breakdown, and quick actions; fixed summary revenue filtering (`test_reports_summary.py`); and invalidated analytics cache after POS checkout.
+- **POS Tax Calculation, Inclusive Mode & Tax-Aware Reports (`11f8789`):** Added store/per-cart tax rate, tax-inclusive pricing mode, tax-aware receipts, and tax-aware reporting (`a1c4e9b2d7f0_add_tax_fields_to_stores_and_invoices.py`, `test_pos_tax.py`, `PosCheckoutPage.test.tsx`).
+- **Enriched Stock Movement History (`7227484`):** Added enriched stock movement history API and Stock Operations UI tab (`test_stock_movements.py`, `StockOperationsPage.test.tsx`).
+- **Product Lifecycle Management (`94d319f`):** Added product archive, restore, and conditional permanent delete with `409 Conflict` guard for referenced items (`test_product_lifecycle.py`, `InventoryPage.test.tsx`).
+- **Full Store Profile Settings (`7968105`):** Exposed full store profile fields (phone, address, tax rate, currency, theme, photo URL) in settings UI and session summaries (`test_store_settings.py`, `SettingsSupportPage.test.tsx`).
+- **Staff Role Assignment & Last-Owner Guard (`b7528ee`):** Added role assignment in the staff edit modal with automatic permission sync and last-owner protection (`test_authorization_tenancy.py`, `StaffSettingsPage.test.tsx`).
+- **Default Theme & Auth Polish (`7675024`, `d6ba5fa`, `bd886ea`):** Switched default store theme from orange to pink, polished auth form placeholders, and untracked `tsconfig.tsbuildinfo`.
+- **Earlier `Dhunju` Highlights (`44b008c`, `cf4d64a`, `c1e2d08`, `849505f`, `892d650`):** Added `/inventory` edit modal, `HttpOnly` refresh cookie rotation, `Settings.validate_runtime_security()` production guard, manager/owner-only POS price overrides, PostgreSQL RLS tests (`test_postgres_rls.py`), and Vitest/ESLint setup.
 
 ---
 

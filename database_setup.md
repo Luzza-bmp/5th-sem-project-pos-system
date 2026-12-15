@@ -7,7 +7,7 @@ This guide explains how each team member can configure their own Supabase develo
 Install the following:
 
 - Git
-- Python 3.12
+- Python 3.11+ (Python 3.12 recommended)
 - PostgreSQL client (optional)
 - A Supabase account
 - VS Code or another code editor
@@ -16,8 +16,8 @@ Install the following:
 
 Clone the Pasaley repository and switch to the development branch containing the database migrations.
 
-```powershell
-git clone <REPOSITORY_URL>
+```bash
+git clone https://github.com/Luzza-bmp/5th-sem-project-pos-system.git
 cd 5th-sem-project-pos-system
 git checkout Dhunju
 ```
@@ -66,25 +66,37 @@ Never commit this password to GitHub or share it in the team repository.
 
 ## 6. Configure the Python Environment
 
-The repository virtual environment is created at the repository root. From the repository root, activate it and install dependencies:
+Create the repository virtual environment at the repository root (if it does not yet exist), activate it, and install dependencies:
 
+**macOS / Linux:**
 ```bash
+python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r backend/requirements.txt
 ```
 
-On Windows PowerShell, activate it with:
-
+**Windows (PowerShell):**
 ```powershell
+py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r backend\requirements.txt
 ```
 
 ## 7. Configure Environment Variables
 
-Create a `.env` file inside `backend`.
+Create a `.env` file inside `backend` by copying `.env.example` from the repository root:
 
-Copy the placeholder template from `.env.example` into `backend/.env`, then replace the placeholders using the database connection details in your own Supabase project's **Connect** panel:
+**macOS / Linux:**
+```bash
+cp .env.example backend/.env
+```
+
+**Windows (PowerShell):**
+```powershell
+Copy-Item .env.example backend\.env
+```
+
+Replace the placeholders in `backend/.env` using the database connection details in your own Supabase project's **Connect** panel:
 
 ```env
 DATABASE_URL=postgresql+psycopg://pasaley_app.YOUR_PROJECT_REF:APP_PASSWORD@YOUR_POOLER_HOST:5432/postgres
@@ -108,25 +120,25 @@ For a Supabase pooler, use the exact host, port, and username shown by Supabase;
 - Never put database credentials in frontend code.
 - Keep `MIGRATION_DATABASE_URL` private.
 
+> **Local Dev Fallback (SQLite):** If `DATABASE_URL` and `MIGRATION_DATABASE_URL` are omitted from `backend/.env` (or `backend/.env` is not created), the backend automatically falls back to a local SQLite database (`pasaley_dev.db` at the repository root) and creates tables on startup.
+
 ## 8. Run Database Migrations
 
-Make sure your virtual environment is activated and your terminal is inside `backend`.
+Make sure your virtual environment is activated and your terminal is inside `backend`:
 
-From the `backend` directory with the repository venv active, run:
-
-```powershell
+```bash
+cd backend
 alembic upgrade head
 ```
 
-This applies the version-controlled migrations in order.
+This applies the 6 version-controlled migrations in order:
 
-The migrations create:
-
-- The initial Pasaley database schema.
-- The database security functions.
-- PostgreSQL permissions.
-- Row Level Security policies.
-- The automatic RLS event trigger.
+- `8a594b869d5b` — Initial 11-table POS schema (`stores`, `users`, `members`, `invites`, `products`, `invoices`, `items`, `payments`, `stock_movements`, `restock_batches`, `restock_lines`).
+- `6917bb725011` — Security helper functions (`current_app_user_id()`, `has_store_role()`, `is_active_store_member()`, `provision_initial_store()`), PostgreSQL grants, Row Level Security (RLS) policies, and the `rls_auto_enable` event trigger.
+- `d7c3f91a2e64` — Extended POS API columns and constraints.
+- `e8a1c4b9f210` — `refresh_tokens` table (with RLS) and `users.last_login_at`.
+- `f3b9d2c1a4e5` — 10 extended store-scoped operational tables (`parties`, `ledger_categories`, `cash_accounts`, `financial_entries`, `stock_counts`, `audit_events`, `registered_devices`, `notification_items`, `notification_preferences`, `support_tickets`) and Supabase RLS policy sync.
+- `a1c4e9b2d7f0` — Tax fields on `stores` (`is_tax_inclusive`) and `invoices` (`tax_rate`, `tax_amount`, `is_tax_inclusive`).
 
 Do not manually create the application tables. Alembic manages the database schema.
 
@@ -142,10 +154,10 @@ FROM alembic_version;
 The expected current migration revision is:
 
 ```text
-d7c3f91a2e64
+a1c4e9b2d7f0
 ```
 
-Verify Row Level Security:
+Verify Row Level Security across all 22 application tables:
 
 ```sql
 SELECT tablename, rowsecurity
@@ -155,12 +167,31 @@ WHERE schemaname = 'public'
       'stores', 'users', 'members', 'invites',
       'invoices', 'products', 'restock_batches',
       'restock_lines', 'items', 'payments',
-      'stock_movements'
+      'stock_movements', 'refresh_tokens',
+      'parties', 'ledger_categories', 'cash_accounts',
+      'financial_entries', 'stock_counts', 'audit_events',
+      'registered_devices', 'notification_items',
+      'notification_preferences', 'support_tickets'
   )
 ORDER BY tablename;
 ```
 
-All 11 application tables should show `rowsecurity = true`.
+All 22 application tables should show `rowsecurity = true`.
+
+### Optional: Run the PostgreSQL RLS Test Suite
+
+Once `DATABASE_URL` and `MIGRATION_DATABASE_URL` are configured in `backend/.env`, you can verify tenant isolation and RLS enforcement directly from the repository root:
+
+**macOS / Linux:**
+```bash
+PYTHONPATH=backend .venv/bin/python -m pytest backend/tests/test_postgres_rls.py -v
+```
+
+**Windows (PowerShell):**
+```powershell
+$env:PYTHONPATH = "backend"
+.\.venv\Scripts\python.exe -m pytest backend\tests\test_postgres_rls.py -v
+```
 
 ## 10. Important Team Rules
 
