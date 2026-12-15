@@ -11,7 +11,9 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import StoreContext, require_permission
+from app.models.item import Item
 from app.models.product import Product
+from app.models.restock_line import RestockLine
 from app.models.stock_count import StockCount
 from app.models.stock_movement import StockMovement
 from app.schemas.pos import (
@@ -119,6 +121,109 @@ def update_product(
 
     db.commit()
     db.refresh(product)
+    return product
+
+
+@router.delete("/{product_id}")
+def delete_product(
+    product_id: uuid.UUID,
+    permanent: bool = Query(default=False),
+    ctx: StoreContext = Depends(require_permission("product:write")),
+    db: Session = Depends(get_db),
+):
+    product = (
+        db.query(Product)
+        .filter(Product.id == product_id, Product.store_id == ctx.store.id)
+        .first()
+    )
+    if product is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
+
+    if not permanent:
+        if product.is_active:
+            product.is_active = False
+            log_audit(
+                db,
+                store_id=ctx.store.id,
+                actor_user_id=ctx.user.id,
+                actor_name=ctx.user.full_name or ctx.user.email,
+                action="product.archive",
+                entity_type="product",
+                entity_id=str(product.id),
+                summary=f"Archived product '{product.name}'",
+            )
+            db.commit()
+        return {"status": "archived", "product_id": str(product.id), "permanent": False}
+
+    reasons: list[str] = []
+    if db.query(Item.id).filter(Item.store_id == ctx.store.id, Item.product_id == product.id).first() is not None:
+        reasons.append("sales/invoices")
+    if (
+        db.query(StockMovement.id)
+        .filter(StockMovement.store_id == ctx.store.id, StockMovement.product_id == product.id)
+        .first()
+        is not None
+    ):
+        reasons.append("stock movements")
+    if (
+        db.query(RestockLine.id)
+        .filter(RestockLine.store_id == ctx.store.id, RestockLine.product_id == product.id)
+        .first()
+        is not None
+    ):
+        reasons.append("restock lines")
+
+    if reasons:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot permanently delete product because it is referenced by {', '.join(reasons)}. Archive it instead.",
+        )
+
+    product_name = product.name
+    product_id_str = str(product.id)
+    db.delete(product)
+    log_audit(
+        db,
+        store_id=ctx.store.id,
+        actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
+        action="product.delete_permanent",
+        entity_type="product",
+        entity_id=product_id_str,
+        summary=f"Permanently deleted product '{product_name}'",
+    )
+    db.commit()
+    return {"status": "deleted", "product_id": product_id_str, "permanent": True}
+
+
+@router.post("/{product_id}/restore", response_model=ProductOut)
+def restore_product(
+    product_id: uuid.UUID,
+    ctx: StoreContext = Depends(require_permission("product:write")),
+    db: Session = Depends(get_db),
+):
+    product = (
+        db.query(Product)
+        .filter(Product.id == product_id, Product.store_id == ctx.store.id)
+        .first()
+    )
+    if product is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
+
+    if not product.is_active:
+        product.is_active = True
+        log_audit(
+            db,
+            store_id=ctx.store.id,
+            actor_user_id=ctx.user.id,
+            actor_name=ctx.user.full_name or ctx.user.email,
+            action="product.restore",
+            entity_type="product",
+            entity_id=str(product.id),
+            summary=f"Restored product '{product.name}'",
+        )
+        db.commit()
+        db.refresh(product)
     return product
 
 

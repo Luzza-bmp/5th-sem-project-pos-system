@@ -155,4 +155,141 @@ describe("InventoryPage", () => {
     expect(screen.queryByRole("columnheader", { name: "Actions" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Edit/i })).not.toBeInTheDocument();
   });
+
+  it("toggles Show Inactive Products and displays Inactive badge with Restore and Delete actions", async () => {
+    const inactiveProduct = {
+      ...sampleProducts[0],
+      id: "prod-2",
+      name: "Archived Sugar",
+      sku: "SUG-002",
+      is_active: false,
+    };
+
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path === "/stores/store-1/products") {
+        return Promise.resolve(sampleProducts);
+      }
+      if (path === "/stores/store-1/products?include_inactive=true") {
+        return Promise.resolve([...sampleProducts, inactiveProduct]);
+      }
+      return Promise.resolve([]);
+    });
+
+    renderInventory();
+    await screen.findByText("E2E Coffee");
+    expect(screen.queryByText("Archived Sugar")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("Show Inactive Products"));
+
+    await screen.findByText("Archived Sugar");
+    expect(screen.getByText("Inactive")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Restore/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Delete/i })).toBeInTheDocument();
+  });
+
+  it("archives an active product after confirmation", async () => {
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/stores/store-1/products" && !options?.method) {
+        return Promise.resolve(sampleProducts);
+      }
+      if (path === "/stores/store-1/products/prod-1" && options?.method === "DELETE") {
+        return Promise.resolve({ status: "archived", product_id: "prod-1", permanent: false });
+      }
+      return Promise.resolve([]);
+    });
+
+    renderInventory();
+    const archiveBtn = await screen.findByRole("button", { name: /Archive/i });
+    fireEvent.click(archiveBtn);
+
+    expect(screen.getByText("Archive Product", { selector: "h3" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Archive Product" }));
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        "/stores/store-1/products/prod-1",
+        expect.objectContaining({ method: "DELETE" })
+      );
+    });
+    await screen.findByText("Product archived.");
+  });
+
+  it("restores an inactive product", async () => {
+    const inactiveProduct = {
+      ...sampleProducts[0],
+      id: "prod-2",
+      name: "Archived Sugar",
+      is_active: false,
+    };
+
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/stores/store-1/products" && !options?.method) {
+        return Promise.resolve(sampleProducts);
+      }
+      if (path === "/stores/store-1/products?include_inactive=true" && !options?.method) {
+        return Promise.resolve([inactiveProduct]);
+      }
+      if (path === "/stores/store-1/products/prod-2/restore" && options?.method === "POST") {
+        return Promise.resolve({ ...inactiveProduct, is_active: true });
+      }
+      return Promise.resolve([]);
+    });
+
+    renderInventory();
+    await screen.findByText("E2E Coffee");
+    fireEvent.click(screen.getByLabelText("Show Inactive Products"));
+
+    const restoreBtn = await screen.findByRole("button", { name: /Restore/i });
+    fireEvent.click(restoreBtn);
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        "/stores/store-1/products/prod-2/restore",
+        expect.objectContaining({ method: "POST" })
+      );
+    });
+    await screen.findByText("Product restored.");
+  });
+
+  it("permanently deletes an inactive product and displays 409 conflict errors", async () => {
+    const inactiveProduct = {
+      ...sampleProducts[0],
+      id: "prod-2",
+      name: "Archived Sugar",
+      is_active: false,
+    };
+
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/stores/store-1/products" && !options?.method) {
+        return Promise.resolve(sampleProducts);
+      }
+      if (path === "/stores/store-1/products?include_inactive=true" && !options?.method) {
+        return Promise.resolve([inactiveProduct]);
+      }
+      if (path === "/stores/store-1/products/prod-2?permanent=true" && options?.method === "DELETE") {
+        return Promise.reject(
+          new Error("Cannot permanently delete product because it is referenced by stock movements. Archive it instead.")
+        );
+      }
+      return Promise.resolve([]);
+    });
+
+    renderInventory();
+    await screen.findByText("E2E Coffee");
+    fireEvent.click(screen.getByLabelText("Show Inactive Products"));
+
+    const deleteBtn = await screen.findByRole("button", { name: /Delete/i });
+    fireEvent.click(deleteBtn);
+
+    expect(screen.getByText("Delete Product Permanently")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Delete Permanently" }));
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        "/stores/store-1/products/prod-2?permanent=true",
+        expect.objectContaining({ method: "DELETE" })
+      );
+    });
+    await screen.findByText(/Cannot permanently delete product because it is referenced by stock movements/i);
+  });
 });

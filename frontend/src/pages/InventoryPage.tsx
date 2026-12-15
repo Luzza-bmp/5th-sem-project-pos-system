@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, FileSpreadsheet, PackagePlus, Pencil, Upload, X } from "lucide-react";
+import { Archive, Download, FileSpreadsheet, PackagePlus, Pencil, RotateCcw, Trash2, Upload, X } from "lucide-react";
 import { useState } from "react";
 import { apiFetch, hasPermission, Product } from "../api/client";
 import { useAuth } from "../context/AuthContext";
@@ -81,10 +81,15 @@ export function InventoryPage() {
   const [editDownloadUrl, setEditDownloadUrl] = useState("");
   const [editIsActive, setEditIsActive] = useState(true);
   const [editErrorMsg, setEditErrorMsg] = useState<string | null>(null);
+  const [showInactive, setShowInactive] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<{ type: "archive" | "delete"; product: Product } | null>(null);
 
   const { data: products = [] } = useQuery({
-    queryKey: ["products", storeId],
-    queryFn: () => apiFetch<Product[]>(`/stores/${storeId}/products`),
+    queryKey: ["products", storeId, showInactive],
+    queryFn: () =>
+      apiFetch<Product[]>(
+        showInactive ? `/stores/${storeId}/products?include_inactive=true` : `/stores/${storeId}/products`
+      ),
     enabled: Boolean(storeId),
   });
 
@@ -185,6 +190,55 @@ export function InventoryPage() {
     onError: (e: Error) => setEditErrorMsg(e.message),
   });
 
+  const archiveMutation = useMutation({
+    mutationFn: (productId: string) =>
+      apiFetch<{ status: string; product_id: string; permanent: boolean }>(
+        `/stores/${storeId}/products/${productId}`,
+        { method: "DELETE" }
+      ),
+    onSuccess: () => {
+      setConfirmAction(null);
+      setErrorMsg(null);
+      setSuccessMsg("Product archived.");
+      void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
+    },
+    onError: (e: Error) => {
+      setConfirmAction(null);
+      setErrorMsg(e.message);
+    },
+  });
+
+  const restoreMutation = useMutation({
+    mutationFn: (productId: string) =>
+      apiFetch<Product>(`/stores/${storeId}/products/${productId}/restore`, {
+        method: "POST",
+      }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      setSuccessMsg("Product restored.");
+      void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
+    },
+    onError: (e: Error) => setErrorMsg(e.message),
+  });
+
+  const permanentDeleteMutation = useMutation({
+    mutationFn: (productId: string) =>
+      apiFetch<{ status: string; product_id: string; permanent: boolean }>(
+        `/stores/${storeId}/products/${productId}?permanent=true`,
+        { method: "DELETE" }
+      ),
+    onSuccess: () => {
+      setConfirmAction(null);
+      setErrorMsg(null);
+      setSuccessMsg("Product permanently deleted.");
+      void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
+    },
+    onError: (e: Error) => {
+      setConfirmAction(null);
+      setErrorMsg(e.message);
+    },
+  });
+
   const handlePhotoFile = (e: React.ChangeEvent<HTMLInputElement>) => readPhotoDataUrl(e, setPhotoUrl);
   const handleEditPhotoFile = (e: React.ChangeEvent<HTMLInputElement>) => readPhotoDataUrl(e, setEditPhotoUrl);
 
@@ -206,7 +260,7 @@ export function InventoryPage() {
     }
   };
 
-  const downloadableProducts = products.filter((p) => p.is_downloadable);
+  const downloadableProducts = products.filter((p) => p.is_downloadable && p.is_active);
 
   return (
     <div style={{ display: "grid", gap: 18 }}>
@@ -287,6 +341,17 @@ export function InventoryPage() {
             </form>
           )}
 
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={showInactive}
+                onChange={(e) => setShowInactive(e.target.checked)}
+              />
+              Show Inactive Products
+            </label>
+          </div>
+
           <div className="card" style={{ padding: 0, overflowX: "auto" }}>
             <table className="table">
               <thead>
@@ -301,14 +366,17 @@ export function InventoryPage() {
               </thead>
               <tbody>
                 {products.map((p) => (
-                  <tr key={p.id}>
+                  <tr key={p.id} style={p.is_active ? undefined : { opacity: 0.65 }}>
                     <td>
                       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                         {p.photo_url && (
                           <img src={p.photo_url} alt={p.name} style={{ width: 32, height: 32, borderRadius: 6, objectFit: "cover" }} />
                         )}
                         <div>
-                          <div style={{ fontWeight: 700 }}>{p.name}</div>
+                          <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 6 }}>
+                            <span>{p.name}</span>
+                            {!p.is_active && <span className="badge badge-neutral">Inactive</span>}
+                          </div>
                           <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{p.sku || "No SKU"}</div>
                         </div>
                       </div>
@@ -335,14 +403,46 @@ export function InventoryPage() {
                     </td>
                     {canEdit && (
                       <td>
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          style={{ padding: "5px 10px", fontSize: 12 }}
-                          onClick={() => openEditModal(p)}
-                        >
-                          <Pencil size={13} /> Edit
-                        </button>
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            style={{ padding: "5px 10px", fontSize: 12 }}
+                            onClick={() => openEditModal(p)}
+                          >
+                            <Pencil size={13} /> Edit
+                          </button>
+                          {p.is_active ? (
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              style={{ padding: "5px 10px", fontSize: 12 }}
+                              onClick={() => setConfirmAction({ type: "archive", product: p })}
+                            >
+                              <Archive size={13} /> Archive
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                style={{ padding: "5px 10px", fontSize: 12 }}
+                                disabled={restoreMutation.isPending}
+                                onClick={() => restoreMutation.mutate(p.id)}
+                              >
+                                <RotateCcw size={13} /> Restore
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-danger"
+                                style={{ padding: "5px 10px", fontSize: 12 }}
+                                onClick={() => setConfirmAction({ type: "delete", product: p })}
+                              >
+                                <Trash2 size={13} /> Delete
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </td>
                     )}
                   </tr>
@@ -547,6 +647,63 @@ export function InventoryPage() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+      {confirmAction && (
+        <div className="modal-backdrop" onClick={() => setConfirmAction(null)}>
+          <div
+            className="modal-card"
+            style={{ maxWidth: 440, display: "grid", gap: 12 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <h3 style={{ margin: 0 }}>
+                {confirmAction.type === "archive" ? "Archive Product" : "Delete Product Permanently"}
+              </h3>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ padding: "5px 8px" }}
+                aria-label="Close confirmation modal"
+                onClick={() => setConfirmAction(null)}
+              >
+                <X size={15} />
+              </button>
+            </div>
+            {confirmAction.type === "archive" ? (
+              <p style={{ margin: 0, fontSize: 14, color: "var(--text-muted)" }}>
+                Archive <strong>{confirmAction.product.name}</strong>? It will be hidden from POS and active inventory, and can be restored anytime via &ldquo;Show Inactive Products&rdquo;.
+              </p>
+            ) : (
+              <p style={{ margin: 0, fontSize: 14, color: "var(--text-muted)" }}>
+                Permanently delete <strong>{confirmAction.product.name}</strong>? This cannot be undone and is only allowed for products with no sales, stock movement, or restock history.
+              </p>
+            )}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button type="button" className="btn btn-secondary" onClick={() => setConfirmAction(null)}>
+                Cancel
+              </button>
+              {confirmAction.type === "archive" ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={archiveMutation.isPending}
+                  onClick={() => archiveMutation.mutate(confirmAction.product.id)}
+                >
+                  {archiveMutation.isPending ? "Archiving..." : "Archive Product"}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={permanentDeleteMutation.isPending}
+                  onClick={() => permanentDeleteMutation.mutate(confirmAction.product.id)}
+                >
+                  {permanentDeleteMutation.isPending ? "Deleting..." : "Delete Permanently"}
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>
