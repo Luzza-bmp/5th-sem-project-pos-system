@@ -153,6 +153,7 @@ export interface StoreMember {
   role: "owner" | "manager" | "cashier";
   is_active: boolean;
   permissions?: string[];
+  custom_permissions?: string[];
   salary_amount?: string;
   salary_cycle?: string;
   created_at: string;

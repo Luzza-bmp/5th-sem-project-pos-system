@@ -32,15 +32,21 @@ def _ensure_utc(dt: datetime) -> datetime:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
+def _parse_custom_permissions(member: StockMember) -> list[str]:
+    if not member.custom_permissions_json:
+        return []
+    try:
+        custom = json.loads(member.custom_permissions_json)
+        if isinstance(custom, list):
+            return sorted({str(p) for p in custom})
+    except ValueError:
+        pass
+    return []
+
+
 def _resolve_permissions(member: StockMember) -> list[str]:
     perms = set(ROLE_PERMISSIONS.get(member.role, set()))
-    if member.custom_permissions_json:
-        try:
-            custom = json.loads(member.custom_permissions_json)
-            if isinstance(custom, list):
-                perms.update(str(p) for p in custom)
-        except ValueError:
-            pass
+    perms.update(_parse_custom_permissions(member))
     return sorted(perms)
 
 
@@ -184,6 +190,7 @@ def list_store_members(
             role=member.role,
             is_active=member.is_active,
             permissions=_resolve_permissions(member),
+            custom_permissions=_parse_custom_permissions(member),
             salary_amount=member.salary_amount,
             salary_cycle=member.salary_cycle,
             created_at=member.created_at,
@@ -210,10 +217,29 @@ def update_member_role(
     if member.user_id == ctx.user.id and not payload.is_active:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Owner cannot deactivate self")
 
+    if member.role == "owner" and (payload.role != "owner" or not payload.is_active):
+        other_active_owners = (
+            db.query(StockMember)
+            .filter(
+                StockMember.store_id == ctx.store.id,
+                StockMember.role == "owner",
+                StockMember.is_active.is_(True),
+                StockMember.id != member.id,
+            )
+            .count()
+        )
+        if other_active_owners == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Store must have at least one active owner",
+            )
+
     member.role = payload.role
     member.is_active = payload.is_active
     if payload.custom_permissions is not None:
-        member.custom_permissions_json = json.dumps(payload.custom_permissions)
+        base_perms = ROLE_PERMISSIONS.get(payload.role, set())
+        extra_perms = sorted({p for p in payload.custom_permissions if p not in base_perms})
+        member.custom_permissions_json = json.dumps(extra_perms)
     if payload.salary_amount is not None:
         member.salary_amount = payload.salary_amount
     if payload.salary_cycle is not None:
@@ -242,6 +268,7 @@ def update_member_role(
         role=member.role,
         is_active=member.is_active,
         permissions=_resolve_permissions(member),
+        custom_permissions=_parse_custom_permissions(member),
         salary_amount=member.salary_amount,
         salary_cycle=member.salary_cycle,
         created_at=member.created_at,

@@ -172,3 +172,113 @@ def test_cashier_blocked_from_price_override_and_custom_items(client):
     )
     assert owner_ok.status_code == 201
     assert owner_ok.json()["total"] == "100.00"
+
+
+def test_role_promotion_demotion_custom_perms_and_last_owner_guard(client):
+    owner_token = _register_and_token(client, "role-owner@shop.np", "Role Owner")
+    staff_token = _register_and_token(client, "role-staff@shop.np", "Role Staff")
+
+    store = client.post(
+        "/api/v1/stores",
+        json={"name": "Role Management Store"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+
+    invite = client.post(
+        f"/api/v1/stores/{store['id']}/invites",
+        json={"email": "role-staff@shop.np", "role": "cashier"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+    assert (
+        client.post(
+            "/api/v1/stores/invites/accept",
+            json={"token": invite["invite_token"]},
+            headers={"Authorization": f"Bearer {staff_token}"},
+        ).status_code
+        == 200
+    )
+
+    members = client.get(
+        f"/api/v1/stores/{store['id']}/members",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+    owner_member = next(m for m in members if m["email"] == "role-owner@shop.np")
+    staff_member = next(m for m in members if m["email"] == "role-staff@shop.np")
+
+    # Cashier cannot create products initially
+    assert (
+        client.post(
+            f"/api/v1/stores/{store['id']}/products",
+            json={"name": "Before Promo", "unit_price": "10.00", "stock_qty": 5},
+            headers={"Authorization": f"Bearer {staff_token}"},
+        ).status_code
+        == 403
+    )
+
+    # Promote cashier -> manager (passing a base perm + an extra perm strips the base perm)
+    promo_res = client.patch(
+        f"/api/v1/stores/{store['id']}/members/{staff_member['id']}",
+        json={
+            "role": "manager",
+            "is_active": True,
+            "custom_permissions": ["product:write", "devices:manage"],
+        },
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert promo_res.status_code == 200
+    assert promo_res.json()["role"] == "manager"
+    assert promo_res.json()["custom_permissions"] == ["devices:manage"]
+
+    # Promoted manager can now create products
+    assert (
+        client.post(
+            f"/api/v1/stores/{store['id']}/products",
+            json={"name": "After Promo", "unit_price": "15.00", "stock_qty": 5},
+            headers={"Authorization": f"Bearer {staff_token}"},
+        ).status_code
+        == 201
+    )
+
+    # Demote manager -> cashier with custom_permissions=[] revokes product:write
+    demo_res = client.patch(
+        f"/api/v1/stores/{store['id']}/members/{staff_member['id']}",
+        json={"role": "cashier", "is_active": True, "custom_permissions": []},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert demo_res.status_code == 200
+    assert demo_res.json()["role"] == "cashier"
+    assert demo_res.json()["custom_permissions"] == []
+    assert (
+        client.post(
+            f"/api/v1/stores/{store['id']}/products",
+            json={"name": "After Demo", "unit_price": "20.00", "stock_qty": 5},
+            headers={"Authorization": f"Bearer {staff_token}"},
+        ).status_code
+        == 403
+    )
+
+    # Sole active owner cannot be demoted
+    sole_owner_res = client.patch(
+        f"/api/v1/stores/{store['id']}/members/{owner_member['id']}",
+        json={"role": "manager", "is_active": True},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert sole_owner_res.status_code == 400
+    assert sole_owner_res.json()["detail"] == "Store must have at least one active owner"
+
+    # Promoting staff to owner allows demoting the original owner
+    promote_owner_res = client.patch(
+        f"/api/v1/stores/{store['id']}/members/{staff_member['id']}",
+        json={"role": "owner", "is_active": True, "custom_permissions": []},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert promote_owner_res.status_code == 200
+    assert promote_owner_res.json()["role"] == "owner"
+
+    demote_orig_res = client.patch(
+        f"/api/v1/stores/{store['id']}/members/{owner_member['id']}",
+        json={"role": "manager", "is_active": True, "custom_permissions": []},
+        headers={"Authorization": f"Bearer {staff_token}"},
+    )
+    assert demote_orig_res.status_code == 200
+    assert demote_orig_res.json()["role"] == "manager"

@@ -17,10 +17,49 @@ const ALL_PERMISSIONS = [
   "accounting:write",
   "ai:propose",
   "ai:approve",
+  "audit:read",
 ];
 
+const ROLE_DEFAULT_PERMISSIONS: Record<StoreMember["role"], string[]> = {
+  cashier: ["product:read", "pos:checkout", "payment:verify", "reports:read", "parties:read"],
+  manager: [
+    "product:read",
+    "product:write",
+    "pos:checkout",
+    "orders:manage",
+    "payment:verify",
+    "ai:propose",
+    "ai:approve",
+    "reports:read",
+    "parties:read",
+    "parties:write",
+    "accounting:read",
+    "accounting:write",
+    "audit:read",
+  ],
+  owner: [
+    "store:manage",
+    "staff:invite",
+    "staff:manage",
+    "product:read",
+    "product:write",
+    "pos:checkout",
+    "orders:manage",
+    "payment:verify",
+    "ai:propose",
+    "ai:approve",
+    "reports:read",
+    "parties:read",
+    "parties:write",
+    "accounting:read",
+    "accounting:write",
+    "audit:read",
+    "devices:manage",
+  ],
+};
+
 export function StaffSettingsPage() {
-  const { activeStore, refreshSession } = useAuth();
+  const { user, activeStore, refreshSession } = useAuth();
   const queryClient = useQueryClient();
   const storeId = activeStore?.store_id ?? "";
   const isOwner = activeStore?.role === "owner";
@@ -31,9 +70,10 @@ export function StaffSettingsPage() {
   const [newStoreName, setNewStoreName] = useState("");
   const [acceptToken, setAcceptToken] = useState("");
   const [editingMember, setEditingMember] = useState<StoreMember | null>(null);
+  const [editRole, setEditRole] = useState<StoreMember["role"]>("cashier");
   const [salaryAmount, setSalaryAmount] = useState("0");
   const [salaryCycle, setSalaryCycle] = useState<"monthly" | "weekly" | "daily">("monthly");
-  const [selectedPerms, setSelectedPerms] = useState<string[]>([]);
+  const [customPerms, setCustomPerms] = useState<string[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const { data: members = [] } = useQuery({
@@ -41,6 +81,8 @@ export function StaffSettingsPage() {
     queryFn: () => apiFetch<StoreMember[]>(`/stores/${storeId}/members`),
     enabled: Boolean(storeId),
   });
+
+  const activeOwnerCount = members.filter((m) => m.role === "owner" && m.is_active).length;
 
   const inviteMutation = useMutation({
     mutationFn: () =>
@@ -70,19 +112,25 @@ export function StaffSettingsPage() {
     e.preventDefault();
     if (!editingMember) return;
     setErrorMsg(null);
+    const editedSelf = user?.id === editingMember.user_id;
     try {
       await apiFetch(`/stores/${storeId}/members/${editingMember.id}`, {
         method: "PATCH",
         body: JSON.stringify({
-          role: editingMember.role,
+          role: editRole,
           is_active: editingMember.is_active,
           salary_amount: Number(salaryAmount) || 0,
           salary_cycle: salaryCycle,
-          custom_permissions: selectedPerms,
+          custom_permissions: customPerms.filter(
+            (p) => !ROLE_DEFAULT_PERMISSIONS[editRole].includes(p)
+          ),
         }),
       });
       setEditingMember(null);
       await queryClient.invalidateQueries({ queryKey: ["members", storeId] });
+      if (editedSelf) {
+        await refreshSession();
+      }
     } catch (err) {
       setErrorMsg((err as Error).message);
     }
@@ -173,12 +221,18 @@ export function StaffSettingsPage() {
                         style={{ padding: "5px 10px", fontSize: 12 }}
                         onClick={() => {
                           setEditingMember(m);
+                          setEditRole(m.role);
                           setSalaryAmount(String(m.salary_amount || 0));
                           setSalaryCycle((m.salary_cycle as "monthly" | "weekly" | "daily") || "monthly");
-                          setSelectedPerms(m.permissions || []);
+                          setCustomPerms(
+                            m.custom_permissions ??
+                              (m.permissions || []).filter(
+                                (p) => !ROLE_DEFAULT_PERMISSIONS[m.role].includes(p)
+                              )
+                          );
                         }}
                       >
-                        <Shield size={12} /> Permissions & Salary
+                        <Shield size={12} /> Edit Staff
                       </button>
                       {m.role !== "owner" && (
                         <button
@@ -288,6 +342,34 @@ export function StaffSettingsPage() {
           <form className="modal-card" onSubmit={saveMemberDetails}>
             <h3 style={{ marginTop: 0 }}>Edit {editingMember.full_name}</h3>
             <div style={{ display: "grid", gap: 10 }}>
+              <div>
+                <label
+                  htmlFor="edit-member-role"
+                  style={{ display: "block", fontSize: 13, fontWeight: 700, marginBottom: 4 }}
+                >
+                  Role
+                </label>
+                <select
+                  id="edit-member-role"
+                  className="select"
+                  value={editRole}
+                  disabled={editingMember.role === "owner" && activeOwnerCount <= 1}
+                  onChange={(e) => {
+                    const newRole = e.target.value as StoreMember["role"];
+                    setEditRole(newRole);
+                    setCustomPerms([]);
+                  }}
+                >
+                  <option value="cashier">Cashier</option>
+                  <option value="manager">Manager</option>
+                  <option value="owner">Owner</option>
+                </select>
+                {editingMember.role === "owner" && activeOwnerCount <= 1 && (
+                  <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
+                    At least one active owner is required.
+                  </div>
+                )}
+              </div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 8 }}>
                 <input
                   className="input"
@@ -305,20 +387,27 @@ export function StaffSettingsPage() {
               </div>
               <div style={{ fontSize: 13, fontWeight: 700, marginTop: 4 }}>Granular Permissions</div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, maxHeight: 200, overflowY: "auto" }}>
-                {ALL_PERMISSIONS.map((perm) => (
-                  <label key={perm} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
-                    <input
-                      type="checkbox"
-                      checked={selectedPerms.includes(perm)}
-                      onChange={(e) =>
-                        setSelectedPerms((prev) =>
-                          e.target.checked ? [...prev, perm] : prev.filter((p) => p !== perm)
-                        )
-                      }
-                    />
-                    {perm}
-                  </label>
-                ))}
+                {ALL_PERMISSIONS.map((perm) => {
+                  const isRoleDefault = ROLE_DEFAULT_PERMISSIONS[editRole].includes(perm);
+                  return (
+                    <label key={perm} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                      <input
+                        type="checkbox"
+                        checked={isRoleDefault || customPerms.includes(perm)}
+                        disabled={isRoleDefault}
+                        onChange={(e) =>
+                          setCustomPerms((prev) =>
+                            e.target.checked ? [...prev, perm] : prev.filter((p) => p !== perm)
+                          )
+                        }
+                      />
+                      <span>{perm}</span>
+                      {isRoleDefault && (
+                        <span style={{ fontSize: 10, color: "var(--text-muted)" }}>(role)</span>
+                      )}
+                    </label>
+                  );
+                })}
               </div>
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 8 }}>
                 <button type="button" className="btn btn-secondary" onClick={() => setEditingMember(null)}>

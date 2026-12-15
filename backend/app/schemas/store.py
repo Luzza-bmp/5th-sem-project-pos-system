@@ -57,6 +57,7 @@ class MemberOut(BaseModel):
     role: str
     is_active: bool
     permissions: list[str] = []
+    custom_permissions: list[str] = []
     salary_amount: Decimal = Decimal("0.00")
     salary_cycle: str = "monthly"
     created_at: datetime
