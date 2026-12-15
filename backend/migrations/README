@@ -1,1 +1,9 @@
-Generic single-database configuration.
+Pasaley uses Alembic to manage its PostgreSQL/Supabase schema and Row-Level Security (RLS) migrations.
+
+See `../../database_setup.md` for full setup instructions, role bootstrapping, and verification queries.
+
+Run migrations from `backend/`:
+
+```bash
+alembic upgrade head
+```
