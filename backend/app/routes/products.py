@@ -4,6 +4,7 @@ import json
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_
@@ -16,6 +17,7 @@ from app.models.product import Product
 from app.models.restock_line import RestockLine
 from app.models.stock_count import StockCount
 from app.models.stock_movement import StockMovement
+from app.models.user import User
 from app.schemas.pos import (
     CsvImportRequest,
     ProductCreateRequest,
@@ -271,14 +273,50 @@ def adjust_stock(
 @router.get("/movements", response_model=list[StockMovementOut])
 def list_stock_movements(
     product_id: uuid.UUID | None = Query(default=None),
+    movement_type: Literal["purchase", "sale", "restock", "adjustment", "damage", "return"] | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     ctx: StoreContext = Depends(require_permission("product:read")),
     db: Session = Depends(get_db),
 ):
-    query = db.query(StockMovement).filter(StockMovement.store_id == ctx.store.id)
+    query = (
+        db.query(StockMovement, Product.name, User.full_name, User.email)
+        .outerjoin(
+            Product,
+            (StockMovement.product_id == Product.id) & (StockMovement.store_id == Product.store_id),
+        )
+        .outerjoin(User, StockMovement.created_by == User.id)
+        .filter(StockMovement.store_id == ctx.store.id)
+    )
     if product_id is not None:
         query = query.filter(StockMovement.product_id == product_id)
-    return query.order_by(StockMovement.created_at.desc()).limit(limit).all()
+    if movement_type is not None:
+        query = query.filter(StockMovement.movement_type == movement_type)
+
+    rows = (
+        query.order_by(StockMovement.created_at.desc(), StockMovement.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    return [
+        StockMovementOut(
+            id=movement.id,
+            store_id=movement.store_id,
+            product_id=movement.product_id,
+            product_name=product_name,
+            actor_user_id=movement.actor_user_id,
+            actor_name=(actor_full_name or actor_email),
+            movement_type=movement.movement_type,
+            delta_qty=movement.delta_qty,
+            balance_after=movement.balance_after,
+            reference_type=movement.reference_type,
+            reference_id=movement.reference_id,
+            note=movement.note,
+            created_at=movement.created_at,
+        )
+        for movement, product_name, actor_full_name, actor_email in rows
+    ]
 
 
 @router.get("/downloadable", response_model=list[ProductOut])

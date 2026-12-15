@@ -109,12 +109,14 @@ class StockMovementOut(BaseModel):
     id: uuid.UUID
     store_id: uuid.UUID
     product_id: uuid.UUID
+    product_name: str | None = None
     actor_user_id: uuid.UUID | None
+    actor_name: str | None = None
     movement_type: str
     delta_qty: int
     balance_after: int
     reference_type: str | None
-    reference_id: str | None
+    reference_id: uuid.UUID | None
     note: str | None
     created_at: datetime
 

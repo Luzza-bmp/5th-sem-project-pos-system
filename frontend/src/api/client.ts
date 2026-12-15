@@ -61,6 +61,9 @@ export interface StockMovement {
   id: string;
   store_id: string;
   product_id: string;
+  product_name?: string | null;
+  actor_user_id?: string | null;
+  actor_name?: string | null;
   movement_type: string;
   delta_qty: number;
   balance_after: number;

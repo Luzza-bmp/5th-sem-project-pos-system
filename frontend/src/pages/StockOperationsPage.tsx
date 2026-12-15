@@ -1,22 +1,55 @@
-import { AlertTriangle, CheckCircle2, ClipboardCheck, PackageX, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import { apiFetch, Product, StockCount } from "../api/client";
+import { AlertTriangle, CheckCircle2, ClipboardCheck, History, PackageX, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { apiFetch, Product, StockCount, StockMovement } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+
+const MOVEMENT_PAGE_SIZE = 50;
+const MOVEMENT_TYPES = ["restock", "sale", "purchase", "adjustment", "return", "damage"] as const;
+
+function movementTypeBadgeClass(type: string): string {
+  switch (type) {
+    case "restock":
+    case "purchase":
+      return "badge-success";
+    case "sale":
+    case "damage":
+      return "badge-danger";
+    case "return":
+      return "badge-info";
+    case "adjustment":
+      return "badge-warning";
+    default:
+      return "badge-neutral";
+  }
+}
 
 export function StockOperationsPage() {
   const { activeStore } = useAuth();
   const [products, setProducts] = useState<Product[]>([]);
   const [counts, setCounts] = useState<StockCount[]>([]);
-  const [tab, setTab] = useState<"alerts" | "adjust" | "count">("alerts");
+  const [tab, setTab] = useState<"alerts" | "adjust" | "count" | "history">("alerts");
   const [adjustProductId, setAdjustProductId] = useState("");
   const [adjustDelta, setAdjustDelta] = useState("0");
   const [adjustNote, setAdjustNote] = useState("");
   const [countTitle, setCountTitle] = useState("Monthly Physical Count");
   const [countedMap, setCountedMap] = useState<Record<string, number>>({});
+  const [movements, setMovements] = useState<StockMovement[]>([]);
+  const [movementsLoading, setMovementsLoading] = useState(false);
+  const [hasMoreMovements, setHasMoreMovements] = useState(false);
+  const [filterProductId, setFilterProductId] = useState("");
+  const [filterType, setFilterType] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const storeId = activeStore?.store_id;
+
+  const productNameMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    products.forEach((p) => {
+      map[p.id] = p.name;
+    });
+    return map;
+  }, [products]);
 
   const loadData = useCallback(async () => {
     if (!storeId) return;
@@ -44,6 +77,34 @@ export function StockOperationsPage() {
     void loadData();
   }, [loadData]);
 
+  const loadMovements = useCallback(
+    async (offset: number, append: boolean) => {
+      if (!storeId) return;
+      setMovementsLoading(true);
+      try {
+        const params = new URLSearchParams({
+          limit: String(MOVEMENT_PAGE_SIZE),
+          offset: String(offset),
+        });
+        if (filterProductId) params.set("product_id", filterProductId);
+        if (filterType) params.set("movement_type", filterType);
+
+        const rows = await apiFetch<StockMovement[]>(`/stores/${storeId}/products/movements?${params.toString()}`);
+        setMovements((prev) => (append ? [...prev, ...rows] : rows));
+        setHasMoreMovements(rows.length === MOVEMENT_PAGE_SIZE);
+      } catch (e) {
+        setError((e as Error).message);
+      } finally {
+        setMovementsLoading(false);
+      }
+    },
+    [storeId, filterProductId, filterType]
+  );
+
+  useEffect(() => {
+    void loadMovements(0, false);
+  }, [loadMovements]);
+
   if (!activeStore) return null;
 
   const outOfStock = products.filter((p) => p.stock_qty === 0);
@@ -61,7 +122,7 @@ export function StockOperationsPage() {
       setMessage("Stock adjusted successfully.");
       setAdjustDelta("0");
       setAdjustNote("");
-      await loadData();
+      await Promise.all([loadData(), loadMovements(0, false)]);
     } catch (err) {
       setError((err as Error).message);
     }
@@ -94,7 +155,7 @@ export function StockOperationsPage() {
         method: "POST",
       });
       setMessage("Stock count reconciled and inventory updated.");
-      await loadData();
+      await Promise.all([loadData(), loadMovements(0, false)]);
     } catch (err) {
       setError((err as Error).message);
     }
@@ -105,7 +166,7 @@ export function StockOperationsPage() {
       <div>
         <h2 style={{ margin: 0 }}>Stock Operations</h2>
         <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
-          Low-stock & out-of-stock indicators, manual stock adjustments, and physical stock counting.
+          Low-stock & out-of-stock indicators, manual stock adjustments, physical stock counting, and movement history.
         </div>
       </div>
 
@@ -118,6 +179,10 @@ export function StockOperationsPage() {
         </button>
         <button className={`tab-btn ${tab === "count" ? "active" : ""}`} onClick={() => setTab("count")}>
           Physical Stock Count
+        </button>
+        <button className={`tab-btn ${tab === "history" ? "active" : ""}`} onClick={() => setTab("history")}>
+          <History size={14} style={{ marginRight: 6, verticalAlign: "text-bottom" }} />
+          Movement History
         </button>
       </div>
 
@@ -280,6 +345,116 @@ export function StockOperationsPage() {
                   )}
                 </div>
               ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === "history" && (
+        <div style={{ display: "grid", gap: 16 }}>
+          <div className="card" style={{ padding: 16, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+            <select
+              aria-label="Filter by product"
+              className="select"
+              style={{ maxWidth: 260 }}
+              value={filterProductId}
+              onChange={(e) => setFilterProductId(e.target.value)}
+            >
+              <option value="">All Products</option>
+              {products.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filter by movement type"
+              className="select"
+              style={{ maxWidth: 200 }}
+              value={filterType}
+              onChange={(e) => setFilterType(e.target.value)}
+            >
+              <option value="">All Types</option>
+              {MOVEMENT_TYPES.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void loadMovements(0, false)}
+              disabled={movementsLoading}
+            >
+              <RefreshCw size={14} /> Refresh
+            </button>
+          </div>
+
+          <div className="card" style={{ padding: 18, overflowX: "auto" }}>
+            {movementsLoading && movements.length === 0 ? (
+              <div style={{ color: "var(--text-muted)", fontSize: 13 }}>Loading stock movements...</div>
+            ) : movements.length === 0 ? (
+              <div style={{ color: "var(--text-muted)", fontSize: 13 }}>No stock movements found.</div>
+            ) : (
+              <>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Date / Time</th>
+                      <th>Product</th>
+                      <th>Type</th>
+                      <th>Change</th>
+                      <th>Balance</th>
+                      <th>By</th>
+                      <th>Note / Ref</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {movements.map((m) => (
+                      <tr key={m.id}>
+                        <td style={{ whiteSpace: "nowrap", fontSize: 12, color: "var(--text-muted)" }}>
+                          {new Date(m.created_at).toLocaleString()}
+                        </td>
+                        <td style={{ fontWeight: 600 }}>
+                          {m.product_name ?? productNameMap[m.product_id] ?? m.product_id}
+                        </td>
+                        <td>
+                          <span className={`badge ${movementTypeBadgeClass(m.movement_type)}`}>{m.movement_type}</span>
+                        </td>
+                        <td>
+                          <span className={`badge ${m.delta_qty > 0 ? "badge-success" : "badge-danger"}`}>
+                            {m.delta_qty > 0 ? `+${m.delta_qty}` : m.delta_qty}
+                          </span>
+                        </td>
+                        <td style={{ fontWeight: 600 }}>{m.balance_after}</td>
+                        <td style={{ fontSize: 13 }}>{m.actor_name || "System"}</td>
+                        <td style={{ fontSize: 13 }}>
+                          <div>{m.note || "—"}</div>
+                          {m.reference_type && (
+                            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{m.reference_type}</div>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+
+                {hasMoreMovements && (
+                  <div style={{ marginTop: 14, display: "flex", justifyContent: "center" }}>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => void loadMovements(movements.length, true)}
+                      disabled={movementsLoading}
+                    >
+                      {movementsLoading ? "Loading..." : "Load More"}
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </div>
