@@ -81,23 +81,51 @@ def test_cross_tenant_isolation_and_role_permissions(client):
         == 403
     )
 
-    # Deactivating cashier membership blocks further access
+    # Deactivating cashier membership blocks further access, keeps member visible to owner/manager,
+    # hides from other cashiers, and can be re-enabled
     members = client.get(
         f"/api/v1/stores/{store_a['id']}/members",
         headers={"Authorization": f"Bearer {owner_a_token}"},
     ).json()
     cashier_member = next(m for m in members if m["email"] == "cashier@shop.np")
-    client.patch(
+    disable_res = client.patch(
         f"/api/v1/stores/{store_a['id']}/members/{cashier_member['id']}",
         json={"role": "cashier", "is_active": False},
         headers={"Authorization": f"Bearer {owner_a_token}"},
     )
+    assert disable_res.status_code == 200
+    assert disable_res.json()["is_active"] is False
+
+    owner_members_after_disable = client.get(
+        f"/api/v1/stores/{store_a['id']}/members",
+        headers={"Authorization": f"Bearer {owner_a_token}"},
+    ).json()
+    disabled_entry = next((m for m in owner_members_after_disable if m["id"] == cashier_member["id"]), None)
+    assert disabled_entry is not None
+    assert disabled_entry["is_active"] is False
+
     assert (
         client.get(
             f"/api/v1/stores/{store_a['id']}/products",
             headers={"Authorization": f"Bearer {cashier_token}"},
         ).status_code
         == 403
+    )
+
+    # Re-enabling restores access
+    enable_res = client.patch(
+        f"/api/v1/stores/{store_a['id']}/members/{cashier_member['id']}",
+        json={"role": "cashier", "is_active": True},
+        headers={"Authorization": f"Bearer {owner_a_token}"},
+    )
+    assert enable_res.status_code == 200
+    assert enable_res.json()["is_active"] is True
+    assert (
+        client.get(
+            f"/api/v1/stores/{store_a['id']}/products",
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 200
     )
     assert store_b["id"] != store_a["id"]
 
@@ -282,3 +310,143 @@ def test_role_promotion_demotion_custom_perms_and_last_owner_guard(client):
     )
     assert demote_orig_res.status_code == 200
     assert demote_orig_res.json()["role"] == "manager"
+
+
+def test_owner_disable_and_permanent_remove_rules(client):
+    owner1_reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "owner1-rm@shop.np", "full_name": "Owner One", "password": "Password123"},
+    )
+    owner1_token = owner1_reg.json()["access_token"]
+    store = client.post(
+        "/api/v1/stores",
+        json={"name": "Owner Remove Store"},
+        headers={"Authorization": f"Bearer {owner1_token}"},
+    ).json()
+
+    # Invite second user and promote to owner; invite two cashiers
+    inv_o2 = client.post(
+        f"/api/v1/stores/{store['id']}/invites",
+        json={"email": "owner2-rm@shop.np", "role": "manager"},
+        headers={"Authorization": f"Bearer {owner1_token}"},
+    ).json()
+    owner2_reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "owner2-rm@shop.np", "full_name": "Owner Two", "password": "Password123"},
+    )
+    owner2_token = owner2_reg.json()["access_token"]
+    client.post(
+        "/api/v1/stores/invites/accept",
+        json={"token": inv_o2["invite_token"]},
+        headers={"Authorization": f"Bearer {owner2_token}"},
+    )
+
+    inv_c1 = client.post(
+        f"/api/v1/stores/{store['id']}/invites",
+        json={"email": "cashier1-rm@shop.np", "role": "cashier"},
+        headers={"Authorization": f"Bearer {owner1_token}"},
+    ).json()
+    c1_reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "cashier1-rm@shop.np", "full_name": "Cashier One", "password": "Password123"},
+    )
+    c1_token = c1_reg.json()["access_token"]
+    client.post(
+        "/api/v1/stores/invites/accept",
+        json={"token": inv_c1["invite_token"]},
+        headers={"Authorization": f"Bearer {c1_token}"},
+    )
+
+    inv_c2 = client.post(
+        f"/api/v1/stores/{store['id']}/invites",
+        json={"email": "cashier2-rm@shop.np", "role": "cashier"},
+        headers={"Authorization": f"Bearer {owner1_token}"},
+    ).json()
+    c2_reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "cashier2-rm@shop.np", "full_name": "Cashier Two", "password": "Password123"},
+    )
+    c2_token = c2_reg.json()["access_token"]
+    client.post(
+        "/api/v1/stores/invites/accept",
+        json={"token": inv_c2["invite_token"]},
+        headers={"Authorization": f"Bearer {c2_token}"},
+    )
+
+    members = client.get(
+        f"/api/v1/stores/{store['id']}/members",
+        headers={"Authorization": f"Bearer {owner1_token}"},
+    ).json()
+    owner1_member = next(m for m in members if m["email"] == "owner1-rm@shop.np")
+    owner2_member = next(m for m in members if m["email"] == "owner2-rm@shop.np")
+    c1_member = next(m for m in members if m["email"] == "cashier1-rm@shop.np")
+    c2_member = next(m for m in members if m["email"] == "cashier2-rm@shop.np")
+
+    # Promote owner2 to owner
+    assert (
+        client.patch(
+            f"/api/v1/stores/{store['id']}/members/{owner2_member['id']}",
+            json={"role": "owner", "is_active": True},
+            headers={"Authorization": f"Bearer {owner1_token}"},
+        ).status_code
+        == 200
+    )
+
+    # Owner1 cannot disable Owner2
+    dis_owner2 = client.patch(
+        f"/api/v1/stores/{store['id']}/members/{owner2_member['id']}",
+        json={"role": "owner", "is_active": False},
+        headers={"Authorization": f"Bearer {owner1_token}"},
+    )
+    assert dis_owner2.status_code == 400
+    assert dis_owner2.json()["detail"] == "Owner accounts cannot be disabled"
+
+    # Owner1 cannot remove self or Owner2
+    rm_self = client.delete(
+        f"/api/v1/stores/{store['id']}/members/{owner1_member['id']}",
+        headers={"Authorization": f"Bearer {owner1_token}"},
+    )
+    assert rm_self.status_code == 400
+    assert rm_self.json()["detail"] == "Owner cannot remove self"
+
+    rm_owner2 = client.delete(
+        f"/api/v1/stores/{store['id']}/members/{owner2_member['id']}",
+        headers={"Authorization": f"Bearer {owner1_token}"},
+    )
+    assert rm_owner2.status_code == 400
+    assert rm_owner2.json()["detail"] == "Owner accounts cannot be removed"
+
+    # Disable Cashier1: visible to owner, hidden from Cashier2
+    assert (
+        client.patch(
+            f"/api/v1/stores/{store['id']}/members/{c1_member['id']}",
+            json={"role": "cashier", "is_active": False},
+            headers={"Authorization": f"Bearer {owner1_token}"},
+        ).status_code
+        == 200
+    )
+    c2_visible_members = client.get(
+        f"/api/v1/stores/{store['id']}/members",
+        headers={"Authorization": f"Bearer {c2_token}"},
+    ).json()
+    assert all(m["id"] != c1_member["id"] for m in c2_visible_members)
+
+    # Permanently remove Cashier1
+    rm_c1 = client.delete(
+        f"/api/v1/stores/{store['id']}/members/{c1_member['id']}",
+        headers={"Authorization": f"Bearer {owner1_token}"},
+    )
+    assert rm_c1.status_code == 204
+
+    owner_members_after_rm = client.get(
+        f"/api/v1/stores/{store['id']}/members",
+        headers={"Authorization": f"Bearer {owner1_token}"},
+    ).json()
+    assert all(m["id"] != c1_member["id"] for m in owner_members_after_rm)
+    assert (
+        client.get(
+            f"/api/v1/stores/{store['id']}/products",
+            headers={"Authorization": f"Bearer {c1_token}"},
+        ).status_code
+        == 403
+    )

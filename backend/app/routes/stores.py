@@ -2,7 +2,7 @@ import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db, set_rls_creating_store_context
@@ -174,13 +174,14 @@ def list_store_members(
     ctx: StoreContext = Depends(require_permission("reports:read")),
     db: Session = Depends(get_db),
 ):
-    rows = (
+    query = (
         db.query(StockMember, User)
         .join(User, User.id == StockMember.user_id)
         .filter(StockMember.store_id == ctx.store.id)
-        .order_by(StockMember.created_at.asc())
-        .all()
     )
+    if ctx.membership.role not in ("owner", "manager"):
+        query = query.filter(StockMember.is_active.is_(True))
+    rows = query.order_by(StockMember.created_at.asc()).all()
     return [
         MemberOut(
             id=member.id,
@@ -214,10 +215,17 @@ def update_member_role(
     if member is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")
 
+    user = db.get(User, member.user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
     if member.user_id == ctx.user.id and not payload.is_active:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Owner cannot deactivate self")
 
-    if member.role == "owner" and (payload.role != "owner" or not payload.is_active):
+    if member.role == "owner" and not payload.is_active:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Owner accounts cannot be disabled")
+
+    if member.role == "owner" and payload.role != "owner":
         other_active_owners = (
             db.query(StockMember)
             .filter(
@@ -253,13 +261,14 @@ def update_member_role(
         action="staff.update",
         entity_type="member",
         entity_id=str(member.id),
-        summary=f"Updated staff member role={member.role}, active={member.is_active}, salary={member.salary_amount}",
+        summary=(
+            f"Updated staff member {user.full_name} ({user.email}) "
+            f"role={member.role}, active={member.is_active}, salary={member.salary_amount}"
+        ),
     )
     db.commit()
     db.refresh(member)
 
-    user = db.get(User, member.user_id)
-    assert user is not None
     return MemberOut(
         id=member.id,
         user_id=user.id,
@@ -273,6 +282,43 @@ def update_member_role(
         salary_cycle=member.salary_cycle,
         created_at=member.created_at,
     )
+
+
+@router.delete("/{store_id}/members/{member_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_member(
+    member_id: uuid.UUID,
+    ctx: StoreContext = Depends(require_permission("staff:manage")),
+    db: Session = Depends(get_db),
+):
+    member = (
+        db.query(StockMember)
+        .filter(StockMember.id == member_id, StockMember.store_id == ctx.store.id)
+        .first()
+    )
+    if member is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")
+
+    if member.user_id == ctx.user.id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Owner cannot remove self")
+
+    if member.role == "owner":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Owner accounts cannot be removed")
+
+    user = db.get(User, member.user_id)
+    target_label = f"{user.full_name} ({user.email})" if user else str(member.user_id)
+    log_audit(
+        db,
+        store_id=ctx.store.id,
+        actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
+        action="staff.remove",
+        entity_type="member",
+        entity_id=str(member.id),
+        summary=f"Permanently removed staff member {target_label} (role={member.role})",
+    )
+    db.delete(member)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/{store_id}/invites", response_model=InviteCreateResponse, status_code=status.HTTP_201_CREATED)

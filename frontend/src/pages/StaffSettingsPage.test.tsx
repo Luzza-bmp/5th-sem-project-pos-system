@@ -246,4 +246,106 @@ describe("StaffSettingsPage", () => {
     expect((screen.getByLabelText(/Manage Products/i) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByLabelText(/Manage Orders/i) as HTMLInputElement).checked).toBe(true);
   });
+
+  it("confirms before disabling, enables directly, and confirms permanent removal", async () => {
+    const disabledMgr = { ...sampleMembers[1], is_active: false };
+    let currentMembers = [...sampleMembers];
+
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/stores/store-1/members" && !options?.method) {
+        return Promise.resolve(currentMembers);
+      }
+      if (path === "/stores/store-1/members/member-mgr" && options?.method === "PATCH") {
+        const body = JSON.parse(options.body as string);
+        currentMembers = [sampleMembers[0], body.is_active ? sampleMembers[1] : disabledMgr];
+        return Promise.resolve(body.is_active ? sampleMembers[1] : disabledMgr);
+      }
+      if (path === "/stores/store-1/members/member-mgr" && options?.method === "DELETE") {
+        currentMembers = [sampleMembers[0]];
+        return Promise.resolve(undefined);
+      }
+      return Promise.resolve([]);
+    });
+
+    renderStaffSettings();
+
+    // Disable requires confirmation
+    const disableBtn = await screen.findByRole("button", { name: "Disable" });
+    fireEvent.click(disableBtn);
+    expect(screen.getByText("Disable Staff Member?")).toBeInTheDocument();
+
+    // Cancel does not call PATCH
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText("Disable Staff Member?")).not.toBeInTheDocument();
+    expect(mockApiFetch).not.toHaveBeenCalledWith(
+      "/stores/store-1/members/member-mgr",
+      expect.objectContaining({ method: "PATCH" })
+    );
+
+    // Confirm Disable calls PATCH with is_active: false
+    fireEvent.click(screen.getByRole("button", { name: "Disable" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Disable" }));
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        "/stores/store-1/members/member-mgr",
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ role: "manager", is_active: false }),
+        })
+      );
+    });
+
+    // Enable button appears and runs directly without confirmation
+    const enableBtn = await screen.findByRole("button", { name: "Enable" });
+    fireEvent.click(enableBtn);
+    expect(screen.queryByText("Disable Staff Member?")).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        "/stores/store-1/members/member-mgr",
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ role: "manager", is_active: true }),
+        })
+      );
+    });
+
+    // Remove opens confirmation modal and sends DELETE
+    const removeBtn = await screen.findByRole("button", { name: "Remove" });
+    fireEvent.click(removeBtn);
+    expect(screen.getByText("Permanently Remove Staff Member?")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Permanently Remove" }));
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        "/stores/store-1/members/member-mgr",
+        expect.objectContaining({ method: "DELETE" })
+      );
+    });
+  });
+
+  it("hides Disable and Remove buttons for all owner rows even with multiple owners", async () => {
+    const secondOwner = {
+      ...sampleMembers[0],
+      id: "member-owner-2",
+      user_id: "user-owner-2",
+      email: "owner2@shop.np",
+      full_name: "Second Owner",
+    };
+
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/stores/store-1/members" && !options?.method) {
+        return Promise.resolve([sampleMembers[0], secondOwner]);
+      }
+      return Promise.resolve([]);
+    });
+
+    renderStaffSettings();
+
+    await screen.findByText("Second Owner");
+    expect(screen.queryByRole("button", { name: "Disable" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Enable" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
+  });
 });

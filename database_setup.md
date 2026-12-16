@@ -140,6 +140,7 @@ This applies the 6 version-controlled migrations in order:
 - `f3b9d2c1a4e5` — 10 extended store-scoped operational tables (`parties`, `ledger_categories`, `cash_accounts`, `financial_entries`, `stock_counts`, `audit_events`, `registered_devices`, `notification_items`, `notification_preferences`, `support_tickets`) and Supabase RLS policy sync.
 - `a1c4e9b2d7f0` — Tax fields on `stores` (`is_tax_inclusive`) and `invoices` (`tax_rate`, `tax_amount`, `is_tax_inclusive`).
 - `c2e7a9d4b1f8` — Remove `support_tickets` table (and its RLS policies) and drop `stores.support_email`.
+- `d4f8b2e6a9c1` — Fix `public.shares_store_with_user` and `members_select_active_members` so `owner`/`manager` can view inactive staff, and add `DELETE` grant + `members_delete_owners` RLS policy on `public.members`.
 
 Do not manually create the application tables. Alembic manages the database schema.
 
@@ -155,7 +156,7 @@ FROM alembic_version;
 The expected current migration revision is:
 
 ```text
-c2e7a9d4b1f8
+d4f8b2e6a9c1
 ```
 
 Verify Row Level Security across all 21 application tables:

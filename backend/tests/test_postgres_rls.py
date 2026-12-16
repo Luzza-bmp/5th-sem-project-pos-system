@@ -386,3 +386,162 @@ def test_sqlalchemy_session_rls_context_hook(pg_engine):
         session.close()
         trans.rollback()
         conn.close()
+
+
+def test_rls_inactive_coworker_visibility_and_member_delete(pg_conn):
+    from app.security import hash_token
+
+    owner_id, store_id, owner_member_id, _ = _provision_tenant(pg_conn, "staff-vis-owner")
+    mgr_id, _, _, mgr_email = _provision_tenant(pg_conn, "staff-vis-mgr")
+    cashier_active_id, _, _, c1_email = _provision_tenant(pg_conn, "staff-vis-c1")
+    cashier_inactive_id, _, _, c2_email = _provision_tenant(pg_conn, "staff-vis-c2")
+    second_owner_id, _, _, o2_email = _provision_tenant(pg_conn, "staff-vis-o2")
+
+    invited_staff = [
+        (mgr_id, mgr_email, "manager", "active"),
+        (cashier_active_id, c1_email, "cashier", "active"),
+        (cashier_inactive_id, c2_email, "cashier", "inactive"),
+        (second_owner_id, o2_email, "owner", "active"),
+    ]
+
+    for uid, email, role, member_status in invited_staff:
+        _set_rls_user(pg_conn, owner_id)
+        pg_conn.execute(
+            text(
+                """
+                INSERT INTO public.invites (id, store_id, email, role, token_hash, created_by_user_id, expires_at)
+                VALUES (:id, :store_id, :email, :role, :token_hash, :created_by, :expires_at)
+                """
+            ),
+            {
+                "id": uuid.uuid4(),
+                "store_id": store_id,
+                "email": email,
+                "role": role,
+                "token_hash": hash_token(uuid.uuid4().hex),
+                "created_by": owner_id,
+                "expires_at": datetime.now(timezone.utc) + timedelta(days=1),
+            },
+        )
+        _set_rls_user(pg_conn, uid)
+        pg_conn.execute(
+            text(
+                """
+                INSERT INTO public.members (id, user_id, store_id, role, status)
+                VALUES (:id, :user_id, :store_id, :role, :status)
+                """
+            ),
+            {
+                "id": uuid.uuid4(),
+                "user_id": uid,
+                "store_id": store_id,
+                "role": role,
+                "status": member_status,
+            },
+        )
+
+    # Active owner and active manager can see inactive coworker in public.users & public.members
+    for privileged_uid in (owner_id, mgr_id):
+        _set_rls_user(pg_conn, privileged_uid)
+        assert (
+            pg_conn.execute(
+                text("SELECT public.shares_store_with_user(:uid)"),
+                {"uid": cashier_inactive_id},
+            ).scalar()
+            is True
+        )
+        assert (
+            pg_conn.execute(
+                text("SELECT count(*) FROM public.users WHERE id = :uid"),
+                {"uid": cashier_inactive_id},
+            ).scalar()
+            == 1
+        )
+        assert (
+            pg_conn.execute(
+                text("SELECT count(*) FROM public.members WHERE store_id = :sid AND user_id = :uid"),
+                {"sid": store_id, "uid": cashier_inactive_id},
+            ).scalar()
+            == 1
+        )
+
+    # Active cashier cannot see inactive coworker, but still sees active coworkers
+    _set_rls_user(pg_conn, cashier_active_id)
+    assert (
+        pg_conn.execute(
+            text("SELECT public.shares_store_with_user(:uid)"),
+            {"uid": cashier_inactive_id},
+        ).scalar()
+        is False
+    )
+    assert (
+        pg_conn.execute(
+            text("SELECT count(*) FROM public.users WHERE id = :uid"),
+            {"uid": cashier_inactive_id},
+        ).scalar()
+        == 0
+    )
+    assert (
+        pg_conn.execute(
+            text("SELECT count(*) FROM public.members WHERE store_id = :sid AND user_id = :uid"),
+            {"sid": store_id, "uid": cashier_inactive_id},
+        ).scalar()
+        == 0
+    )
+    assert (
+        pg_conn.execute(
+            text("SELECT count(*) FROM public.users WHERE id = :uid"),
+            {"uid": owner_id},
+        ).scalar()
+        == 1
+    )
+
+    # Inactive coworker cannot see active coworkers in public.users
+    _set_rls_user(pg_conn, cashier_inactive_id)
+    assert (
+        pg_conn.execute(
+            text("SELECT public.shares_store_with_user(:uid)"),
+            {"uid": owner_id},
+        ).scalar()
+        is False
+    )
+    assert (
+        pg_conn.execute(
+            text("SELECT count(*) FROM public.users WHERE id = :uid"),
+            {"uid": owner_id},
+        ).scalar()
+        == 0
+    )
+
+    # DELETE policies on public.members: manager cannot delete; owner cannot delete self or another owner
+    _set_rls_user(pg_conn, mgr_id)
+    assert (
+        pg_conn.execute(
+            text("DELETE FROM public.members WHERE store_id = :sid AND user_id = :uid"),
+            {"sid": store_id, "uid": cashier_inactive_id},
+        ).rowcount
+        == 0
+    )
+
+    _set_rls_user(pg_conn, owner_id)
+    assert (
+        pg_conn.execute(
+            text("DELETE FROM public.members WHERE id = :mid"),
+            {"mid": owner_member_id},
+        ).rowcount
+        == 0
+    )
+    assert (
+        pg_conn.execute(
+            text("DELETE FROM public.members WHERE store_id = :sid AND user_id = :uid"),
+            {"sid": store_id, "uid": second_owner_id},
+        ).rowcount
+        == 0
+    )
+    assert (
+        pg_conn.execute(
+            text("DELETE FROM public.members WHERE store_id = :sid AND user_id = :uid"),
+            {"sid": store_id, "uid": cashier_inactive_id},
+        ).rowcount
+        == 1
+    )

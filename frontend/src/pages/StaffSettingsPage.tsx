@@ -113,6 +113,10 @@ export function StaffSettingsPage() {
   const [salaryCycle, setSalaryCycle] = useState<"monthly" | "weekly" | "daily">("monthly");
   const [customPerms, setCustomPerms] = useState<string[]>([]);
   const [showPermissions, setShowPermissions] = useState(false);
+  const [togglingMemberId, setTogglingMemberId] = useState<string | null>(null);
+  const [removingMemberId, setRemovingMemberId] = useState<string | null>(null);
+  const [confirmDisableMember, setConfirmDisableMember] = useState<StoreMember | null>(null);
+  const [confirmRemoveMember, setConfirmRemoveMember] = useState<StoreMember | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const { data: members = [] } = useQuery({
@@ -143,8 +147,41 @@ export function StaffSettingsPage() {
         method: "PATCH",
         body: JSON.stringify({ role: m.role, is_active: !m.is_active }),
       }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["members", storeId] }),
-    onError: (e: Error) => setErrorMsg(e.message),
+    onMutate: (m: StoreMember) => {
+      setErrorMsg(null);
+      setTogglingMemberId(m.id);
+    },
+    onSuccess: () => {
+      setErrorMsg(null);
+      setConfirmDisableMember(null);
+      void queryClient.invalidateQueries({ queryKey: ["members", storeId] });
+    },
+    onError: (e: Error) => {
+      setConfirmDisableMember(null);
+      setErrorMsg(e.message);
+    },
+    onSettled: () => setTogglingMemberId(null),
+  });
+
+  const removeMemberMutation = useMutation({
+    mutationFn: (m: StoreMember) =>
+      apiFetch(`/stores/${storeId}/members/${m.id}`, {
+        method: "DELETE",
+      }),
+    onMutate: (m: StoreMember) => {
+      setErrorMsg(null);
+      setRemovingMemberId(m.id);
+    },
+    onSuccess: () => {
+      setErrorMsg(null);
+      setConfirmRemoveMember(null);
+      void queryClient.invalidateQueries({ queryKey: ["members", storeId] });
+    },
+    onError: (e: Error) => {
+      setConfirmRemoveMember(null);
+      setErrorMsg(e.message);
+    },
+    onSettled: () => setRemovingMemberId(null),
   });
 
   const saveMemberDetails = async (e: React.FormEvent) => {
@@ -183,6 +220,7 @@ export function StaffSettingsPage() {
         body: JSON.stringify({ name: newStoreName, theme_color: "#1E88E5", currency_code: "NPR" }),
       }),
     onSuccess: async () => {
+      setErrorMsg(null);
       setNewStoreName("");
       await refreshSession();
     },
@@ -196,6 +234,7 @@ export function StaffSettingsPage() {
         body: JSON.stringify({ token: acceptToken.trim() }),
       }),
     onSuccess: async () => {
+      setErrorMsg(null);
       setAcceptToken("");
       await refreshSession();
     },
@@ -234,7 +273,7 @@ export function StaffSettingsPage() {
           </thead>
           <tbody>
             {members.map((m) => (
-              <tr key={m.id}>
+              <tr key={m.id} style={!m.is_active ? { opacity: 0.72 } : undefined}>
                 <td>
                   <div style={{ fontWeight: 600 }}>{m.full_name}</div>
                   <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{m.email}</div>
@@ -276,13 +315,40 @@ export function StaffSettingsPage() {
                         <Shield size={12} /> Edit Staff
                       </button>
                       {m.role !== "owner" && (
-                        <button
-                          className="btn btn-secondary"
-                          style={{ padding: "5px 10px", fontSize: 12 }}
-                          onClick={() => toggleMemberMutation.mutate(m)}
-                        >
-                          {m.is_active ? "Disable" : "Enable"}
-                        </button>
+                        <>
+                          <button
+                            className="btn btn-secondary"
+                            style={{ padding: "5px 10px", fontSize: 12 }}
+                            disabled={togglingMemberId === m.id || removingMemberId === m.id}
+                            onClick={() => {
+                              if (m.is_active) {
+                                setConfirmDisableMember(m);
+                              } else {
+                                toggleMemberMutation.mutate(m);
+                              }
+                            }}
+                          >
+                            {togglingMemberId === m.id
+                              ? m.is_active
+                                ? "Disabling..."
+                                : "Enabling..."
+                              : m.is_active
+                                ? "Disable"
+                                : "Enable"}
+                          </button>
+                          <button
+                            className="btn btn-secondary"
+                            style={{
+                              padding: "5px 10px",
+                              fontSize: 12,
+                              color: "var(--danger, #dc2626)",
+                            }}
+                            disabled={togglingMemberId === m.id || removingMemberId === m.id}
+                            onClick={() => setConfirmRemoveMember(m)}
+                          >
+                            {removingMemberId === m.id ? "Removing..." : "Remove"}
+                          </button>
+                        </>
                       )}
                     </div>
                   </td>
@@ -580,6 +646,68 @@ export function StaffSettingsPage() {
           </div>
         );
       })()}
+
+      {confirmDisableMember && (
+        <div className="modal-backdrop">
+          <div className="modal-card" style={{ maxWidth: 440 }}>
+            <h3 style={{ marginTop: 0 }}>Disable Staff Member?</h3>
+            <p style={{ fontSize: 14, color: "var(--text-muted)", marginBottom: 18 }}>
+              <strong>{confirmDisableMember.full_name}</strong> ({confirmDisableMember.email}) will immediately lose
+              access to this store. Their historical sales, audit logs, and salary records will remain intact, and you
+              can re-enable them later.
+            </p>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={togglingMemberId === confirmDisableMember.id}
+                onClick={() => setConfirmDisableMember(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={togglingMemberId === confirmDisableMember.id}
+                onClick={() => toggleMemberMutation.mutate(confirmDisableMember)}
+              >
+                {togglingMemberId === confirmDisableMember.id ? "Disabling..." : "Confirm Disable"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmRemoveMember && (
+        <div className="modal-backdrop">
+          <div className="modal-card" style={{ maxWidth: 440 }}>
+            <h3 style={{ marginTop: 0 }}>Permanently Remove Staff Member?</h3>
+            <p style={{ fontSize: 14, color: "var(--text-muted)", marginBottom: 18 }}>
+              Are you sure you want to permanently remove <strong>{confirmRemoveMember.full_name}</strong> (
+              {confirmRemoveMember.email}) from this store? They will need a new invite to rejoin.
+            </p>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={removingMemberId === confirmRemoveMember.id}
+                onClick={() => setConfirmRemoveMember(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ background: "var(--danger, #dc2626)", borderColor: "var(--danger, #dc2626)" }}
+                disabled={removingMemberId === confirmRemoveMember.id}
+                onClick={() => removeMemberMutation.mutate(confirmRemoveMember)}
+              >
+                {removingMemberId === confirmRemoveMember.id ? "Removing..." : "Permanently Remove"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
