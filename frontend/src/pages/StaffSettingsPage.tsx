@@ -1,24 +1,62 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Shield, Store as StoreIcon, UserPlus } from "lucide-react";
+import { ChevronDown, ChevronRight, Shield, Store as StoreIcon, UserPlus } from "lucide-react";
 import { useState } from "react";
 import { apiFetch, StoreMember } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
-const ALL_PERMISSIONS = [
-  "product:read",
-  "product:write",
-  "pos:checkout",
-  "orders:manage",
-  "payment:verify",
-  "reports:read",
-  "parties:read",
-  "parties:write",
-  "accounting:read",
-  "accounting:write",
-  "ai:propose",
-  "ai:approve",
-  "audit:read",
+interface PermissionMeta {
+  key: string;
+  label: string;
+  description: string;
+}
+
+interface PermissionGroup {
+  title: string;
+  permissions: PermissionMeta[];
+}
+
+const PERMISSION_GROUPS: PermissionGroup[] = [
+  {
+    title: "POS & Sales",
+    permissions: [
+      { key: "pos:checkout", label: "POS Checkout", description: "Ring up sales at the register" },
+      { key: "orders:manage", label: "Manage Orders", description: "Cancel, refund, or edit orders" },
+      { key: "payment:verify", label: "Verify Payments", description: "Confirm QR, bank, or digital payments" },
+    ],
+  },
+  {
+    title: "Inventory",
+    permissions: [
+      { key: "product:read", label: "View Products", description: "Browse inventory and prices" },
+      { key: "product:write", label: "Manage Products", description: "Add, edit, or delete products" },
+    ],
+  },
+  {
+    title: "Customers & Suppliers",
+    permissions: [
+      { key: "parties:read", label: "View Customers & Suppliers", description: "View party list and balances" },
+      { key: "parties:write", label: "Manage Customers & Suppliers", description: "Add or edit customers and suppliers" },
+    ],
+  },
+  {
+    title: "Finance & Reports",
+    permissions: [
+      { key: "reports:read", label: "View Reports", description: "Access sales and summary reports" },
+      { key: "accounting:read", label: "View Accounting", description: "View ledger and expense records" },
+      { key: "accounting:write", label: "Record Accounting", description: "Add expenses and ledger entries" },
+      { key: "audit:read", label: "View Activity Log", description: "Inspect store audit history" },
+    ],
+  },
+  {
+    title: "AI Restock",
+    permissions: [
+      { key: "ai:propose", label: "Request AI Restock", description: "Generate AI restock suggestions" },
+      { key: "ai:approve", label: "Approve AI Restock", description: "Approve and apply AI restock orders" },
+    ],
+  },
 ];
+
+const ALL_CONFIGURABLE_PERMISSIONS = PERMISSION_GROUPS.flatMap((g) => g.permissions.map((p) => p.key));
 
 const ROLE_DEFAULT_PERMISSIONS: Record<StoreMember["role"], string[]> = {
   cashier: ["product:read", "pos:checkout", "payment:verify", "reports:read", "parties:read"],
@@ -74,6 +112,7 @@ export function StaffSettingsPage() {
   const [salaryAmount, setSalaryAmount] = useState("0");
   const [salaryCycle, setSalaryCycle] = useState<"monthly" | "weekly" | "daily">("monthly");
   const [customPerms, setCustomPerms] = useState<string[]>([]);
+  const [showPermissions, setShowPermissions] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const { data: members = [] } = useQuery({
@@ -127,6 +166,7 @@ export function StaffSettingsPage() {
         }),
       });
       setEditingMember(null);
+      setShowPermissions(false);
       await queryClient.invalidateQueries({ queryKey: ["members", storeId] });
       if (editedSelf) {
         await refreshSession();
@@ -230,6 +270,7 @@ export function StaffSettingsPage() {
                                 (p) => !ROLE_DEFAULT_PERMISSIONS[m.role].includes(p)
                               )
                           );
+                          setShowPermissions(false);
                         }}
                       >
                         <Shield size={12} /> Edit Staff
@@ -337,90 +378,208 @@ export function StaffSettingsPage() {
         </section>
       </div>
 
-      {editingMember && (
-        <div className="modal-backdrop">
-          <form className="modal-card" onSubmit={saveMemberDetails}>
-            <h3 style={{ marginTop: 0 }}>Edit {editingMember.full_name}</h3>
-            <div style={{ display: "grid", gap: 10 }}>
-              <div>
-                <label
-                  htmlFor="edit-member-role"
-                  style={{ display: "block", fontSize: 13, fontWeight: 700, marginBottom: 4 }}
-                >
-                  Role
-                </label>
-                <select
-                  id="edit-member-role"
-                  className="select"
-                  value={editRole}
-                  disabled={editingMember.role === "owner" && activeOwnerCount <= 1}
-                  onChange={(e) => {
-                    const newRole = e.target.value as StoreMember["role"];
-                    setEditRole(newRole);
-                    setCustomPerms([]);
-                  }}
-                >
-                  <option value="cashier">Cashier</option>
-                  <option value="manager">Manager</option>
-                  <option value="owner">Owner</option>
-                </select>
-                {editingMember.role === "owner" && activeOwnerCount <= 1 && (
-                  <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
-                    At least one active owner is required.
+      {editingMember && (() => {
+        const roleDefaults = ROLE_DEFAULT_PERMISSIONS[editRole];
+        const hasAllConfigurable = ALL_CONFIGURABLE_PERMISSIONS.every((p) => roleDefaults.includes(p));
+        const extraCount = customPerms.filter((p) => !roleDefaults.includes(p)).length;
+        const roleLabel = editRole.charAt(0).toUpperCase() + editRole.slice(1);
+
+        return (
+          <div className="modal-backdrop">
+            <form className="modal-card" style={{ maxWidth: 520 }} onSubmit={saveMemberDetails}>
+              <h3 style={{ marginTop: 0 }}>Edit {editingMember.full_name}</h3>
+              <div style={{ display: "grid", gap: 10 }}>
+                <div>
+                  <label
+                    htmlFor="edit-member-role"
+                    style={{ display: "block", fontSize: 13, fontWeight: 700, marginBottom: 4 }}
+                  >
+                    Role
+                  </label>
+                  <select
+                    id="edit-member-role"
+                    className="select"
+                    value={editRole}
+                    disabled={editingMember.role === "owner" && activeOwnerCount <= 1}
+                    onChange={(e) => {
+                      const newRole = e.target.value as StoreMember["role"];
+                      setEditRole(newRole);
+                      setCustomPerms([]);
+                    }}
+                  >
+                    <option value="cashier">Cashier</option>
+                    <option value="manager">Manager</option>
+                    <option value="owner">Owner</option>
+                  </select>
+                  {editingMember.role === "owner" && activeOwnerCount <= 1 && (
+                    <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
+                      At least one active owner is required.
+                    </div>
+                  )}
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 8 }}>
+                  <input
+                    className="input"
+                    type="number"
+                    step="0.01"
+                    placeholder="Salary Amount"
+                    value={salaryAmount}
+                    onChange={(e) => setSalaryAmount(e.target.value)}
+                  />
+                  <select className="select" value={salaryCycle} onChange={(e) => setSalaryCycle(e.target.value as typeof salaryCycle)}>
+                    <option value="monthly">Monthly</option>
+                    <option value="weekly">Weekly</option>
+                    <option value="daily">Daily</option>
+                  </select>
+                </div>
+
+                {hasAllConfigurable ? (
+                  <div
+                    style={{
+                      border: "1px solid var(--border)",
+                      borderRadius: 10,
+                      padding: "10px 12px",
+                      marginTop: 4,
+                    }}
+                  >
+                    <div style={{ fontSize: 13, fontWeight: 700 }}>Permissions</div>
+                    <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
+                      {roleLabel}s already include all store permissions.
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      border: "1px solid var(--border)",
+                      borderRadius: 10,
+                      marginTop: 4,
+                      overflow: "hidden",
+                    }}
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={showPermissions}
+                      onClick={() => setShowPermissions((v) => !v)}
+                      style={{
+                        width: "100%",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        padding: "10px 12px",
+                        background: "transparent",
+                        border: "none",
+                        cursor: "pointer",
+                        textAlign: "left",
+                        color: "inherit",
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: 13, fontWeight: 700 }}>Extra Permissions</div>
+                        <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
+                          {extraCount > 0
+                            ? `Standard ${roleLabel} permissions + ${extraCount} extra`
+                            : `Standard ${roleLabel} permissions`}
+                        </div>
+                      </div>
+                      {showPermissions ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                    </button>
+
+                    {showPermissions && (
+                      <div
+                        style={{
+                          borderTop: "1px solid var(--border)",
+                          padding: "10px 12px",
+                          maxHeight: 280,
+                          overflowY: "auto",
+                          display: "grid",
+                          gap: 12,
+                        }}
+                      >
+                        {PERMISSION_GROUPS.map((group) => (
+                          <div key={group.title} style={{ display: "grid", gap: 6 }}>
+                            <div
+                              style={{
+                                fontSize: 11,
+                                fontWeight: 700,
+                                textTransform: "uppercase",
+                                letterSpacing: "0.05em",
+                                color: "var(--text-muted)",
+                              }}
+                            >
+                              {group.title}
+                            </div>
+                            {group.permissions.map((perm) => {
+                              const isRoleDefault = roleDefaults.includes(perm.key);
+                              return (
+                                <label
+                                  key={perm.key}
+                                  style={{
+                                    display: "flex",
+                                    alignItems: "flex-start",
+                                    gap: 8,
+                                    fontSize: 12,
+                                    cursor: isRoleDefault ? "default" : "pointer",
+                                  }}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    style={{ marginTop: 2 }}
+                                    checked={isRoleDefault || customPerms.includes(perm.key)}
+                                    disabled={isRoleDefault}
+                                    onChange={(e) =>
+                                      setCustomPerms((prev) =>
+                                        e.target.checked
+                                          ? [...prev, perm.key]
+                                          : prev.filter((p) => p !== perm.key)
+                                      )
+                                    }
+                                  />
+                                  <div style={{ display: "grid", gap: 1 }}>
+                                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                      <span style={{ fontWeight: 600 }}>{perm.label}</span>
+                                      {isRoleDefault && (
+                                        <span
+                                          className="badge badge-neutral"
+                                          style={{ fontSize: 10, padding: "1px 6px" }}
+                                        >
+                                          Included in role
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                                      {perm.description}
+                                    </span>
+                                  </div>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
+
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => {
+                      setEditingMember(null);
+                      setShowPermissions(false);
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button type="submit" className="btn btn-primary">
+                    Save
+                  </button>
+                </div>
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 8 }}>
-                <input
-                  className="input"
-                  type="number"
-                  step="0.01"
-                  placeholder="Salary Amount"
-                  value={salaryAmount}
-                  onChange={(e) => setSalaryAmount(e.target.value)}
-                />
-                <select className="select" value={salaryCycle} onChange={(e) => setSalaryCycle(e.target.value as typeof salaryCycle)}>
-                  <option value="monthly">Monthly</option>
-                  <option value="weekly">Weekly</option>
-                  <option value="daily">Daily</option>
-                </select>
-              </div>
-              <div style={{ fontSize: 13, fontWeight: 700, marginTop: 4 }}>Granular Permissions</div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, maxHeight: 200, overflowY: "auto" }}>
-                {ALL_PERMISSIONS.map((perm) => {
-                  const isRoleDefault = ROLE_DEFAULT_PERMISSIONS[editRole].includes(perm);
-                  return (
-                    <label key={perm} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
-                      <input
-                        type="checkbox"
-                        checked={isRoleDefault || customPerms.includes(perm)}
-                        disabled={isRoleDefault}
-                        onChange={(e) =>
-                          setCustomPerms((prev) =>
-                            e.target.checked ? [...prev, perm] : prev.filter((p) => p !== perm)
-                          )
-                        }
-                      />
-                      <span>{perm}</span>
-                      {isRoleDefault && (
-                        <span style={{ fontSize: 10, color: "var(--text-muted)" }}>(role)</span>
-                      )}
-                    </label>
-                  );
-                })}
-              </div>
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 8 }}>
-                <button type="button" className="btn btn-secondary" onClick={() => setEditingMember(null)}>
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary">
-                  Save
-                </button>
-              </div>
-            </div>
-          </form>
-        </div>
-      )}
+            </form>
+          </div>
+        );
+      })()}
     </div>
   );
 }

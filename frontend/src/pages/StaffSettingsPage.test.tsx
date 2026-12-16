@@ -130,21 +130,34 @@ describe("StaffSettingsPage", () => {
     expect(roleSelect.value).toBe("manager");
     expect(roleSelect.disabled).toBe(false);
 
-    const productWriteCheckbox = screen.getByLabelText(/product:write/i) as HTMLInputElement;
-    expect(productWriteCheckbox.checked).toBe(true);
-    expect(productWriteCheckbox.disabled).toBe(true);
+    // Managers already have all configurable permissions; raw keys and checkboxes are hidden
+    expect(screen.getByText("Managers already include all store permissions.")).toBeInTheDocument();
+    expect(screen.queryByText("product:write")).not.toBeInTheDocument();
 
     // Demote manager -> cashier
     fireEvent.change(roleSelect, { target: { value: "cashier" } });
     expect(roleSelect.value).toBe("cashier");
 
-    // Manager-only permission is now unchecked and enabled for custom override
-    expect(productWriteCheckbox.checked).toBe(false);
-    expect(productWriteCheckbox.disabled).toBe(false);
+    const toggleButton = screen.getByRole("button", { name: /Extra Permissions/i });
+    expect(toggleButton).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("Standard Cashier permissions")).toBeInTheDocument();
+
+    // Expand grouped permissions
+    fireEvent.click(toggleButton);
+    expect(toggleButton).toHaveAttribute("aria-expanded", "true");
+
+    const posCheckoutCheckbox = screen.getByLabelText(/POS Checkout/i) as HTMLInputElement;
+    expect(posCheckoutCheckbox.checked).toBe(true);
+    expect(posCheckoutCheckbox.disabled).toBe(true);
+
+    const manageProductsCheckbox = screen.getByLabelText(/Manage Products/i) as HTMLInputElement;
+    expect(manageProductsCheckbox.checked).toBe(false);
+    expect(manageProductsCheckbox.disabled).toBe(false);
 
     // Grant product:write as a custom override
-    fireEvent.click(productWriteCheckbox);
-    expect(productWriteCheckbox.checked).toBe(true);
+    fireEvent.click(manageProductsCheckbox);
+    expect(manageProductsCheckbox.checked).toBe(true);
+    expect(screen.getByText("Standard Cashier permissions + 1 extra")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
@@ -184,5 +197,53 @@ describe("StaffSettingsPage", () => {
     expect(roleSelect.value).toBe("owner");
     expect(roleSelect.disabled).toBe(true);
     expect(screen.getByText("At least one active owner is required.")).toBeInTheDocument();
+    expect(screen.getByText("Owners already include all store permissions.")).toBeInTheDocument();
+  });
+
+  it("shows existing extra permission count for cashier and displays checked items when expanded", async () => {
+    const cashierWithExtras = {
+      id: "member-cashier",
+      user_id: "user-cashier",
+      email: "cashier@shop.np",
+      full_name: "Store Cashier",
+      role: "cashier" as const,
+      is_active: true,
+      permissions: [
+        "product:read",
+        "pos:checkout",
+        "payment:verify",
+        "reports:read",
+        "parties:read",
+        "product:write",
+        "orders:manage",
+      ],
+      custom_permissions: ["product:write", "orders:manage"],
+      salary_amount: "15000.00",
+      salary_cycle: "monthly",
+      created_at: "2026-12-03T00:00:00Z",
+    };
+
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/stores/store-1/members" && !options?.method) {
+        return Promise.resolve([...sampleMembers, cashierWithExtras]);
+      }
+      return Promise.resolve([]);
+    });
+
+    renderStaffSettings();
+
+    const editButtons = await screen.findAllByRole("button", { name: /Edit Staff/i });
+    fireEvent.click(editButtons[2]);
+
+    expect(screen.getByText("Edit Store Cashier")).toBeInTheDocument();
+    const toggleButton = screen.getByRole("button", { name: /Extra Permissions/i });
+    expect(toggleButton).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("Standard Cashier permissions + 2 extra")).toBeInTheDocument();
+
+    fireEvent.click(toggleButton);
+    expect(toggleButton).toHaveAttribute("aria-expanded", "true");
+
+    expect((screen.getByLabelText(/Manage Products/i) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText(/Manage Orders/i) as HTMLInputElement).checked).toBe(true);
   });
 });
