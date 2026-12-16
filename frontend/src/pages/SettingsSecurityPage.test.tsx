@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SettingsSupportPage } from "./SettingsSupportPage";
+import { SettingsSecurityPage } from "./SettingsSecurityPage";
 
 const mockApiFetch = vi.fn();
 const mockRefreshSession = vi.fn();
@@ -12,7 +12,6 @@ const mockActiveStore = {
   theme_color: "#D81B60",
   currency_code: "NPR",
   role: "owner" as const,
-  support_email: "help@pasaley.np",
   store_photo_url: "https://example.com/logo.png",
   address: "Durbar Marg, Kathmandu",
   phone: "9801112222",
@@ -48,16 +47,11 @@ vi.mock("../api/client", async (importOriginal) => {
   };
 });
 
-describe("SettingsSupportPage store profile fields", () => {
+describe("SettingsSecurityPage store profile fields", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockRefreshSession.mockResolvedValue(undefined);
-    mockApiFetch.mockImplementation((path: string) => {
-      if (path.endsWith("/support/tickets")) {
-        return Promise.resolve([]);
-      }
-      return Promise.resolve({});
-    });
+    mockApiFetch.mockResolvedValue({});
   });
 
   afterEach(() => {
@@ -65,7 +59,7 @@ describe("SettingsSupportPage store profile fields", () => {
   });
 
   it("populates address, store phone, business category, and tax rate from activeStore", () => {
-    render(<SettingsSupportPage />);
+    render(<SettingsSecurityPage />);
 
     expect((screen.getByPlaceholderText("Business Category (e.g., Retail & Grocery)") as HTMLInputElement).value).toBe(
       "Retail & Grocery"
@@ -77,7 +71,7 @@ describe("SettingsSupportPage store profile fields", () => {
   });
 
   it("submits updated store profile fields and normalizes empty optional values to null", async () => {
-    render(<SettingsSupportPage />);
+    render(<SettingsSecurityPage />);
 
     fireEvent.change(screen.getByPlaceholderText("Business Category (e.g., Retail & Grocery)"), {
       target: { value: "Pharmacy" },
@@ -110,7 +104,6 @@ describe("SettingsSupportPage store profile fields", () => {
     expect(body).toEqual({
       name: "Pasaley Mart",
       theme_color: "#D81B60",
-      support_email: "help@pasaley.np",
       store_photo_url: "https://example.com/logo.png",
       currency_code: "NPR",
       address: null,
@@ -123,7 +116,7 @@ describe("SettingsSupportPage store profile fields", () => {
   });
 
   it("shows validation error and skips PATCH when tax rate is out of range", async () => {
-    render(<SettingsSupportPage />);
+    render(<SettingsSecurityPage />);
 
     fireEvent.change(screen.getByLabelText("Default Tax Rate (%)"), {
       target: { value: "120" },
@@ -134,5 +127,16 @@ describe("SettingsSupportPage store profile fields", () => {
     expect(await screen.findByText("Tax rate must be a number between 0 and 100.")).toBeInTheDocument();
     const patchCalls = mockApiFetch.mock.calls.filter((c) => c[0] === "/stores/store-1");
     expect(patchCalls).toHaveLength(0);
+  });
+
+  it("does not render Support & Issue Reporting or Support Email and never calls /support/tickets", () => {
+    render(<SettingsSecurityPage />);
+
+    expect(screen.getByRole("heading", { name: "Settings & Security" })).toBeInTheDocument();
+    expect(screen.queryByText(/Support & Issue Reporting/i)).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Support Email")).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Issue Subject")).not.toBeInTheDocument();
+    expect(mockApiFetch).not.toHaveBeenCalledWith(expect.stringContaining("/support/tickets"), expect.anything());
+    expect(mockApiFetch).not.toHaveBeenCalledWith(expect.stringContaining("/support/tickets"));
   });
 });

@@ -13,7 +13,6 @@ class StoreCreateRequest(BaseModel):
     address: str | None = Field(default=None, max_length=255)
     phone: str | None = Field(default=None, max_length=30)
     business_category: str | None = Field(default=None, max_length=100)
-    support_email: str | None = Field(default=None, max_length=255)
     store_photo_url: str | None = None
     setup_completed: bool = True
 
@@ -25,7 +24,6 @@ class StoreUpdateRequest(BaseModel):
     address: str | None = Field(default=None, max_length=255)
     phone: str | None = Field(default=None, max_length=30)
     business_category: str | None = Field(default=None, max_length=100)
-    support_email: str | None = Field(default=None, max_length=255)
     store_photo_url: str | None = None
     tax_rate: Decimal | None = Field(default=None, ge=0, le=100)
     is_tax_inclusive: bool | None = None
@@ -44,7 +42,6 @@ class StoreOut(BaseModel):
     workspace_type: str = "store"
     setup_completed: bool = True
     store_photo_url: str | None = None
-    support_email: str | None = None
     business_category: str | None = None
     tax_rate: Decimal = Decimal("0.00")
     is_tax_inclusive: bool = False

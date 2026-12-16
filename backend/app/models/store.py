@@ -34,7 +34,6 @@ class Store(Base):
     workspace_type: Mapped[str] = mapped_column(String(30), nullable=False, default="store")
     setup_completed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     store_photo_url: Mapped[str | None] = mapped_column(Text, nullable=True)
-    support_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     business_category: Mapped[str | None] = mapped_column(String(100), nullable=True)
     tax_rate: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0.00"))
     is_tax_inclusive: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

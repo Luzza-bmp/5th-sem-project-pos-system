@@ -292,7 +292,7 @@ The core schema contains **11 foundational tables** plus extended operational ta
 | `restock_batches` | AI restocking batch headers |
 | `restock_lines` | Individual items in restocking batches |
 
-Extended tables: `refresh_tokens`, `parties`, `ledger_categories`, `cash_accounts`, `financial_entries`, `stock_counts`, `audit_events`, `registered_devices`, `notification_items`, `notification_preferences`, and `support_tickets`.
+Extended tables: `refresh_tokens`, `parties`, `ledger_categories`, `cash_accounts`, `financial_entries`, `stock_counts`, `audit_events`, `registered_devices`, `notification_items`, and `notification_preferences`.
 
 ### PostgreSQL Roles & Row-Level Security (RLS)
 
@@ -302,7 +302,7 @@ Database security is enforced in PostgreSQL/Supabase using least-privilege roles
 - **`pasaley_provisioner`:** Restricted role for initial store provisioning.
 - **Security Functions:** `current_app_user_id()`, `has_store_role()`, `is_active_store_member()`, `provision_initial_store()`, and `rls_auto_enable()`.
 - **JWT-Verified Transaction Context:** FastAPI verifies the caller's JWT first, then sets the authenticated user ID in the database transaction via `set_rls_user_context()` in [`backend/app/dependencies.py`](backend/app/dependencies.py).
-- **RLS Coverage:** PostgreSQL Row-Level Security is enabled across all **22** application tables (11 core tables, `refresh_tokens`, and 10 extended store-scoped tables).
+- **RLS Coverage:** PostgreSQL Row-Level Security is enabled across all **21** application tables (11 core tables, `refresh_tokens`, and 9 extended store-scoped tables).
 - **Migrations:** Security and RLS policies are defined in [`6917bb725011_add_database_security_and_rls_policies.py`](backend/migrations/versions/6917bb725011_add_database_security_and_rls_policies.py) and extended through [`f3b9d2c1a4e5_sync_extended_schema_and_supabase_rls.py`](backend/migrations/versions/f3b9d2c1a4e5_sync_extended_schema_and_supabase_rls.py), with the current Alembic head at [`a1c4e9b2d7f0_add_tax_fields_to_stores_and_invoices.py`](backend/migrations/versions/a1c4e9b2d7f0_add_tax_fields_to_stores_and_invoices.py).
 
 ---
@@ -391,8 +391,8 @@ Database security is enforced in PostgreSQL/Supabase using least-privilege roles
             ├── AiRestockPage.tsx
             ├── ActivitySearchPage.tsx
             ├── SyncDevicesPage.tsx
-            ├── SettingsSupportPage.tsx
-            └── SettingsSupportPage.test.tsx
+            ├── SettingsSecurityPage.tsx
+            └── SettingsSecurityPage.test.tsx
 ```
 
 ---
@@ -412,7 +412,7 @@ Full interactive Swagger UI docs are available at **http://localhost:8000/docs**
 | Reports | `/api/v1/stores/{id}/reports` | Tax-aware store KPI summary & daily analytics |
 | Parties | `/api/v1/stores/{id}/parties` | Manage customers, suppliers & balances |
 | Accounting | `/api/v1/stores/{id}/accounting` | Ledger categories, cash/bank accounts, entries, financial statements |
-| Operations | `/api/v1/stores/{id}` | Global `/search`, `/audit`, `/devices`, `/notifications`, `/support/tickets` |
+| Operations | `/api/v1/stores/{id}` | Global `/search`, `/audit`, `/devices`, `/notifications` |
 
 ---
 
@@ -433,7 +433,7 @@ Full interactive Swagger UI docs are available at **http://localhost:8000/docs**
 | AI Restock | `/ai-restock` | Natural-language restock parser, approval UI & AI assistant |
 | Activity & Search | `/activity` | Audit trail & store search |
 | Sync & Devices | `/sync` | Registered POS devices & sync status |
-| Settings & Support | `/settings` | Full store profile, tax rate/inclusive mode, theme, notification preferences & support tickets |
+| Settings & Security | `/settings` | Full store profile, tax rate/inclusive mode, theme, PIN application lock & password management |
 
 ---
 

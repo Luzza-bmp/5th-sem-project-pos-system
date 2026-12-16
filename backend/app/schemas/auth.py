@@ -68,7 +68,6 @@ class StoreMembershipSummary(BaseModel):
     workspace_type: str = "store"
     setup_completed: bool = True
     store_photo_url: str | None = None
-    support_email: str | None = None
     address: str | None = None
     phone: str | None = None
     business_category: str | None = None

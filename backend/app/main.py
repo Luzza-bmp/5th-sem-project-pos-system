@@ -24,7 +24,6 @@ def _sync_sqlite_columns() -> None:
         ("stores", "workspace_type", "VARCHAR(30) NOT NULL DEFAULT 'store'"),
         ("stores", "setup_completed", "BOOLEAN NOT NULL DEFAULT 1"),
         ("stores", "store_photo_url", "TEXT"),
-        ("stores", "support_email", "VARCHAR(255)"),
         ("stores", "business_category", "VARCHAR(100)"),
         ("stores", "tax_rate", "NUMERIC(5,2) NOT NULL DEFAULT 0.00"),
         ("stores", "is_tax_inclusive", "BOOLEAN NOT NULL DEFAULT 0"),

@@ -15,12 +15,11 @@ from app.models.operations import (
     NotificationItem,
     NotificationPreference,
     RegisteredDevice,
-    SupportTicket,
 )
 from app.models.party import Party
 from app.models.product import Product
 
-router = APIRouter(prefix="/stores/{store_id}", tags=["Operations, Audit, Sync & Support"])
+router = APIRouter(prefix="/stores/{store_id}", tags=["Operations, Audit & Sync"])
 
 
 class AuditEventOut(BaseModel):
@@ -67,22 +66,6 @@ class NotificationPrefUpdate(BaseModel):
     in_app_enabled: bool
     email_enabled: bool
     sound_enabled: bool
-
-
-class SupportTicketCreate(BaseModel):
-    subject: str = Field(min_length=3, max_length=200)
-    category: Literal["bug", "billing", "feature", "other"] = "bug"
-    description: str = Field(min_length=5, max_length=2000)
-
-
-class SupportTicketOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-    id: uuid.UUID
-    subject: str
-    category: str
-    description: str
-    status: str
-    created_at: datetime
 
 
 @router.get("/search")
@@ -257,35 +240,3 @@ def update_notification_preferences(
     pref.sound_enabled = payload.sound_enabled
     db.commit()
     return payload
-
-
-@router.get("/support/tickets", response_model=list[SupportTicketOut])
-def list_support_tickets(
-    ctx: StoreContext = Depends(require_permission("reports:read")),
-    db: Session = Depends(get_db),
-):
-    return (
-        db.query(SupportTicket)
-        .filter(SupportTicket.store_id == ctx.store.id)
-        .order_by(SupportTicket.created_at.desc())
-        .all()
-    )
-
-
-@router.post("/support/tickets", response_model=SupportTicketOut, status_code=status.HTTP_201_CREATED)
-def create_support_ticket(
-    payload: SupportTicketCreate,
-    ctx: StoreContext = Depends(require_permission("reports:read")),
-    db: Session = Depends(get_db),
-):
-    ticket = SupportTicket(
-        store_id=ctx.store.id,
-        user_id=ctx.user.id,
-        subject=payload.subject.strip(),
-        category=payload.category,
-        description=payload.description.strip(),
-    )
-    db.add(ticket)
-    db.commit()
-    db.refresh(ticket)
-    return ticket

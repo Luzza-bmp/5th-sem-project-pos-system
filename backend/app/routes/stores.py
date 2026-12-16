@@ -69,7 +69,6 @@ def list_my_stores(user: User = Depends(get_current_user), db: Session = Depends
             workspace_type=store.workspace_type,
             setup_completed=store.setup_completed,
             store_photo_url=store.store_photo_url,
-            support_email=store.support_email,
             address=store.address,
             phone=store.phone,
             business_category=store.business_category,
@@ -98,7 +97,6 @@ def create_store(
             address=payload.address,
             phone=payload.phone,
             business_category=payload.business_category,
-            support_email=payload.support_email,
             store_photo_url=payload.store_photo_url,
             setup_completed=payload.setup_completed,
         )
@@ -145,7 +143,7 @@ def update_store(
         store.theme_color = payload.theme_color.upper()
     if payload.currency_code is not None:
         store.currency_code = payload.currency_code.upper()
-    for nullable_field in ("address", "phone", "business_category", "support_email", "store_photo_url"):
+    for nullable_field in ("address", "phone", "business_category", "store_photo_url"):
         if nullable_field in fields_set:
             val = getattr(payload, nullable_field)
             setattr(store, nullable_field, (val.strip() or None) if isinstance(val, str) else None)
@@ -365,7 +363,6 @@ def accept_invite(
         workspace_type=store.workspace_type,
         setup_completed=store.setup_completed,
         store_photo_url=store.store_photo_url,
-        support_email=store.support_email,
         address=store.address,
         phone=store.phone,
         business_category=store.business_category,

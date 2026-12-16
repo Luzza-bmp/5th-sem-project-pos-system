@@ -138,10 +138,3 @@ def test_extended_pos_accounting_reports_and_operations_flow(client):
     )
     assert dev.status_code == 201
     assert client.post(f"/api/v1/stores/{store_id}/devices/{dev.json()['id']}/sync", headers=headers).status_code == 200
-
-    ticket = client.post(
-        f"/api/v1/stores/{store_id}/support/tickets",
-        headers=headers,
-        json={"subject": "Printer setup", "category": "other", "description": "Need thermal printer help"},
-    )
-    assert ticket.status_code == 201

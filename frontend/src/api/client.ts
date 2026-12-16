@@ -19,7 +19,6 @@ export interface StoreSummary {
   workspace_type?: string;
   setup_completed?: boolean;
   store_photo_url?: string | null;
-  support_email?: string | null;
   address?: string | null;
   phone?: string | null;
   business_category?: string | null;
@@ -272,15 +271,6 @@ export interface NotificationPreferences {
   in_app_enabled: boolean;
   email_enabled: boolean;
   sound_enabled: boolean;
-}
-
-export interface SupportTicket {
-  id: string;
-  subject: string;
-  category: string;
-  description: string;
-  status: string;
-  created_at: string;
 }
 
 export function hasPermission(store: StoreSummary | null, perm: string): boolean {

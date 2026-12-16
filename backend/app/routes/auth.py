@@ -101,7 +101,6 @@ def _user_store_summaries(db: Session, user: User) -> list[StoreMembershipSummar
             workspace_type=store.workspace_type,
             setup_completed=store.setup_completed,
             store_photo_url=store.store_photo_url,
-            support_email=store.support_email,
             address=store.address,
             phone=store.phone,
             business_category=store.business_category,

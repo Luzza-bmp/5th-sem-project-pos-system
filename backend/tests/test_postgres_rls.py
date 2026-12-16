@@ -37,7 +37,6 @@ EXPECTED_RLS_TABLES = (
     "registered_devices",
     "notification_items",
     "notification_preferences",
-    "support_tickets",
 )
 
 

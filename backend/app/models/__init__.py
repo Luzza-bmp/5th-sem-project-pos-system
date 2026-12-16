@@ -19,7 +19,6 @@ from app.models.operations import (
     RegisteredDevice,
     NotificationItem,
     NotificationPreference,
-    SupportTicket,
 )
 
 
@@ -45,5 +44,4 @@ __all__ = [
     "RegisteredDevice",
     "NotificationItem",
     "NotificationPreference",
-    "SupportTicket",
 ]

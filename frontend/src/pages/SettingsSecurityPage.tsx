@@ -1,16 +1,15 @@
-import { KeyRound, LifeBuoy, Lock, Mail, Palette, Save, Store as StoreIcon } from "lucide-react";
+import { KeyRound, Lock, Palette, Save, Store as StoreIcon } from "lucide-react";
 import { useEffect, useState } from "react";
-import { apiFetch, SupportTicket } from "../api/client";
+import { apiFetch } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { THEME_PRESETS, applyThemeColor } from "../utils/theme";
 
 const COLOR_PRESETS = THEME_PRESETS.map((p) => p.value);
 
-export function SettingsSupportPage() {
+export function SettingsSecurityPage() {
   const { user, activeStore, refreshSession, lockApp } = useAuth();
   const [storeName, setStoreName] = useState(activeStore?.store_name || "");
   const [themeColor, setThemeColor] = useState(activeStore?.theme_color || "#D81B60");
-  const [supportEmail, setSupportEmail] = useState(activeStore?.support_email || "support@pasaley.np");
   const [storePhotoUrl, setStorePhotoUrl] = useState(activeStore?.store_photo_url || "");
   const [currencyCode, setCurrencyCode] = useState(activeStore?.currency_code || "NPR");
   const [address, setAddress] = useState(activeStore?.address || "");
@@ -28,21 +27,13 @@ export function SettingsSupportPage() {
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
 
-  const [tickets, setTickets] = useState<SupportTicket[]>([]);
-  const [ticketSubject, setTicketSubject] = useState("");
-  const [ticketCategory, setTicketCategory] = useState<"bug" | "billing" | "feature" | "other">("bug");
-  const [ticketDesc, setTicketDesc] = useState("");
-
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  const storeId = activeStore?.store_id;
 
   useEffect(() => {
     if (!activeStore) return;
     setStoreName(activeStore.store_name);
     setThemeColor(activeStore.theme_color);
-    setSupportEmail(activeStore.support_email || "support@pasaley.np");
     setStorePhotoUrl(activeStore.store_photo_url || "");
     setCurrencyCode(activeStore.currency_code);
     setAddress(activeStore.address || "");
@@ -58,13 +49,6 @@ export function SettingsSupportPage() {
       applyThemeColor(activeStore?.theme_color);
     };
   }, [themeColor, activeStore?.theme_color]);
-
-  useEffect(() => {
-    if (!storeId) return;
-    apiFetch<SupportTicket[]>(`/stores/${storeId}/support/tickets`)
-      .then(setTickets)
-      .catch(() => {});
-  }, [storeId]);
 
   if (!activeStore || !user) return null;
 
@@ -84,7 +68,6 @@ export function SettingsSupportPage() {
         body: JSON.stringify({
           name: storeName,
           theme_color: themeColor,
-          support_email: supportEmail.trim() || null,
           store_photo_url: storePhotoUrl.trim() || null,
           currency_code: currencyCode,
           address: address.trim() || null,
@@ -167,34 +150,12 @@ export function SettingsSupportPage() {
     }
   };
 
-  const handleSubmitTicket = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setMessage(null);
-    try {
-      const created = await apiFetch<SupportTicket>(`/stores/${activeStore.store_id}/support/tickets`, {
-        method: "POST",
-        body: JSON.stringify({
-          subject: ticketSubject,
-          category: ticketCategory,
-          description: ticketDesc,
-        }),
-      });
-      setTickets((prev) => [created, ...prev]);
-      setTicketSubject("");
-      setTicketDesc("");
-      setMessage("Issue report submitted to support.");
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  };
-
   return (
     <div style={{ display: "grid", gap: 18 }}>
       <div>
-        <h2 style={{ margin: 0 }}>Settings, Security & Support</h2>
+        <h2 style={{ margin: 0 }}>Settings & Security</h2>
         <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
-          Store settings, photo & color preferences, PIN application lock, support email, and issue reporting.
+          Store settings, photo & color preferences, PIN application lock, and password management.
         </div>
       </div>
 
@@ -236,14 +197,11 @@ export function SettingsSupportPage() {
             Default tax rate (%) is automatically applied to sales at POS checkout (can be overridden per cart).
           </div>
           <input className="input" placeholder="Store Photo URL (https://...)" value={storePhotoUrl} onChange={(e) => setStorePhotoUrl(e.target.value)} />
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 110px", gap: 8 }}>
-            <input className="input" placeholder="Support Email" value={supportEmail} onChange={(e) => setSupportEmail(e.target.value)} />
-            <select className="select" value={currencyCode} onChange={(e) => setCurrencyCode(e.target.value)}>
-              <option value="NPR">NPR</option>
-              <option value="USD">USD</option>
-              <option value="INR">INR</option>
-            </select>
-          </div>
+          <select className="select" value={currencyCode} onChange={(e) => setCurrencyCode(e.target.value)}>
+            <option value="NPR">NPR</option>
+            <option value="USD">USD</option>
+            <option value="INR">INR</option>
+          </select>
 
           <div style={{ fontSize: 13, fontWeight: 600, display: "flex", alignItems: "center", gap: 6, marginTop: 4 }}>
             <Palette size={15} /> Color Preference
@@ -347,60 +305,6 @@ export function SettingsSupportPage() {
             </button>
           </form>
         </div>
-      </div>
-
-      <div className="card" style={{ padding: 18 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
-          <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
-            <LifeBuoy size={17} /> Support & Issue Reporting
-          </div>
-          <a href={`mailto:${supportEmail}`} className="btn btn-secondary" style={{ textDecoration: "none", fontSize: 13 }}>
-            <Mail size={14} /> Email {supportEmail}
-          </a>
-        </div>
-
-        <form style={{ display: "grid", gap: 10, marginBottom: 16 }} onSubmit={handleSubmitTicket}>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 160px", gap: 10 }}>
-            <input
-              className="input"
-              placeholder="Issue Subject"
-              value={ticketSubject}
-              onChange={(e) => setTicketSubject(e.target.value)}
-              required
-            />
-            <select className="select" value={ticketCategory} onChange={(e) => setTicketCategory(e.target.value as typeof ticketCategory)}>
-              <option value="bug">Bug Report</option>
-              <option value="billing">Billing</option>
-              <option value="feature">Feature Request</option>
-              <option value="other">Other</option>
-            </select>
-          </div>
-          <textarea
-            className="input"
-            rows={3}
-            placeholder="Describe the issue..."
-            value={ticketDesc}
-            onChange={(e) => setTicketDesc(e.target.value)}
-            required
-          />
-          <button className="btn btn-primary" type="submit" style={{ width: "fit-content" }}>
-            Submit Issue Report
-          </button>
-        </form>
-
-        {tickets.length > 0 && (
-          <div style={{ display: "grid", gap: 8 }}>
-            {tickets.map((t) => (
-              <div key={t.id} style={{ padding: 10, border: "1px solid var(--border)", borderRadius: 10, fontSize: 13 }}>
-                <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <strong>{t.subject}</strong>
-                  <span className="badge badge-info">{t.status}</span>
-                </div>
-                <div style={{ color: "var(--text-muted)", marginTop: 4 }}>{t.description}</div>
-              </div>
-            ))}
-          </div>
-        )}
       </div>
     </div>
   );

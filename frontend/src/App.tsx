@@ -32,7 +32,7 @@ import { InvoicesReportsPage } from "./pages/InvoicesReportsPage";
 import { OrdersHistoryPage } from "./pages/OrdersHistoryPage";
 import { PartiesPage } from "./pages/PartiesPage";
 import { PosCheckoutPage } from "./pages/PosCheckoutPage";
-import { SettingsSupportPage } from "./pages/SettingsSupportPage";
+import { SettingsSecurityPage } from "./pages/SettingsSecurityPage";
 import { StaffSettingsPage } from "./pages/StaffSettingsPage";
 import { StockOperationsPage } from "./pages/StockOperationsPage";
 import { SyncDevicesPage } from "./pages/SyncDevicesPage";
@@ -222,7 +222,7 @@ function AppShell() {
             <Wifi size={17} /> Sync & Devices
           </NavLink>
           <NavLink to="/settings" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
-            <Settings size={17} /> Settings & Support
+            <Settings size={17} /> Settings & Security
           </NavLink>
         </nav>
 
@@ -405,7 +405,7 @@ function AppShell() {
             <Route path="/ai-restock" element={<AiRestockPage />} />
             <Route path="/activity" element={<ActivitySearchPage />} />
             <Route path="/sync" element={<SyncDevicesPage />} />
-            <Route path="/settings" element={<SettingsSupportPage />} />
+            <Route path="/settings" element={<SettingsSecurityPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </main>

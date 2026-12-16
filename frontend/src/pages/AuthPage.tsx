@@ -35,7 +35,6 @@ const storeSchema = z.object({
   currency_code: z.string().min(3).max(8),
   address: z.string().optional(),
   phone: z.string().optional(),
-  support_email: z.string().optional(),
   theme_color: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
 });
 
@@ -254,7 +253,6 @@ export function AuthPage() {
                 ))}
               </select>
             </div>
-            <input className="input" placeholder="Support Email (optional)" {...storeForm.register("support_email")} />
             <button className="btn btn-primary" type="submit" disabled={busy}>
               Create Store & Start POS
             </button>
