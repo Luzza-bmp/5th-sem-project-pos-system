@@ -55,7 +55,7 @@ Pasaley provides a centralized cloud POS platform built around three core princi
 |---|---|
 | Multi-tenant store registration & full store profile settings (phone, address, tax rate, tax-inclusive mode, theme defaulting to pink, currency, photo URL) | ✅ |
 | Operational Dashboard (`/dashboard` KPIs, daily analytics, low-stock alerts, payment breakdown & quick actions) | ✅ |
-| JWT auth (register, login, `HttpOnly` refresh cookie rotation, logout, change password, PIN lock, dev-gated verification codes & production config guard) | ✅ |
+| JWT auth (register, login, `HttpOnly` refresh cookie rotation, logout, change password, PIN lock & production config guard) | ✅ |
 | Role-based access control (`owner` / `manager` / `cashier`) + custom permissions | ✅ |
 | Staff invite token system, member management & role assignment edit modal (with permission sync & last-owner guard) | ✅ |
 | Product & inventory management (edit modal gated by `product:write`, archive/restore lifecycle, conditional permanent delete with `409 Conflict` guard, variants, CSV import) + physical stock counts | ✅ |
@@ -280,7 +280,7 @@ The core schema contains **11 foundational tables** plus extended operational ta
 
 | Core Table | Purpose |
 |---|---|
-| `users` | User accounts, password hashes, PIN lock & verification fields |
+| `users` | User accounts, password hashes & PIN lock fields |
 | `stores` | Registered stores, theme, currency, tax rate, `is_tax_inclusive` & workspace settings |
 | `members` | Connects users to stores with roles & custom permissions |
 | `invites` | Store staff invitation tokens |
@@ -403,7 +403,7 @@ Full interactive Swagger UI docs are available at **http://localhost:8000/docs**
 
 | Route Group | Base Prefix | Capabilities |
 |---|---|---|
-| Auth | `/api/v1/auth` | Register, login, refresh, logout, `/me`, password change, email verification, profile, PIN lock |
+| Auth | `/api/v1/auth` | Register, login, refresh, logout, `/me`, password change, profile, PIN lock |
 | Stores & Staff | `/api/v1/stores` | Create/list/update stores, list/update members, create & accept invites |
 | Products & Stock | `/api/v1/stores/{id}/products` | List/create/update/archive/restore/delete products, manual stock adjustments, enriched stock movement history |
 | POS Invoices | `/api/v1/stores/{id}/invoices` | Create/list/get/update/finalize/void/return invoices with store/per-cart tax & inclusive mode |
@@ -498,7 +498,7 @@ Configure these in `backend/.env` (see `.env.example` for the starter template):
 | Variable | Default | Description |
 |---|---|---|
 | `APP_ENV` | `development` | Runtime environment (`production` enforces 32+ char `JWT_SECRET_KEY`, `DEBUG=false`, and `PAYMENT_ALLOW_SANDBOX_SIMULATION=false`) |
-| `DEBUG` | `true` | Enables debug mode and exposes dev email verification codes when `true` |
+| `DEBUG` | `true` | Enables debug mode when `true` (must be `false` in production) |
 | `DATABASE_URL` | `sqlite:///.../pasaley_dev.db` | Runtime DB URL (`pasaley_app` for PostgreSQL/Supabase) |
 | `MIGRATION_DATABASE_URL` | *(none)* | Privileged PostgreSQL URL used by Alembic migrations |
 | `JWT_SECRET_KEY` | *(dev default)* | Secret key for signing JWT tokens (change in production) |

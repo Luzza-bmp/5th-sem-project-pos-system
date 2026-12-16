@@ -141,6 +141,7 @@ This applies the 6 version-controlled migrations in order:
 - `a1c4e9b2d7f0` — Tax fields on `stores` (`is_tax_inclusive`) and `invoices` (`tax_rate`, `tax_amount`, `is_tax_inclusive`).
 - `c2e7a9d4b1f8` — Remove `support_tickets` table (and its RLS policies) and drop `stores.support_email`.
 - `d4f8b2e6a9c1` — Fix `public.shares_store_with_user` and `members_select_active_members` so `owner`/`manager` can view inactive staff, and add `DELETE` grant + `members_delete_owners` RLS policy on `public.members`.
+- `b7e3c1a8d5f2` — Remove `email_verified` and `verification_code` columns from `users`.
 
 Do not manually create the application tables. Alembic manages the database schema.
 
@@ -156,7 +157,7 @@ FROM alembic_version;
 The expected current migration revision is:
 
 ```text
-d4f8b2e6a9c1
+b7e3c1a8d5f2
 ```
 
 Verify Row Level Security across all 21 application tables:

@@ -3,7 +3,7 @@ def _auth_headers(token: str) -> dict[str, str]:
 
 
 def test_extended_pos_accounting_reports_and_operations_flow(client):
-    # 1. Register + Email Verification + PIN Lock + Store Setup
+    # 1. Register + PIN Lock + Store Setup
     reg = client.post(
         "/api/v1/auth/register",
         json={"email": "owner2@pasaley.np", "full_name": "Owner Two", "password": "StrongPassword123"},
@@ -11,14 +11,6 @@ def test_extended_pos_accounting_reports_and_operations_flow(client):
     assert reg.status_code == 201
     token = reg.json()["access_token"]
     headers = _auth_headers(token)
-
-    resend = client.post("/api/v1/auth/resend-verification", headers=headers)
-    assert resend.status_code == 200
-    code = resend.json()["dev_code"]
-
-    verify_email = client.post("/api/v1/auth/verify-email", headers=headers, json={"code": code})
-    assert verify_email.status_code == 200
-    assert verify_email.json()["email_verified"] is True
 
     pin_res = client.post("/api/v1/auth/pin", headers=headers, json={"pin": "4321", "app_lock_enabled": True})
     assert pin_res.status_code == 200

@@ -4,7 +4,6 @@ export interface User {
   full_name: string;
   phone?: string | null;
   is_active: boolean;
-  email_verified?: boolean;
   app_lock_enabled?: boolean;
   last_login_at?: string | null;
   created_at: string;

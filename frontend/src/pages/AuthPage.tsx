@@ -43,8 +43,6 @@ export function AuthPage() {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [error, setError] = useState<string | null>(null);
   const [inviteToken, setInviteToken] = useState("");
-  const [verifyCode, setVerifyCode] = useState("");
-  const [verifyMessage, setVerifyMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [guestTheme, setGuestTheme] = useState<string>(() => getStoredGuestThemeColor());
 
@@ -126,43 +124,6 @@ export function AuthPage() {
     }
   };
 
-  const handleSendVerify = async () => {
-    setError(null);
-    setBusy(true);
-    try {
-      const res = await apiFetch<{ message: string; dev_code?: string }>("/auth/resend-verification", {
-        method: "POST",
-      });
-      setVerifyMessage(
-        res.dev_code
-          ? `Code sent to ${user?.email} (Dev code: ${res.dev_code} or 123456)`
-          : `Code sent to ${user?.email}`
-      );
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleConfirmVerify = async () => {
-    if (!verifyCode.trim()) return;
-    setError(null);
-    setBusy(true);
-    try {
-      await apiFetch("/auth/verify-email", {
-        method: "POST",
-        body: JSON.stringify({ code: verifyCode.trim() }),
-      });
-      setVerifyMessage("Email verified!");
-      await refreshSession();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleAcceptInvite = async () => {
     if (!inviteToken.trim()) return;
     setError(null);
@@ -200,27 +161,6 @@ export function AuthPage() {
           {error && (
             <div className="badge badge-danger" style={{ width: "100%", padding: "10px 12px", borderRadius: 10, marginBottom: 14 }}>
               {error}
-            </div>
-          )}
-
-          {user.email_verified === false && (
-            <div style={{ background: "var(--primary-soft)", padding: 12, borderRadius: 10, marginBottom: 16 }}>
-              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Verify Your Email</div>
-              <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
-                <input
-                  className="input"
-                  placeholder="6-digit code (or 123456)"
-                  value={verifyCode}
-                  onChange={(e) => setVerifyCode(e.target.value)}
-                />
-                <button className="btn btn-primary" type="button" onClick={handleConfirmVerify} disabled={busy}>
-                  Verify
-                </button>
-                <button className="btn btn-secondary" type="button" onClick={handleSendVerify} disabled={busy}>
-                  Send
-                </button>
-              </div>
-              {verifyMessage && <small style={{ color: "var(--text-muted)" }}>{verifyMessage}</small>}
             </div>
           )}
 

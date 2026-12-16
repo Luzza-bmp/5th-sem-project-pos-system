@@ -144,28 +144,19 @@ def test_httponly_cookie_refresh_rotation_and_logout(client):
     assert after_logout.status_code == 401
 
 
-def test_verification_code_gating_in_debug_and_production(client, monkeypatch):
-    from app.config import Settings
-
+def test_register_omits_email_verification_and_endpoints_removed(client):
     reg = client.post(
         "/api/v1/auth/register",
-        json={"email": "verify@pasaley.np", "full_name": "Verify User", "password": "Password123"},
+        json={"email": "direct@pasaley.np", "full_name": "Direct User", "password": "Password123"},
     )
     assert reg.status_code == 201
+    user = reg.json()["user"]
+    assert "email_verified" not in user
+    assert "verification_code" not in user
+
     headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
-
-    debug_resend = client.post("/api/v1/auth/resend-verification", headers=headers)
-    assert debug_resend.status_code == 200
-    dev_code = debug_resend.json().get("dev_code")
-    assert dev_code is not None and len(dev_code) == 6 and dev_code.isdigit()
-
-    monkeypatch.setattr("app.routes.auth.get_settings", lambda: Settings(debug=False))
-    prod_resend = client.post("/api/v1/auth/resend-verification", headers=headers)
-    assert prod_resend.status_code == 200
-    assert "dev_code" not in prod_resend.json()
-
-    bypass_attempt = client.post("/api/v1/auth/verify-email", headers=headers, json={"code": "123456"})
-    assert bypass_attempt.status_code == 400
+    assert client.post("/api/v1/auth/resend-verification", headers=headers).status_code == 404
+    assert client.post("/api/v1/auth/verify-email", headers=headers, json={"code": "123456"}).status_code == 404
 
 
 def test_production_config_rejects_unsafe_defaults():

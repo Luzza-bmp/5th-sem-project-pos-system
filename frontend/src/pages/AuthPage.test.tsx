@@ -7,7 +7,7 @@ const mockApiFetch = vi.fn();
 const mockRefreshSession = vi.fn();
 
 const mockAuthState: {
-  user: { id: string; email: string; full_name: string; email_verified?: boolean } | null;
+  user: { id: string; email: string; full_name: string } | null;
 } = {
   user: null,
 };
@@ -89,7 +89,6 @@ describe("AuthPage", () => {
       id: "user-1",
       email: "owner@pasaley.np",
       full_name: "Store Owner",
-      email_verified: true,
     };
 
     render(<AuthPage />);
@@ -121,5 +120,20 @@ describe("AuthPage", () => {
     expect(body.theme_color).toBe("#2E7D32");
     expect(body.name).toBe("Green Mart");
     expect(mockRefreshSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not render email verification UI or call verification endpoints during onboarding", () => {
+    mockAuthState.user = {
+      id: "user-2",
+      email: "newuser@pasaley.np",
+      full_name: "New User",
+    };
+
+    render(<AuthPage />);
+
+    expect(screen.queryByText("Verify Your Email")).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("6-digit code (or 123456)")).not.toBeInTheDocument();
+    expect(mockApiFetch).not.toHaveBeenCalledWith("/auth/resend-verification", expect.anything());
+    expect(mockApiFetch).not.toHaveBeenCalledWith("/auth/verify-email", expect.anything());
   });
 });

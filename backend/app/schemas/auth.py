@@ -53,7 +53,6 @@ class UserOut(BaseModel):
     full_name: str
     phone: str | None = None
     is_active: bool
-    email_verified: bool = True
     app_lock_enabled: bool = False
     last_login_at: datetime | None = None
     created_at: datetime
@@ -74,10 +73,6 @@ class StoreMembershipSummary(BaseModel):
     tax_rate: Decimal = Decimal("0.00")
     is_tax_inclusive: bool = False
     permissions: list[str] = []
-
-
-class EmailVerifyRequest(BaseModel):
-    code: str = Field(min_length=4, max_length=16)
 
 
 class PinSetupRequest(BaseModel):

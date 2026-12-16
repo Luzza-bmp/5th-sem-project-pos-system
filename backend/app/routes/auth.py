@@ -1,5 +1,4 @@
 import json
-import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -17,7 +16,6 @@ from app.models.user import User
 from app.schemas.auth import (
     AuthResponse,
     ChangePasswordRequest,
-    EmailVerifyRequest,
     LoginRequest,
     PinSetupRequest,
     PinVerifyRequest,
@@ -38,10 +36,6 @@ from app.security import (
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 REFRESH_COOKIE_NAME = "pasaley_refresh_token"
-
-
-def _generate_verification_code() -> str:
-    return f"{secrets.randbelow(900000) + 100000}"
 
 
 def _refresh_cookie_path() -> str:
@@ -181,8 +175,6 @@ def register(payload: RegisterRequest, response: Response, db: Session = Depends
         email=email,
         full_name=payload.full_name.strip(),
         password_hash=hash_password(payload.password),
-        email_verified=False,
-        verification_code=_generate_verification_code(),
         last_login_at=datetime.now(timezone.utc),
     )
     db.add(user)
@@ -314,36 +306,6 @@ def change_password(
 @router.get("/me", response_model=AuthResponse)
 def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> AuthResponse:
     return _issue_auth_response(db, user, include_refresh=False)
-
-
-@router.post("/resend-verification")
-def resend_verification(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    code = _generate_verification_code()
-    user.verification_code = code
-    db.commit()
-    body: dict[str, str] = {"message": "Verification code sent"}
-    if get_settings().debug:
-        body["dev_code"] = code
-    return body
-
-
-@router.post("/verify-email", response_model=UserOut)
-def verify_email(
-    payload: EmailVerifyRequest,
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> UserOut:
-    code = payload.code.strip()
-    is_debug_bypass = get_settings().debug and code == "123456"
-    if not is_debug_bypass and (
-        not user.verification_code or not secrets.compare_digest(user.verification_code, code)
-    ):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid verification code")
-    user.email_verified = True
-    user.verification_code = None
-    db.commit()
-    db.refresh(user)
-    return UserOut.model_validate(user)
 
 
 @router.patch("/profile", response_model=UserOut)

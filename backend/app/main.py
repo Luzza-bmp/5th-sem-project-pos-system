@@ -15,8 +15,6 @@ settings = get_settings()
 def _sync_sqlite_columns() -> None:
     """Add new nullable/defaulted columns to existing SQLite tables in dev mode."""
     alterations = [
-        ("users", "email_verified", "BOOLEAN NOT NULL DEFAULT 1"),
-        ("users", "verification_code", "VARCHAR(16)"),
         ("users", "phone", "VARCHAR(30)"),
         ("users", "pin_hash", "VARCHAR(255)"),
         ("users", "app_lock_enabled", "BOOLEAN NOT NULL DEFAULT 0"),
