@@ -1,6 +1,6 @@
 # Pasaley — Multi-Tenant Cloud POS System
 
-<img src="https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white" /> <img src="https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black" /> <img src="https://img.shields.io/badge/TypeScript-5.6-3178C6?style=flat-square&logo=typescript&logoColor=white" /> <img src="https://img.shields.io/badge/PostgreSQL%20%2F%20SQLite-ready-blue?style=flat-square" /> <img src="https://img.shields.io/badge/tests-66%20passing-brightgreen?style=flat-square" />
+<img src="https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white" /> <img src="https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black" /> <img src="https://img.shields.io/badge/TypeScript-5.6-3178C6?style=flat-square&logo=typescript&logoColor=white" /> <img src="https://img.shields.io/badge/PostgreSQL%20%2F%20SQLite-ready-blue?style=flat-square" /> <img src="https://img.shields.io/badge/tests-79%20passing-brightgreen?style=flat-square" />
 
 > **5th Semester Project** — Multi-tenant Point-of-Sale (POS) system with store isolation, PostgreSQL Row-Level Security (RLS), eSewa/Khalti QR payment verification, Groq AI–assisted inventory restocking, and full cross-platform local setup for **Windows, macOS, and Linux**.  
 > **Branch:** `Dhunju` · **Database Guide:** [database_setup.md](database_setup.md)
@@ -57,7 +57,7 @@ Pasaley provides a centralized cloud POS platform built around three core princi
 | Operational Dashboard (`/dashboard` KPIs, daily analytics, low-stock alerts, payment breakdown & quick actions) | ✅ |
 | JWT auth (register, login, `HttpOnly` refresh cookie rotation, logout, change password, PIN lock & production config guard) | ✅ |
 | Role-based access control (`owner` / `manager` / `cashier`) + custom permissions | ✅ |
-| Staff invite token system, member management & role assignment edit modal (with permission sync & last-owner guard) | ✅ |
+| Staff invite token system, member management & role assignment edit modal (grouped granular permissions, disable/re-enable, owner guard & permanent member removal) | ✅ |
 | Product & inventory management (edit modal gated by `product:write`, archive/restore lifecycle, conditional permanent delete with `409 Conflict` guard, variants, CSV import) + physical stock counts | ✅ |
 | Enriched stock movement history API & Stock Operations UI tab + activity audit ledgers | ✅ |
 | POS checkout with server-side totals, store/per-cart tax calculation (exclusive & inclusive modes), tax-aware receipts & reports, analytics cache invalidation, manager/owner-only price overrides & custom items, order history, voids & returns | ✅ |
@@ -68,12 +68,12 @@ Pasaley provides a centralized cloud POS platform built around three core princi
 | AI store assistant & transaction extractor | ✅ |
 | Customers & suppliers (`parties`) ledger | ✅ |
 | Accounting (categories, cash/bank accounts, entries, P&L / balance sheet) | ✅ |
-| Device sync, notifications, global search & support tickets | ✅ |
-| PostgreSQL / Supabase primary database with Alembic + RLS policies (all 22 tables) | ✅ |
+| Device sync, notifications & global search | ✅ |
+| PostgreSQL / Supabase primary database with Alembic + RLS policies (all 21 tables) | ✅ |
 | SQLite dev fallback (zero-setup local run) | ✅ |
 | React + TypeScript + Vite SPA (14 pages) | ✅ |
-| Backend integration & PostgreSQL RLS test suite (`35 passed`) | ✅ |
-| Frontend Vitest & ESLint suite (`31 passed`, `0` lint errors) | ✅ |
+| Backend integration & PostgreSQL RLS test suite (`38 passed`) | ✅ |
+| Frontend Vitest & ESLint suite (`41 passed`, `0` lint errors) | ✅ |
 
 ---
 
@@ -303,7 +303,7 @@ Database security is enforced in PostgreSQL/Supabase using least-privilege roles
 - **Security Functions:** `current_app_user_id()`, `has_store_role()`, `is_active_store_member()`, `provision_initial_store()`, and `rls_auto_enable()`.
 - **JWT-Verified Transaction Context:** FastAPI verifies the caller's JWT first, then sets the authenticated user ID in the database transaction via `set_rls_user_context()` in [`backend/app/dependencies.py`](backend/app/dependencies.py).
 - **RLS Coverage:** PostgreSQL Row-Level Security is enabled across all **21** application tables (11 core tables, `refresh_tokens`, and 9 extended store-scoped tables).
-- **Migrations:** Security and RLS policies are defined in [`6917bb725011_add_database_security_and_rls_policies.py`](backend/migrations/versions/6917bb725011_add_database_security_and_rls_policies.py) and extended through [`f3b9d2c1a4e5_sync_extended_schema_and_supabase_rls.py`](backend/migrations/versions/f3b9d2c1a4e5_sync_extended_schema_and_supabase_rls.py), with the current Alembic head at [`a1c4e9b2d7f0_add_tax_fields_to_stores_and_invoices.py`](backend/migrations/versions/a1c4e9b2d7f0_add_tax_fields_to_stores_and_invoices.py).
+- **Migrations:** Security and RLS policies are defined in [`6917bb725011_add_database_security_and_rls_policies.py`](backend/migrations/versions/6917bb725011_add_database_security_and_rls_policies.py) and extended through [`f3b9d2c1a4e5_sync_extended_schema_and_supabase_rls.py`](backend/migrations/versions/f3b9d2c1a4e5_sync_extended_schema_and_supabase_rls.py), with the current Alembic head at [`b7e3c1a8d5f2_remove_user_email_verification_columns.py`](backend/migrations/versions/b7e3c1a8d5f2_remove_user_email_verification_columns.py).
 
 ---
 
@@ -313,6 +313,7 @@ Database security is enforced in PostgreSQL/Supabase using least-privilege roles
 5th-sem-project-pos-system/
 ├── .env.example                 # Environment variable template (copy to backend/.env)
 ├── .gitignore
+├── AGENTS.md                    # Project & worktree test rules
 ├── database_setup.md            # Step-by-step Supabase & PostgreSQL setup guide
 ├── start_backend.ps1            # Windows PowerShell backend startup script
 ├── start_frontend.ps1           # Windows PowerShell frontend startup script
@@ -371,6 +372,9 @@ Database security is enforced in PostgreSQL/Supabase using least-privilege roles
         │   └── client.test.ts   # API client unit tests
         ├── context/
         │   └── AuthContext.tsx  # JWT session, active store & store switcher
+        ├── utils/
+        │   ├── theme.ts         # Theme presets, CSS variables & guest theme storage
+        │   └── theme.test.ts    # Theme helper unit tests
         └── pages/
             ├── AuthPage.tsx
             ├── AuthPage.test.tsx
@@ -404,7 +408,7 @@ Full interactive Swagger UI docs are available at **http://localhost:8000/docs**
 | Route Group | Base Prefix | Capabilities |
 |---|---|---|
 | Auth | `/api/v1/auth` | Register, login, refresh, logout, `/me`, password change, profile, PIN lock |
-| Stores & Staff | `/api/v1/stores` | Create/list/update stores, list/update members, create & accept invites |
+| Stores & Staff | `/api/v1/stores` | Create/list/update stores, list/update/remove members, create & accept invites |
 | Products & Stock | `/api/v1/stores/{id}/products` | List/create/update/archive/restore/delete products, manual stock adjustments, enriched stock movement history |
 | POS Invoices | `/api/v1/stores/{id}/invoices` | Create/list/get/update/finalize/void/return invoices with store/per-cart tax & inclusive mode |
 | Payments | `/api/v1/stores/{id}/payments` | Initiate & server-verify eSewa, Khalti, and cash payments |
@@ -427,7 +431,7 @@ Full interactive Swagger UI docs are available at **http://localhost:8000/docs**
 | Inventory | `/inventory` | Product catalog, edit modal, archive/restore & conditional permanent delete, variants, downloadable items & CSV import |
 | Stock Operations | `/stock` | Stock adjustments, enriched stock movement history tab & physical stock counts |
 | Parties | `/parties` | Customers & suppliers management |
-| Staff & Stores | `/staff` | Staff invites, role assignment modal (with permission sync & last-owner guard), permissions & multi-store switcher |
+| Staff & Stores | `/staff` | Staff invites, role assignment modal (grouped granular permissions, disable/re-enable, owner guard & permanent removal) & multi-store switcher |
 | Accounting | `/accounting` | Categories, cash/bank accounts, entries & statements |
 | Reports | `/reports` | Tax-aware KPI dashboard & sales reports |
 | AI Restock | `/ai-restock` | Natural-language restock parser, approval UI & AI assistant |
@@ -515,7 +519,7 @@ Configure these in `backend/.env` (see `.env.example` for the starter template):
 
 ## Running Tests & Builds
 
-### Backend Tests (Pytest — `35 passed`)
+### Backend Tests (Pytest — `38 passed`)
 
 Includes integration tests and PostgreSQL Row-Level Security (RLS) policy tests (`test_postgres_rls.py`).
 
@@ -536,7 +540,7 @@ Run from `frontend/` (same on Windows PowerShell, macOS, and Linux):
 
 ```bash
 cd frontend
-npm test        # Vitest unit & component tests (31 passed, 8 test files)
+npm test        # Vitest unit & component tests (41 passed, 9 test files)
 npm run lint    # ESLint check (0 errors)
 npm run build   # TypeScript check & Vite production build
 ```
@@ -547,6 +551,12 @@ npm run build   # TypeScript check & Vite production build
 
 Changes on the `Dhunju` branch:
 
+- **Remove Email Verification Security Code Flow (`650ae02`):** Removed the 6-digit email verification code flow from registration and onboarding (`AuthPage.tsx`, `client.ts`, `User` model, `auth.py`, `b7e3c1a8d5f2_remove_user_email_verification_columns.py`, and auth tests) while keeping the optional post-login PIN App Lock.
+- **Worktree RLS Test Fallback (`7c77016`):** Added main-worktree `backend/.env` fallback in `test_postgres_rls.py` and documented the rule in `AGENTS.md`.
+- **Staff Disable RLS Visibility, Owner Guard & Permanent Removal (`2f422ce`):** Fixed `shares_store_with_user` and `members_select_active_members` so owners/managers see disabled staff, added `DELETE` grant + `members_delete_owners` RLS policy (`d4f8b2e6a9c1`), and added permanent member removal with owner protection.
+- **Grouped Granular Permissions UI (`850403f`):** Grouped and simplified granular staff permissions in `StaffSettingsPage.tsx`.
+- **Remove Support & Issue Reporting (`f270c01`):** Removed `support_tickets` and `stores.support_email` (`c2e7a9d4b1f8`) and renamed `SettingsSupportPage` to `SettingsSecurityPage`.
+- **Login Theme Picker & Live Preview (`20ceeb0`):** Added login theme picker, live preview, and dynamic CSS accents (`utils/theme.ts`, `theme.test.ts`).
 - **Operational Dashboard & Summary Revenue Fix (`421c177`):** Added `/dashboard` (`DashboardPage.tsx`, `DashboardPage.test.tsx`) with operational KPIs, daily analytics, low-stock alerts, payment breakdown, and quick actions; fixed summary revenue filtering (`test_reports_summary.py`); and invalidated analytics cache after POS checkout.
 - **POS Tax Calculation, Inclusive Mode & Tax-Aware Reports (`11f8789`):** Added store/per-cart tax rate, tax-inclusive pricing mode, tax-aware receipts, and tax-aware reporting (`a1c4e9b2d7f0_add_tax_fields_to_stores_and_invoices.py`, `test_pos_tax.py`, `PosCheckoutPage.test.tsx`).
 - **Enriched Stock Movement History (`7227484`):** Added enriched stock movement history API and Stock Operations UI tab (`test_stock_movements.py`, `StockOperationsPage.test.tsx`).

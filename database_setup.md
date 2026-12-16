@@ -131,7 +131,7 @@ cd backend
 alembic upgrade head
 ```
 
-This applies the 6 version-controlled migrations in order:
+This applies the 9 version-controlled migrations in order:
 
 - `8a594b869d5b` — Initial 11-table POS schema (`stores`, `users`, `members`, `invites`, `products`, `invoices`, `items`, `payments`, `stock_movements`, `restock_batches`, `restock_lines`).
 - `6917bb725011` — Security helper functions (`current_app_user_id()`, `has_store_role()`, `is_active_store_member()`, `provision_initial_store()`), PostgreSQL grants, Row Level Security (RLS) policies, and the `rls_auto_enable` event trigger.
