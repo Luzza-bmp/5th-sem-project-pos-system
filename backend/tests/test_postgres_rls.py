@@ -3,6 +3,8 @@
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
+import subprocess
+import sys
 import uuid
 
 import pytest
@@ -40,14 +42,7 @@ EXPECTED_RLS_TABLES = (
 )
 
 
-def _get_postgres_database_url() -> str | None:
-    env_url = os.environ.get("PG_TEST_DATABASE_URL", "").strip()
-    if env_url:
-        if env_url.startswith("postgresql") and "YOUR_" not in env_url:
-            return env_url
-        return None
-
-    env_file = BACKEND_DIR / ".env"
+def _read_postgres_url_from_env_file(env_file: Path) -> str | None:
     if not env_file.is_file():
         return None
 
@@ -61,6 +56,55 @@ def _get_postgres_database_url() -> str | None:
             if candidate.startswith("postgresql") and "YOUR_" not in candidate:
                 return candidate
             return None
+    return None
+
+
+def _get_main_worktree_env_file(repo_root: Path) -> Path | None:
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--git-common-dir"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+
+    if result.returncode != 0:
+        return None
+
+    raw_common_dir = result.stdout.strip()
+    if not raw_common_dir:
+        return None
+
+    common_dir = Path(raw_common_dir)
+    if not common_dir.is_absolute():
+        common_dir = (repo_root / common_dir).resolve()
+    else:
+        common_dir = common_dir.resolve()
+
+    if common_dir.name == ".git":
+        return common_dir.parent / "backend" / ".env"
+    return None
+
+
+def _get_postgres_database_url() -> str | None:
+    env_url = os.environ.get("PG_TEST_DATABASE_URL", "").strip()
+    if env_url:
+        if env_url.startswith("postgresql") and "YOUR_" not in env_url:
+            return env_url
+        return None
+
+    local_env = BACKEND_DIR / ".env"
+    local_url = _read_postgres_url_from_env_file(local_env)
+    if local_url:
+        return local_url
+
+    main_env = _get_main_worktree_env_file(BACKEND_DIR.parent)
+    if main_env is not None and main_env.resolve() != local_env.resolve():
+        return _read_postgres_url_from_env_file(main_env)
+
     return None
 
 
@@ -544,4 +588,31 @@ def test_rls_inactive_coworker_visibility_and_member_delete(pg_conn):
             {"sid": store_id, "uid": cashier_inactive_id},
         ).rowcount
         == 1
+    )
+
+
+def test_get_postgres_database_url_falls_back_to_main_worktree_env(tmp_path, monkeypatch):
+    monkeypatch.delenv("PG_TEST_DATABASE_URL", raising=False)
+
+    worktree_backend = tmp_path / "wt" / "backend"
+    worktree_backend.mkdir(parents=True)
+
+    main_env = tmp_path / "main" / "backend" / ".env"
+    main_env.parent.mkdir(parents=True)
+    main_env.write_text(
+        'DATABASE_URL="postgresql+psycopg://user:pass@localhost:5432/pasaley"\n',
+        encoding="utf-8",
+    )
+
+    current_module = sys.modules[__name__]
+    monkeypatch.setattr(current_module, "BACKEND_DIR", worktree_backend)
+    monkeypatch.setattr(
+        current_module,
+        "_get_main_worktree_env_file",
+        lambda _repo_root: main_env,
+    )
+
+    assert (
+        _get_postgres_database_url()
+        == "postgresql+psycopg://user:pass@localhost:5432/pasaley"
     )
