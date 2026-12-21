@@ -1,0 +1,295 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { InventoryPage } from "./InventoryPage";
+
+const mockApiFetch = vi.fn();
+let mockActiveStore = {
+  store_id: "store-1",
+  store_name: "Test Store",
+  role: "owner" as const,
+  currency_code: "NPR",
+  theme_color: "#d97706",
+  permissions: ["product:read", "product:write"],
+  setup_completed: true,
+  tax_rate: 0,
+};
+
+vi.mock("../context/AuthContext", () => ({
+  useAuth: () => ({
+    activeStore: mockActiveStore,
+  }),
+}));
+
+vi.mock("../api/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../api/client")>();
+  return {
+    ...actual,
+    apiFetch: (...args: unknown[]) => mockApiFetch(...args),
+  };
+});
+
+function renderInventory() {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <InventoryPage />
+    </QueryClientProvider>
+  );
+}
+
+const sampleProducts = [
+  {
+    id: "prod-1",
+    store_id: "store-1",
+    name: "E2E Coffee",
+    sku: "COF-001",
+    category: "General",
+    unit_type: "pcs",
+    unit_price: "150.00",
+    cost_price: "100.00",
+    stock_qty: 20,
+    low_stock_threshold: 5,
+    is_active: true,
+    mrp: "180.00",
+    photo_url: null,
+    variants_json: '["Small","Large"]',
+    metadata_json: "Brand: Pasaley",
+    is_downloadable: false,
+    download_url: null,
+    created_at: "2026-12-13T00:00:00Z",
+  },
+];
+
+describe("InventoryPage", () => {
+  beforeEach(() => {
+    mockApiFetch.mockReset();
+    mockActiveStore = {
+      store_id: "store-1",
+      store_name: "Test Store",
+      role: "owner",
+      currency_code: "NPR",
+      theme_color: "#d97706",
+      permissions: ["product:read", "product:write"],
+      setup_completed: true,
+      tax_rate: 0,
+    };
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("opens edit modal with pre-filled values and submits PATCH update", async () => {
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/stores/store-1/products" && !options?.method) {
+        return Promise.resolve(sampleProducts);
+      }
+      if (path === "/stores/store-1/products/prod-1" && options?.method === "PATCH") {
+        return Promise.resolve({
+          ...sampleProducts[0],
+          name: "E2E Coffee Roast",
+          unit_price: "165.00",
+        });
+      }
+      return Promise.resolve([]);
+    });
+
+    renderInventory();
+
+    const editBtn = await screen.findByRole("button", { name: /Edit/i });
+    fireEvent.click(editBtn);
+
+    expect(screen.getByText("Edit Product")).toBeInTheDocument();
+    const nameInput = screen.getByLabelText("Product Name") as HTMLInputElement;
+    const priceInput = screen.getByLabelText("Selling Price") as HTMLInputElement;
+    const variantsInput = screen.getByLabelText("Variants (comma-separated)") as HTMLInputElement;
+
+    expect(nameInput.value).toBe("E2E Coffee");
+    expect(priceInput.value).toBe("150.00");
+    expect(variantsInput.value).toBe("Small, Large");
+
+    fireEvent.change(nameInput, { target: { value: "E2E Coffee Roast" } });
+    fireEvent.change(priceInput, { target: { value: "165" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        "/stores/store-1/products/prod-1",
+        expect.objectContaining({
+          method: "PATCH",
+        })
+      );
+    });
+
+    const patchCall = mockApiFetch.mock.calls.find(
+      ([path, opts]) => path === "/stores/store-1/products/prod-1" && opts?.method === "PATCH"
+    );
+    expect(patchCall).toBeDefined();
+    const parsedBody = JSON.parse((patchCall![1] as RequestInit).body as string);
+    expect(parsedBody.name).toBe("E2E Coffee Roast");
+    expect(parsedBody.unit_price).toBe(165);
+    expect(parsedBody.variants_json).toBe('["Small","Large"]');
+
+    await waitFor(() => {
+      expect(screen.queryByText("Edit Product")).not.toBeInTheDocument();
+    });
+  });
+
+  it("hides Edit button and Actions column for cashier without product:write permission", async () => {
+    mockActiveStore = {
+      ...mockActiveStore,
+      role: "cashier" as unknown as "owner",
+      permissions: ["product:read"],
+    };
+    mockApiFetch.mockResolvedValueOnce(sampleProducts);
+
+    renderInventory();
+
+    await screen.findByText("E2E Coffee");
+    expect(screen.queryByRole("columnheader", { name: "Actions" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Edit/i })).not.toBeInTheDocument();
+  });
+
+  it("toggles Show Inactive Products and displays Inactive badge with Restore and Delete actions", async () => {
+    const inactiveProduct = {
+      ...sampleProducts[0],
+      id: "prod-2",
+      name: "Archived Sugar",
+      sku: "SUG-002",
+      is_active: false,
+    };
+
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path === "/stores/store-1/products") {
+        return Promise.resolve(sampleProducts);
+      }
+      if (path === "/stores/store-1/products?include_inactive=true") {
+        return Promise.resolve([...sampleProducts, inactiveProduct]);
+      }
+      return Promise.resolve([]);
+    });
+
+    renderInventory();
+    await screen.findByText("E2E Coffee");
+    expect(screen.queryByText("Archived Sugar")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("Show Inactive Products"));
+
+    await screen.findByText("Archived Sugar");
+    expect(screen.getByText("Inactive")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Restore/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Delete/i })).toBeInTheDocument();
+  });
+
+  it("archives an active product after confirmation", async () => {
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/stores/store-1/products" && !options?.method) {
+        return Promise.resolve(sampleProducts);
+      }
+      if (path === "/stores/store-1/products/prod-1" && options?.method === "DELETE") {
+        return Promise.resolve({ status: "archived", product_id: "prod-1", permanent: false });
+      }
+      return Promise.resolve([]);
+    });
+
+    renderInventory();
+    const archiveBtn = await screen.findByRole("button", { name: /Archive/i });
+    fireEvent.click(archiveBtn);
+
+    expect(screen.getByText("Archive Product", { selector: "h3" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Archive Product" }));
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        "/stores/store-1/products/prod-1",
+        expect.objectContaining({ method: "DELETE" })
+      );
+    });
+    await screen.findByText("Product archived.");
+  });
+
+  it("restores an inactive product", async () => {
+    const inactiveProduct = {
+      ...sampleProducts[0],
+      id: "prod-2",
+      name: "Archived Sugar",
+      is_active: false,
+    };
+
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/stores/store-1/products" && !options?.method) {
+        return Promise.resolve(sampleProducts);
+      }
+      if (path === "/stores/store-1/products?include_inactive=true" && !options?.method) {
+        return Promise.resolve([inactiveProduct]);
+      }
+      if (path === "/stores/store-1/products/prod-2/restore" && options?.method === "POST") {
+        return Promise.resolve({ ...inactiveProduct, is_active: true });
+      }
+      return Promise.resolve([]);
+    });
+
+    renderInventory();
+    await screen.findByText("E2E Coffee");
+    fireEvent.click(screen.getByLabelText("Show Inactive Products"));
+
+    const restoreBtn = await screen.findByRole("button", { name: /Restore/i });
+    fireEvent.click(restoreBtn);
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        "/stores/store-1/products/prod-2/restore",
+        expect.objectContaining({ method: "POST" })
+      );
+    });
+    await screen.findByText("Product restored.");
+  });
+
+  it("permanently deletes an inactive product and displays 409 conflict errors", async () => {
+    const inactiveProduct = {
+      ...sampleProducts[0],
+      id: "prod-2",
+      name: "Archived Sugar",
+      is_active: false,
+    };
+
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/stores/store-1/products" && !options?.method) {
+        return Promise.resolve(sampleProducts);
+      }
+      if (path === "/stores/store-1/products?include_inactive=true" && !options?.method) {
+        return Promise.resolve([inactiveProduct]);
+      }
+      if (path === "/stores/store-1/products/prod-2?permanent=true" && options?.method === "DELETE") {
+        return Promise.reject(
+          new Error("Cannot permanently delete product because it is referenced by stock movements. Archive it instead.")
+        );
+      }
+      return Promise.resolve([]);
+    });
+
+    renderInventory();
+    await screen.findByText("E2E Coffee");
+    fireEvent.click(screen.getByLabelText("Show Inactive Products"));
+
+    const deleteBtn = await screen.findByRole("button", { name: /Delete/i });
+    fireEvent.click(deleteBtn);
+
+    expect(screen.getByText("Delete Product Permanently")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Delete Permanently" }));
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        "/stores/store-1/products/prod-2?permanent=true",
+        expect.objectContaining({ method: "DELETE" })
+      );
+    });
+    await screen.findByText(/Cannot permanently delete product because it is referenced by stock movements/i);
+  });
+});
