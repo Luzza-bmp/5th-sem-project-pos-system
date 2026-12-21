@@ -13,6 +13,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     DATABASE_URL: str
     MIGRATION_DATABASE_URL: str | None = None
+    GROQ_API_KEY: str
 
     model_config = SettingsConfigDict(
         env_file=".env",  # tells Pydantic Settings to read the .env file.
