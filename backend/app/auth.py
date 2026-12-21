@@ -1,7 +1,8 @@
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -24,9 +25,13 @@ from app.schemas import (
     VerifyEmailRequest,
 )
 from app.security import (
+    REFRESH_COOKIE_NAME,
     as_utc,
+    bearer_scheme,
     consume_action_token,
+    consume_email_otp,
     create_action_token,
+    create_email_otp,
     get_current_user,
     hash_password,
     hash_token,
@@ -40,20 +45,8 @@ from app.security import (
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
-def _verify_email_token(raw_token: str, db: Session) -> MessageResponse:
-    token_row = consume_action_token(db, raw_token, "email_verify")
-    user = db.get(User, token_row.user_id)
-    if user is None or not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="User account unavailable.",
-        )
-    user.is_verified = True
-    db.commit()
-    return MessageResponse(message="Email verified successfully.")
-
-
 @router.post("/signup", response_model=SignupResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/register", response_model=SignupResponse, status_code=status.HTTP_201_CREATED)
 def signup(payload: SignupRequest, db: Session = Depends(get_db)) -> SignupResponse:
     user = User(
         full_name=payload.full_name,
@@ -70,30 +63,30 @@ def signup(payload: SignupRequest, db: Session = Depends(get_db)) -> SignupRespo
             detail="An account with this email already exists.",
         ) from exc
 
-    raw_token = create_action_token(
-        db, user.id, "email_verify", settings.EMAIL_VERIFY_EXPIRE_MINUTES
-    )
+    otp = create_email_otp(db, user.id, settings.EMAIL_VERIFY_EXPIRE_MINUTES)
     db.commit()
     db.refresh(user)
-    send_verification_email(user.email, raw_token)
+    send_verification_email(user.email, otp)
     return SignupResponse(
-        message="Account created. Please verify your email before logging in.",
+        message="Account created. Enter the 6-digit OTP sent to your email.",
         user=UserResponse.model_validate(user),
     )
 
 
 @router.post("/verify-email", response_model=MessageResponse)
-def verify_email_post(
+def verify_email(
     payload: VerifyEmailRequest, db: Session = Depends(get_db)
 ) -> MessageResponse:
-    return _verify_email_token(payload.token, db)
-
-
-@router.get("/verify-email", response_model=MessageResponse)
-def verify_email_get(
-    token: str = Query(..., min_length=16), db: Session = Depends(get_db)
-) -> MessageResponse:
-    return _verify_email_token(token, db)
+    user = db.query(User).filter(User.email == payload.email.strip().lower()).first()
+    if user is None or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid email or OTP.",
+        )
+    consume_email_otp(db, user.id, payload.otp)
+    user.is_verified = True
+    db.commit()
+    return MessageResponse(message="Email verified successfully.")
 
 
 @router.post("/resend-verification", response_model=MessageResponse)
@@ -102,18 +95,18 @@ def resend_verification(
 ) -> MessageResponse:
     user = db.query(User).filter(User.email == payload.email.strip().lower()).first()
     if user is not None and user.is_active and not user.is_verified:
-        raw_token = create_action_token(
-            db, user.id, "email_verify", settings.EMAIL_VERIFY_EXPIRE_MINUTES
-        )
+        otp = create_email_otp(db, user.id, settings.EMAIL_VERIFY_EXPIRE_MINUTES)
         db.commit()
-        send_verification_email(user.email, raw_token)
+        send_verification_email(user.email, otp)
     return MessageResponse(
-        message="If an unverified account exists for that email, a verification email has been sent."
+        message="If an unverified account exists for that email, a new 6-digit OTP has been sent."
     )
 
 
 @router.post("/login", response_model=TokenResponse)
-def login(payload: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse:
+def login(
+    payload: LoginRequest, response: Response, db: Session = Depends(get_db)
+) -> TokenResponse:
     user = db.query(User).filter(User.email == payload.email.strip().lower()).first()
     if user is None or not verify_password(payload.password, user.password_hash):
         raise unauthorized("Invalid email or password.")
@@ -131,14 +124,25 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse
     user.last_login_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(user)
-    return issue_tokens(db, user)
+    return issue_tokens(db, user, response=response)
 
 
 @router.post("/refresh", response_model=TokenResponse)
-def refresh_tokens(payload: RefreshRequest, db: Session = Depends(get_db)) -> TokenResponse:
+def refresh_tokens(
+    request: Request,
+    response: Response,
+    payload: RefreshRequest | None = Body(default=None),
+    db: Session = Depends(get_db),
+) -> TokenResponse:
+    raw_refresh = (
+        payload.refresh_token if payload and payload.refresh_token else None
+    ) or request.cookies.get(REFRESH_COOKIE_NAME)
+    if not raw_refresh:
+        raise unauthorized("Missing refresh token.")
+
     token_row = (
         db.query(RefreshToken)
-        .filter(RefreshToken.token_hash == hash_token(payload.refresh_token))
+        .filter(RefreshToken.token_hash == hash_token(raw_refresh))
         .first()
     )
     if token_row is None or token_row.revoked:
@@ -151,29 +155,41 @@ def refresh_tokens(payload: RefreshRequest, db: Session = Depends(get_db)) -> To
         raise unauthorized("User account unavailable.")
 
     token_row.revoked = True
-    return issue_tokens(db, user)
+    return issue_tokens(db, user, response=response)
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-def logout(payload: RefreshRequest, db: Session = Depends(get_db)) -> None:
-    token_row = (
-        db.query(RefreshToken)
-        .filter(RefreshToken.token_hash == hash_token(payload.refresh_token))
-        .first()
-    )
-    if token_row is not None and not token_row.revoked:
-        token_row.revoked = True
-        db.commit()
+def logout(
+    request: Request,
+    response: Response,
+    payload: RefreshRequest | None = Body(default=None),
+    db: Session = Depends(get_db),
+) -> None:
+    raw_refresh = (
+        payload.refresh_token if payload and payload.refresh_token else None
+    ) or request.cookies.get(REFRESH_COOKIE_NAME)
+    if raw_refresh:
+        token_row = (
+            db.query(RefreshToken)
+            .filter(RefreshToken.token_hash == hash_token(raw_refresh))
+            .first()
+        )
+        if token_row is not None and not token_row.revoked:
+            token_row.revoked = True
+            db.commit()
+    response.delete_cookie(key=REFRESH_COOKIE_NAME, path="/")
 
 
 @router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)
 def logout_all(
+    response: Response,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> None:
     """Revoke all refresh tokens and invalidate all active access tokens."""
     revoke_all_user_sessions(db, current_user)
     db.commit()
+    response.delete_cookie(key=REFRESH_COOKIE_NAME, path="/")
 
 
 @router.post("/forgot-password", response_model=MessageResponse)
@@ -226,9 +242,17 @@ def change_password(
     db.commit()
 
 
-@router.get("/me", response_model=UserResponse)
-def me(current_user: User = Depends(get_current_user)) -> UserResponse:
-    return UserResponse.model_validate(current_user)
+@router.get("/me", response_model=TokenResponse)
+def me(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+    current_user: User = Depends(get_current_user),
+) -> TokenResponse:
+    return TokenResponse(
+        access_token=credentials.credentials,
+        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        user=UserResponse.model_validate(current_user),
+        stores=[],
+    )
 
 
 @router.get("/admin/users", response_model=list[UserResponse])

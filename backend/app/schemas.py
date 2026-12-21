@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
@@ -46,7 +46,8 @@ class EmailRequest(BaseModel):
 
 
 class VerifyEmailRequest(BaseModel):
-    token: str = Field(min_length=16)
+    email: EmailStr
+    otp: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
 
 
 class ResetPasswordRequest(BaseModel):
@@ -60,7 +61,7 @@ class ResetPasswordRequest(BaseModel):
 
 
 class RefreshRequest(BaseModel):
-    refresh_token: str = Field(min_length=16)
+    refresh_token: str | None = Field(default=None, min_length=16)
 
 
 class ChangePasswordRequest(BaseModel):
@@ -102,7 +103,8 @@ class MessageResponse(BaseModel):
 
 class TokenResponse(BaseModel):
     access_token: str
-    refresh_token: str
+    refresh_token: str | None = None
     token_type: str = "bearer"
     expires_in: int
     user: UserResponse
+    stores: list[dict[str, Any]] = []

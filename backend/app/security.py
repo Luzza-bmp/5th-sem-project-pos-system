@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import bcrypt
 import jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
@@ -15,6 +15,7 @@ from app.models import ActionToken, RefreshToken, User
 from app.schemas import TokenResponse, UserResponse
 
 bearer_scheme = HTTPBearer()
+REFRESH_COOKIE_NAME = "refresh_token"
 
 
 def unauthorized(detail: str) -> HTTPException:
@@ -49,6 +50,49 @@ def revoke_all_user_sessions(db: Session, user: User) -> None:
     db.query(RefreshToken).filter(
         RefreshToken.user_id == user.id, RefreshToken.revoked.is_(False)
     ).update({"revoked": True})
+
+
+def create_email_otp(db: Session, user_id: uuid.UUID, expire_minutes: int) -> str:
+    db.query(ActionToken).filter(
+        ActionToken.user_id == user_id,
+        ActionToken.purpose == "email_verify",
+        ActionToken.used.is_(False),
+    ).update({"used": True})
+
+    otp = f"{secrets.randbelow(1_000_000):06d}"
+    db.add(
+        ActionToken(
+            user_id=user_id,
+            purpose="email_verify",
+            token_hash=hash_token(f"{user_id}:{otp}"),
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=expire_minutes),
+        )
+    )
+    return otp
+
+
+def consume_email_otp(db: Session, user_id: uuid.UUID, otp: str) -> ActionToken:
+    token_row = (
+        db.query(ActionToken)
+        .filter(
+            ActionToken.user_id == user_id,
+            ActionToken.purpose == "email_verify",
+            ActionToken.token_hash == hash_token(f"{user_id}:{otp}"),
+        )
+        .first()
+    )
+    if token_row is None or token_row.used:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or already used OTP.",
+        )
+    if as_utc(token_row.expires_at) <= datetime.now(timezone.utc):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="OTP has expired.",
+        )
+    token_row.used = True
+    return token_row
 
 
 def create_action_token(
@@ -95,7 +139,7 @@ def consume_action_token(db: Session, raw_token: str, purpose: str) -> ActionTok
     return token_row
 
 
-def issue_tokens(db: Session, user: User) -> TokenResponse:
+def issue_tokens(db: Session, user: User, response: Response | None = None) -> TokenResponse:
     now = datetime.now(timezone.utc)
     access_payload = {
         "sub": str(user.id),
@@ -121,11 +165,22 @@ def issue_tokens(db: Session, user: User) -> TokenResponse:
     )
     db.commit()
 
+    if response is not None:
+        response.set_cookie(
+            key=REFRESH_COOKIE_NAME,
+            value=raw_refresh,
+            httponly=True,
+            samesite="lax",
+            max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
+            path="/",
+        )
+
     return TokenResponse(
         access_token=access_token,
         refresh_token=raw_refresh,
         expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         user=UserResponse.model_validate(user),
+        stores=[],
     )
 
 
