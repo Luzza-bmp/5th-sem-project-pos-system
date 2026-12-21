@@ -26,3 +26,12 @@ __pycache__/
 __pycache__/
 *.py[cod]
 *$py.class
+
+# Node dependencies & build artifacts
+node_modules/
+dist/
+*.tsbuildinfo
+
+
+
+
