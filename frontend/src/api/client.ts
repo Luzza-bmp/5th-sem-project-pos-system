@@ -4,6 +4,7 @@ export interface User {
   full_name: string;
   phone?: string | null;
   is_active: boolean;
+  is_verified?: boolean;
   app_lock_enabled?: boolean;
   last_login_at?: string | null;
   created_at: string;
@@ -31,6 +32,8 @@ export interface AuthResponse {
   refresh_token?: string | null;
   token_type: string;
   expires_in?: number;
+  message?: string | null;
+  dev_verification_token?: string | null;
   user: User;
   stores: StoreSummary[];
 }
@@ -289,6 +292,10 @@ const NO_REFRESH_PATHS = new Set([
   "/auth/signup",
   "/auth/refresh",
   "/auth/logout",
+  "/auth/verify-email",
+  "/auth/resend-verification",
+  "/auth/forgot-password",
+  "/auth/reset-password",
   "/auth/change-password",
   "/auth/pin/verify",
 ]);

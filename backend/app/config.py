@@ -34,6 +34,17 @@ class Settings(BaseSettings):
     khalti_verify_url: str = "https://a.khalti.com/api/v2/epayment/lookup/"
     payment_allow_sandbox_simulation: bool = True
 
+    email_verify_expire_minutes: int = 60
+    password_reset_expire_minutes: int = 30
+    app_base_url: str = "http://127.0.0.1:8000"
+
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_user: str | None = None
+    smtp_password: str | None = None
+    smtp_from_email: str = "no-reply@pasaley.local"
+    smtp_use_tls: bool = True
+
     model_config = SettingsConfigDict(
         env_file=str(ROOT_DIR / "backend" / ".env"),
         env_file_encoding="utf-8",

@@ -1,5 +1,5 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Store as StoreIcon, TicketCheck } from "lucide-react";
+import { KeyRound, MailCheck, Store as StoreIcon, TicketCheck } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
@@ -38,13 +38,29 @@ const storeSchema = z.object({
   theme_color: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
 });
 
+interface MessageApiResponse {
+  message: string;
+  dev_token?: string | null;
+}
+
 export function AuthPage() {
   const { user, applyAuth, refreshSession, logout } = useAuth();
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const [mode, setMode] = useState<"login" | "register" | "verify" | "forgot">("login");
   const [error, setError] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [inviteToken, setInviteToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [guestTheme, setGuestTheme] = useState<string>(() => getStoredGuestThemeColor());
+
+  const [verifyEmail, setVerifyEmail] = useState("");
+  const [verifyToken, setVerifyToken] = useState("");
+  const [devVerifyToken, setDevVerifyToken] = useState<string | null>(null);
+  const [pendingAuth, setPendingAuth] = useState<AuthResponse | null>(null);
+
+  const [resetEmail, setResetEmail] = useState("");
+  const [resetToken, setResetToken] = useState("");
+  const [resetNewPassword, setResetNewPassword] = useState("");
+  const [devResetToken, setDevResetToken] = useState<string | null>(null);
 
   const loginForm = useForm<z.infer<typeof loginSchema>>({
     resolver: zodResolver(loginSchema),
@@ -76,8 +92,15 @@ export function AuthPage() {
     storeForm.setValue("theme_color", color);
   };
 
+  const switchMainMode = (next: "login" | "register") => {
+    setMode(next);
+    setError(null);
+    setStatusMessage(null);
+  };
+
   const handleLogin = async (values: z.infer<typeof loginSchema>) => {
     setError(null);
+    setStatusMessage(null);
     setBusy(true);
     try {
       const res = await apiFetch<AuthResponse>("/auth/login", {
@@ -86,7 +109,11 @@ export function AuthPage() {
       });
       applyAuth(res);
     } catch (e) {
-      setError((e as Error).message);
+      const msg = (e as Error).message;
+      setError(msg);
+      if (msg.toLowerCase().includes("not verified")) {
+        setVerifyEmail(values.email.trim());
+      }
     } finally {
       setBusy(false);
     }
@@ -94,13 +121,128 @@ export function AuthPage() {
 
   const handleRegister = async (values: z.infer<typeof registerSchema>) => {
     setError(null);
+    setStatusMessage(null);
     setBusy(true);
     try {
       const res = await apiFetch<AuthResponse>("/auth/register", {
         method: "POST",
         body: JSON.stringify(values),
       });
-      applyAuth(res);
+      if (res.user.is_verified) {
+        applyAuth(res);
+      } else {
+        setPendingAuth(res);
+        setVerifyEmail(res.user.email);
+        setDevVerifyToken(res.dev_verification_token ?? null);
+        setVerifyToken("");
+        setStatusMessage(
+          res.message || "Account created. Please verify your email before logging in."
+        );
+        setMode("verify");
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleVerifyEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!verifyToken.trim()) return;
+    setError(null);
+    setStatusMessage(null);
+    setBusy(true);
+    try {
+      const res = await apiFetch<MessageApiResponse>("/auth/verify-email", {
+        method: "POST",
+        body: JSON.stringify({ token: verifyToken.trim() }),
+      });
+      if (pendingAuth) {
+        const verifiedAuth: AuthResponse = {
+          ...pendingAuth,
+          user: { ...pendingAuth.user, is_verified: true },
+        };
+        setPendingAuth(null);
+        applyAuth(verifiedAuth);
+      } else {
+        setStatusMessage(res.message);
+        setMode("login");
+        if (verifyEmail) {
+          loginForm.setValue("email", verifyEmail);
+        }
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (!verifyEmail.trim()) {
+      setError("Enter your account email to resend the verification link.");
+      return;
+    }
+    setError(null);
+    setStatusMessage(null);
+    setBusy(true);
+    try {
+      const res = await apiFetch<MessageApiResponse>("/auth/resend-verification", {
+        method: "POST",
+        body: JSON.stringify({ email: verifyEmail.trim() }),
+      });
+      if (res.dev_token) {
+        setDevVerifyToken(res.dev_token);
+      }
+      setStatusMessage(res.message);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleForgotPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetEmail.trim()) return;
+    setError(null);
+    setStatusMessage(null);
+    setBusy(true);
+    try {
+      const res = await apiFetch<MessageApiResponse>("/auth/forgot-password", {
+        method: "POST",
+        body: JSON.stringify({ email: resetEmail.trim() }),
+      });
+      if (res.dev_token) {
+        setDevResetToken(res.dev_token);
+      }
+      setStatusMessage(res.message);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setStatusMessage(null);
+    setBusy(true);
+    try {
+      const res = await apiFetch<MessageApiResponse>("/auth/reset-password", {
+        method: "POST",
+        body: JSON.stringify({
+          token: resetToken.trim(),
+          new_password: resetNewPassword,
+        }),
+      });
+      setResetToken("");
+      setResetNewPassword("");
+      setDevResetToken(null);
+      setStatusMessage(res.message);
+      setMode("login");
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -279,19 +421,13 @@ export function AuthPage() {
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 18 }}>
           <button
             className={`btn ${mode === "login" ? "btn-primary" : "btn-secondary"}`}
-            onClick={() => {
-              setMode("login");
-              setError(null);
-            }}
+            onClick={() => switchMainMode("login")}
           >
             Sign In
           </button>
           <button
             className={`btn ${mode === "register" ? "btn-primary" : "btn-secondary"}`}
-            onClick={() => {
-              setMode("register");
-              setError(null);
-            }}
+            onClick={() => switchMainMode("register")}
           >
             Create Account
           </button>
@@ -302,8 +438,13 @@ export function AuthPage() {
             {error}
           </div>
         )}
+        {statusMessage && (
+          <div className="badge badge-success" style={{ width: "100%", padding: "10px 12px", borderRadius: 10, marginBottom: 14 }}>
+            {statusMessage}
+          </div>
+        )}
 
-        {mode === "login" ? (
+        {mode === "login" && (
           <form onSubmit={loginForm.handleSubmit(handleLogin)} style={{ display: "grid", gap: 12 }}>
             <div>
               <label style={{ fontSize: 13, fontWeight: 600 }}>Email</label>
@@ -322,8 +463,36 @@ export function AuthPage() {
             <button className="btn btn-primary" type="submit" disabled={busy}>
               {busy ? "Signing in..." : "Sign In"}
             </button>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ padding: "5px 10px", fontSize: 12 }}
+                onClick={() => {
+                  setError(null);
+                  setStatusMessage(null);
+                  setMode("verify");
+                }}
+              >
+                Verify Email
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ padding: "5px 10px", fontSize: 12 }}
+                onClick={() => {
+                  setError(null);
+                  setStatusMessage(null);
+                  setMode("forgot");
+                }}
+              >
+                Forgot password?
+              </button>
+            </div>
           </form>
-        ) : (
+        )}
+
+        {mode === "register" && (
           <form onSubmit={registerForm.handleSubmit(handleRegister)} style={{ display: "grid", gap: 12 }}>
             <div>
               <label style={{ fontSize: 13, fontWeight: 600 }}>Full Name</label>
@@ -353,6 +522,118 @@ export function AuthPage() {
               {busy ? "Creating account..." : "Create Account"}
             </button>
           </form>
+        )}
+
+        {mode === "verify" && (
+          <form onSubmit={handleVerifyEmail} style={{ display: "grid", gap: 12 }}>
+            <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 6 }}>
+              <MailCheck size={16} /> Verify Your Email
+            </div>
+            <div>
+              <label style={{ fontSize: 13, fontWeight: 600 }}>Account Email</label>
+              <input
+                className="input"
+                type="email"
+                placeholder="you@gmail.com"
+                value={verifyEmail}
+                onChange={(e) => setVerifyEmail(e.target.value)}
+              />
+            </div>
+            {devVerifyToken && (
+              <div style={{ padding: 10, borderRadius: 10, background: "var(--primary-soft)", fontSize: 12 }}>
+                <div>
+                  <strong>Dev Verification Token:</strong> <code>{devVerifyToken}</code>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ marginTop: 6, padding: "4px 8px", fontSize: 11 }}
+                  onClick={() => setVerifyToken(devVerifyToken)}
+                >
+                  Use Token
+                </button>
+              </div>
+            )}
+            <div>
+              <label style={{ fontSize: 13, fontWeight: 600 }}>Verification Token</label>
+              <input
+                className="input"
+                placeholder="Paste email verification token..."
+                value={verifyToken}
+                onChange={(e) => setVerifyToken(e.target.value)}
+                required
+              />
+            </div>
+            <button className="btn btn-primary" type="submit" disabled={busy || !verifyToken.trim()}>
+              {busy ? "Verifying..." : "Verify Email"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={busy}
+              onClick={handleResendVerification}
+            >
+              Resend Verification Email
+            </button>
+          </form>
+        )}
+
+        {mode === "forgot" && (
+          <div style={{ display: "grid", gap: 14 }}>
+            <form onSubmit={handleForgotPassword} style={{ display: "grid", gap: 10 }}>
+              <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 6 }}>
+                <KeyRound size={16} /> Reset Password
+              </div>
+              <input
+                className="input"
+                type="email"
+                placeholder="Enter your account email"
+                value={resetEmail}
+                onChange={(e) => setResetEmail(e.target.value)}
+                required
+              />
+              <button className="btn btn-secondary" type="submit" disabled={busy}>
+                Send Reset Token
+              </button>
+            </form>
+
+            {devResetToken && (
+              <div style={{ padding: 10, borderRadius: 10, background: "var(--primary-soft)", fontSize: 12 }}>
+                <div>
+                  <strong>Dev Reset Token:</strong> <code>{devResetToken}</code>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ marginTop: 6, padding: "4px 8px", fontSize: 11 }}
+                  onClick={() => setResetToken(devResetToken)}
+                >
+                  Use Token
+                </button>
+              </div>
+            )}
+
+            <form onSubmit={handleResetPassword} style={{ display: "grid", gap: 10 }}>
+              <input
+                className="input"
+                placeholder="Paste reset token..."
+                value={resetToken}
+                onChange={(e) => setResetToken(e.target.value)}
+                required
+              />
+              <input
+                className="input"
+                type="password"
+                placeholder="New password (8+ chars, upper/lower/digit)"
+                value={resetNewPassword}
+                onChange={(e) => setResetNewPassword(e.target.value)}
+                required
+              />
+              <button className="btn btn-primary" type="submit" disabled={busy}>
+                Reset Password
+              </button>
+            </form>
+          </div>
         )}
       </div>
     </div>

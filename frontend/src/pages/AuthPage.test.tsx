@@ -122,18 +122,55 @@ describe("AuthPage", () => {
     expect(mockRefreshSession).toHaveBeenCalledTimes(1);
   });
 
-  it("does not render email verification UI or call verification endpoints during onboarding", () => {
-    mockAuthState.user = {
-      id: "user-2",
-      email: "newuser@pasaley.np",
-      full_name: "New User",
-    };
+  it("shows email verification screen after registration and verifies via token", async () => {
+    const mockApplyAuth = vi.fn();
+    mockApiFetch
+      .mockResolvedValueOnce({
+        access_token: "tok-1",
+        token_type: "bearer",
+        message: "Account created. Please verify your email before logging in.",
+        dev_verification_token: "verify-token-1234567890",
+        user: {
+          id: "user-2",
+          email: "newuser@pasaley.np",
+          full_name: "New User",
+          is_active: true,
+          is_verified: false,
+          created_at: "2026-12-21T00:00:00Z",
+        },
+        stores: [],
+      })
+      .mockResolvedValueOnce({ message: "Email verified successfully." });
 
     render(<AuthPage />);
 
-    expect(screen.queryByText("Verify Your Email")).not.toBeInTheDocument();
-    expect(screen.queryByPlaceholderText("6-digit code (or 123456)")).not.toBeInTheDocument();
-    expect(mockApiFetch).not.toHaveBeenCalledWith("/auth/resend-verification", expect.anything());
-    expect(mockApiFetch).not.toHaveBeenCalledWith("/auth/verify-email", expect.anything());
+    fireEvent.click(screen.getByRole("button", { name: "Create Account" }));
+    fireEvent.change(screen.getByPlaceholderText(""), { target: { value: "New User" } });
+    fireEvent.change(screen.getByPlaceholderText("you@gmail.com"), {
+      target: { value: "newuser@pasaley.np" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("••••••••"), {
+      target: { value: "Password123" },
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: "Create Account" })[1]);
+
+    await waitFor(() => {
+      expect(screen.getByText("Verify Your Email")).toBeInTheDocument();
+    });
+
+    expect(screen.getByText("verify-token-1234567890")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Use Token" }));
+    fireEvent.click(screen.getByRole("button", { name: "Verify Email" }));
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        "/auth/verify-email",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ token: "verify-token-1234567890" }),
+        })
+      );
+    });
+    expect(mockApplyAuth).not.toHaveBeenCalled();
   });
 });

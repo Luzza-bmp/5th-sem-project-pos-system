@@ -1,6 +1,7 @@
 #this init file exists for import app.models
 from app.models.user import User
 from app.models.refresh_token import RefreshToken
+from app.models.action_token import ActionToken
 from app.models.store import Store
 from app.models.member import Member
 from app.models.invite import Invite
@@ -25,6 +26,7 @@ from app.models.operations import (
 __all__ = [
     "User",
     "RefreshToken",
+    "ActionToken",
     "Store",
     "Member",
     "Invite",

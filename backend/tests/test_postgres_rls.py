@@ -30,6 +30,7 @@ EXPECTED_RLS_TABLES = (
     "restock_batches",
     "restock_lines",
     "refresh_tokens",
+    "action_tokens",
     "parties",
     "ledger_categories",
     "cash_accounts",
@@ -409,6 +410,69 @@ def test_rls_refresh_token_lookup_and_isolation(pg_conn):
     )
     upd = pg_conn.execute(
         text("UPDATE public.refresh_tokens SET revoked = true WHERE token_hash = :th"),
+        {"th": token_hash},
+    )
+    assert upd.rowcount == 1
+
+
+def test_rls_action_token_lookup_and_isolation(pg_conn):
+    user_a, _, _, _ = _provision_tenant(pg_conn, "at-a")
+    user_b, _, _, _ = _provision_tenant(pg_conn, "at-b")
+
+    token_hash = uuid.uuid4().hex * 2
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=60)
+
+    _set_rls_user(pg_conn, user_a)
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.action_tokens (id, user_id, purpose, token_hash, used, expires_at)
+            VALUES (:id, :user_id, 'email_verify', :token_hash, false, :expires_at)
+            """
+        ),
+        {
+            "id": uuid.uuid4(),
+            "user_id": user_a,
+            "token_hash": token_hash,
+            "expires_at": expires_at,
+        },
+    )
+
+    _set_rls_user(pg_conn, None)
+    assert (
+        pg_conn.execute(
+            text("SELECT count(*) FROM public.action_tokens WHERE token_hash = :th"),
+            {"th": token_hash},
+        ).scalar()
+        == 0
+    )
+    assert (
+        pg_conn.execute(
+            text("SELECT public.lookup_action_token_user_id(:th, 'email_verify')"),
+            {"th": token_hash},
+        ).scalar()
+        == user_a
+    )
+
+    _set_rls_user(pg_conn, user_b)
+    assert (
+        pg_conn.execute(
+            text("SELECT count(*) FROM public.action_tokens WHERE token_hash = :th"),
+            {"th": token_hash},
+        ).scalar()
+        == 0
+    )
+
+    _set_rls_user(pg_conn, user_a)
+    assert (
+        pg_conn.execute(
+            text("SELECT count(*) FROM public.action_tokens WHERE token_hash = :th"),
+            {"th": token_hash},
+        ).scalar()
+        == 1
+    )
+    upd = pg_conn.execute(
+        text("UPDATE public.action_tokens SET used = true WHERE token_hash = :th"),
         {"th": token_hash},
     )
     assert upd.rowcount == 1

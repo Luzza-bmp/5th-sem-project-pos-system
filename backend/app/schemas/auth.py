@@ -45,6 +45,29 @@ class ChangePasswordRequest(BaseModel):
         return validate_password_strength(value)
 
 
+class EmailRequest(BaseModel):
+    email: EmailStr
+
+
+class VerifyEmailRequest(BaseModel):
+    token: str = Field(min_length=16)
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(min_length=16)
+    new_password: str = Field(min_length=8, max_length=72)
+
+    @field_validator("new_password")
+    @classmethod
+    def check_new_password(cls, value: str) -> str:
+        return validate_password_strength(value)
+
+
+class MessageResponse(BaseModel):
+    message: str
+    dev_token: str | None = None
+
+
 class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -53,6 +76,7 @@ class UserOut(BaseModel):
     full_name: str
     phone: str | None = None
     is_active: bool
+    is_verified: bool = False
     app_lock_enabled: bool = False
     last_login_at: datetime | None = None
     created_at: datetime
@@ -94,5 +118,7 @@ class AuthResponse(BaseModel):
     refresh_token: str | None = None
     token_type: str = "bearer"
     expires_in: int | None = None
+    message: str | None = None
+    dev_verification_token: str | None = None
     user: UserOut
     stores: list[StoreMembershipSummary] = []
