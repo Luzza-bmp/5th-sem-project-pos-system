@@ -319,10 +319,19 @@ function extractErrorMessage(errBody: unknown, status: number): string {
     return detail;
   }
   if (Array.isArray(detail) && detail.length > 0) {
-    const first = detail[0] as { msg?: unknown };
-    if (typeof first?.msg === "string") {
-      return first.msg.replace(/^Value error,\s*/i, "");
-    }
+    const messages = detail
+      .map((item) => {
+        if (typeof item !== "object" || item === null) return null;
+        const validation = item as { msg?: unknown; loc?: unknown };
+        if (typeof validation.msg !== "string") return null;
+        const field = Array.isArray(validation.loc)
+          ? validation.loc.filter((part) => typeof part === "string" || typeof part === "number").join(".")
+          : "";
+        const message = validation.msg.replace(/^Value error,\s*/i, "");
+        return field ? `${field}: ${message}` : message;
+      })
+      .filter((message): message is string => Boolean(message));
+    if (messages.length > 0) return messages.join("; ");
   }
   return `Request failed with status ${status}`;
 }
