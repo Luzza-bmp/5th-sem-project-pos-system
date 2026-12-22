@@ -65,7 +65,6 @@ class ResetPasswordRequest(BaseModel):
 
 class MessageResponse(BaseModel):
     message: str
-    dev_token: str | None = None
 
 
 class UserOut(BaseModel):
@@ -119,6 +118,5 @@ class AuthResponse(BaseModel):
     token_type: str = "bearer"
     expires_in: int | None = None
     message: str | None = None
-    dev_verification_token: str | None = None
     user: UserOut
     stores: list[StoreMembershipSummary] = []

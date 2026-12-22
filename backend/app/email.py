@@ -35,18 +35,15 @@ def send_email(to_email: str, subject: str, body: str) -> None:
         server.send_message(msg)
 
 
-def send_verification_email(to_email: str, token: str) -> None:
-    """Deliver account email verification token and link."""
+def send_verification_email(to_email: str, otp: str) -> None:
+    """Deliver account email verification OTP."""
     settings = get_settings()
-    base = settings.app_base_url.rstrip("/")
-    verify_url = f"{base}{settings.api_prefix}/auth/verify-email?token={token}"
     send_email(
         to_email=to_email,
         subject="Verify your Pasaley account",
         body=(
             "Welcome to Pasaley!\n\n"
-            f"Use this verification token: {token}\n"
-            f"Or verify via: {verify_url}\n\n"
+            f"Use this 6-digit verification OTP: {otp}\n\n"
             f"This token expires in {settings.email_verify_expire_minutes} minutes."
         ),
     )

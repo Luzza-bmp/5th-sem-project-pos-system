@@ -122,14 +122,12 @@ describe("AuthPage", () => {
     expect(mockRefreshSession).toHaveBeenCalledTimes(1);
   });
 
-  it("shows email verification screen after registration and verifies via token", async () => {
-    const mockApplyAuth = vi.fn();
+  it("shows email verification screen after registration and verifies via OTP", async () => {
     mockApiFetch
       .mockResolvedValueOnce({
         access_token: "tok-1",
         token_type: "bearer",
         message: "Account created. Please verify your email before logging in.",
-        dev_verification_token: "verify-token-1234567890",
         user: {
           id: "user-2",
           email: "newuser@pasaley.np",
@@ -158,8 +156,9 @@ describe("AuthPage", () => {
       expect(screen.getByText("Verify Your Email")).toBeInTheDocument();
     });
 
-    expect(screen.getByText("verify-token-1234567890")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Use Token" }));
+    fireEvent.change(screen.getByPlaceholderText("Enter 6-digit OTP"), {
+      target: { value: "123456" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Verify Email" }));
 
     await waitFor(() => {
@@ -167,10 +166,9 @@ describe("AuthPage", () => {
         "/auth/verify-email",
         expect.objectContaining({
           method: "POST",
-          body: JSON.stringify({ token: "verify-token-1234567890" }),
+          body: JSON.stringify({ email: "newuser@pasaley.np", otp: "123456" }),
         })
       );
     });
-    expect(mockApplyAuth).not.toHaveBeenCalled();
   });
 });

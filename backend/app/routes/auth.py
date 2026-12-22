@@ -3,7 +3,7 @@ import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -47,11 +47,6 @@ REFRESH_COOKIE_NAME = "pasaley_refresh_token"
 
 def _as_utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
-
-
-def _is_dev_token_exposed() -> bool:
-    settings = get_settings()
-    return settings.debug and settings.app_env.strip().lower() != "production"
 
 
 def _refresh_cookie_path() -> str:
@@ -130,7 +125,6 @@ def _issue_auth_response(
     include_refresh: bool = True,
     include_stores: bool = True,
     message: str | None = None,
-    dev_verification_token: str | None = None,
 ) -> AuthResponse:
     settings = get_settings()
     token = create_access_token(str(user.id), extra_claims={"email": user.email})
@@ -154,7 +148,6 @@ def _issue_auth_response(
         refresh_token=raw_refresh,
         expires_in=settings.access_token_expire_minutes * 60,
         message=message,
-        dev_verification_token=dev_verification_token,
         user=UserOut.model_validate(user),
         stores=_user_store_summaries(db, user) if include_stores else [],
     )
@@ -192,6 +185,49 @@ def _lookup_action_token_user_id(db: Session, token_hash: str, purpose: str) -> 
         .filter(ActionToken.token_hash == token_hash, ActionToken.purpose == purpose)
         .scalar()
     )
+
+
+def _create_email_otp(db: Session, user_id: uuid.UUID, expire_minutes: int) -> str:
+    db.query(ActionToken).filter(
+        ActionToken.user_id == user_id,
+        ActionToken.purpose == "email_verify",
+        ActionToken.used.is_(False),
+    ).update({"used": True})
+
+    otp = f"{secrets.randbelow(1_000_000):06d}"
+    db.add(
+        ActionToken(
+            user_id=user_id,
+            purpose="email_verify",
+            token_hash=hash_token(f"{user_id}:{otp}"),
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=expire_minutes),
+        )
+    )
+    return otp
+
+
+def _consume_email_otp(db: Session, user_id: uuid.UUID, otp: str) -> ActionToken:
+    token_row = (
+        db.query(ActionToken)
+        .filter(
+            ActionToken.user_id == user_id,
+            ActionToken.purpose == "email_verify",
+            ActionToken.token_hash == hash_token(f"{user_id}:{otp}"),
+        )
+        .first()
+    )
+    if token_row is None or token_row.used:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or already used OTP.",
+        )
+    if _as_utc(token_row.expires_at) <= datetime.now(timezone.utc):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="OTP has expired.",
+        )
+    token_row.used = True
+    return token_row
 
 
 def _create_action_token(
@@ -254,19 +290,6 @@ def _revoke_all_refresh_tokens(db: Session, user_id: uuid.UUID) -> None:
     ).update({"revoked": True})
 
 
-def _verify_email_token(raw_token: str, db: Session) -> MessageResponse:
-    uid, _ = _consume_action_token(db, raw_token, "email_verify")
-    user = db.get(User, uid)
-    if user is None or not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="User account unavailable.",
-        )
-    user.is_verified = True
-    db.commit()
-    return MessageResponse(message="Email verified successfully.")
-
-
 @router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
 @router.post("/signup", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
 def register(payload: RegisterRequest, response: Response, db: Session = Depends(get_db)) -> AuthResponse:
@@ -289,32 +312,40 @@ def register(payload: RegisterRequest, response: Response, db: Session = Depends
     db.add(user)
     db.flush()
 
-    raw_verify_token = _create_action_token(
-        db, user.id, "email_verify", settings.email_verify_expire_minutes
-    )
+    otp = _create_email_otp(db, user.id, settings.email_verify_expire_minutes)
     auth_resp = _issue_auth_response(
         db,
         user,
         response=response,
         include_stores=False,
-        message="Account created. Please verify your email before logging in.",
-        dev_verification_token=raw_verify_token if _is_dev_token_exposed() else None,
+        message="Account created. Enter the 6-digit OTP sent to your email.",
     )
-    send_verification_email(user.email, raw_verify_token)
+    send_verification_email(user.email, otp)
     return auth_resp
 
 
 @router.post("/verify-email", response_model=MessageResponse)
-def verify_email_post(payload: VerifyEmailRequest, db: Session = Depends(get_db)) -> MessageResponse:
-    return _verify_email_token(payload.token, db)
+def verify_email(payload: VerifyEmailRequest, db: Session = Depends(get_db)) -> MessageResponse:
+    email = normalize_email(payload.email)
+    uid = _lookup_user_id_by_email(db, email)
+    if uid is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid email or OTP.",
+        )
 
+    set_rls_user_context(db, uid)
+    user = db.get(User, uid)
+    if user is None or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid email or OTP.",
+        )
 
-@router.get("/verify-email", response_model=MessageResponse)
-def verify_email_get(
-    token: str = Query(..., min_length=16),
-    db: Session = Depends(get_db),
-) -> MessageResponse:
-    return _verify_email_token(token, db)
+    _consume_email_otp(db, user.id, payload.otp)
+    user.is_verified = True
+    db.commit()
+    return MessageResponse(message="Email verified successfully.")
 
 
 @router.post("/resend-verification", response_model=MessageResponse)
@@ -322,23 +353,17 @@ def resend_verification(payload: EmailRequest, db: Session = Depends(get_db)) ->
     settings = get_settings()
     email = normalize_email(payload.email)
     uid = _lookup_user_id_by_email(db, email)
-    dev_token: str | None = None
 
     if uid is not None:
         set_rls_user_context(db, uid)
         user = db.get(User, uid)
         if user is not None and user.is_active and not user.is_verified:
-            raw_token = _create_action_token(
-                db, user.id, "email_verify", settings.email_verify_expire_minutes
-            )
+            otp = _create_email_otp(db, user.id, settings.email_verify_expire_minutes)
             db.commit()
-            send_verification_email(user.email, raw_token)
-            if _is_dev_token_exposed():
-                dev_token = raw_token
+            send_verification_email(user.email, otp)
 
     return MessageResponse(
-        message="If an unverified account exists for that email, a verification email has been sent.",
-        dev_token=dev_token,
+        message="If an unverified account exists for that email, a new 6-digit OTP has been sent."
     )
 
 
@@ -360,7 +385,7 @@ def login(payload: LoginRequest, response: Response, db: Session = Depends(get_d
     if not user.is_verified:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Email not verified. Please verify your email or request a new link.",
+            detail="Email not verified. Please verify your email or request a new OTP.",
         )
 
     user.last_login_at = datetime.now(timezone.utc)
@@ -460,7 +485,6 @@ def forgot_password(payload: EmailRequest, db: Session = Depends(get_db)) -> Mes
     settings = get_settings()
     email = normalize_email(payload.email)
     uid = _lookup_user_id_by_email(db, email)
-    dev_token: str | None = None
 
     if uid is not None:
         set_rls_user_context(db, uid)
@@ -471,12 +495,9 @@ def forgot_password(payload: EmailRequest, db: Session = Depends(get_db)) -> Mes
             )
             db.commit()
             send_password_reset_email(user.email, raw_token)
-            if _is_dev_token_exposed():
-                dev_token = raw_token
 
     return MessageResponse(
-        message="If that email exists, a password reset link has been sent.",
-        dev_token=dev_token,
+        message="If that email exists, a password reset link has been sent."
     )
 
 

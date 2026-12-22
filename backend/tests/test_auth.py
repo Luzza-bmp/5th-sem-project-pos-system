@@ -15,14 +15,19 @@ def test_register_normalizes_email_and_blocks_duplicates(client):
     assert r2.status_code == 409
 
 
-def test_login_rejects_wrong_credentials_and_requires_verified_email(client):
+def test_login_rejects_wrong_credentials_and_requires_verified_email(client, monkeypatch):
+    verification_otps = []
+    monkeypatch.setattr(
+        "app.routes.auth.send_verification_email",
+        lambda email, otp: verification_otps.append(otp),
+    )
     reg = client.post(
         "/api/v1/auth/register",
         json={"email": "cashier@pasaley.np", "full_name": "Cashier One", "password": "ValidPassword123"},
     )
     assert reg.status_code == 201
-    verify_token = reg.json()["dev_verification_token"]
-    assert verify_token
+    assert len(verification_otps) == 1
+    verify_otp = verification_otps[0]
 
     unverified = client.post(
         "/api/v1/auth/login",
@@ -31,7 +36,10 @@ def test_login_rejects_wrong_credentials_and_requires_verified_email(client):
     assert unverified.status_code == 403
     assert "not verified" in unverified.json()["detail"].lower()
 
-    verified = client.post("/api/v1/auth/verify-email", json={"token": verify_token})
+    verified = client.post(
+        "/api/v1/auth/verify-email",
+        json={"email": "cashier@pasaley.np", "otp": verify_otp},
+    )
     assert verified.status_code == 200
 
     bad = client.post(
@@ -95,7 +103,12 @@ def test_refresh_token_rotation_and_logout_revocation(client):
     assert after_logout.status_code == 401
 
 
-def test_change_password_revokes_refresh_tokens_and_updates_credentials(client):
+def test_change_password_revokes_refresh_tokens_and_updates_credentials(client, monkeypatch):
+    verification_otps = []
+    monkeypatch.setattr(
+        "app.routes.auth.send_verification_email",
+        lambda email, otp: verification_otps.append(otp),
+    )
     reg = client.post(
         "/api/v1/auth/register",
         json={"email": "pw@pasaley.np", "full_name": "PW User", "password": "OldPassword123"},
@@ -105,7 +118,7 @@ def test_change_password_revokes_refresh_tokens_and_updates_credentials(client):
     refresh_token = reg.json()["refresh_token"]
     verify_res = client.post(
         "/api/v1/auth/verify-email",
-        json={"token": reg.json()["dev_verification_token"]},
+        json={"email": "pw@pasaley.np", "otp": verification_otps[0]},
     )
     assert verify_res.status_code == 200
 
@@ -163,7 +176,22 @@ def test_httponly_cookie_refresh_rotation_and_logout(client):
     assert after_logout.status_code == 401
 
 
-def test_email_verification_get_resend_password_reset_and_logout_all(client):
+def test_email_verification_resend_password_reset_and_logout_all(client, monkeypatch):
+    verification_otps = []
+    reset_tokens = []
+    otp_values = iter((123456, 654321))
+    monkeypatch.setattr(
+        "app.routes.auth.secrets.randbelow",
+        lambda _limit: next(otp_values),
+    )
+    monkeypatch.setattr(
+        "app.routes.auth.send_verification_email",
+        lambda email, otp: verification_otps.append(otp),
+    )
+    monkeypatch.setattr(
+        "app.routes.auth.send_password_reset_email",
+        lambda email, token: reset_tokens.append(token),
+    )
     reg = client.post(
         "/api/v1/auth/register",
         json={"email": "verify@pasaley.np", "full_name": "Verify User", "password": "Password123"},
@@ -171,21 +199,27 @@ def test_email_verification_get_resend_password_reset_and_logout_all(client):
     assert reg.status_code == 201
     body = reg.json()
     assert body["user"]["is_verified"] is False
-    first_token = body["dev_verification_token"]
-    assert first_token
+    first_otp = verification_otps[-1]
 
     resent = client.post("/api/v1/auth/resend-verification", json={"email": "verify@pasaley.np"})
     assert resent.status_code == 200
-    second_token = resent.json()["dev_token"]
-    assert second_token and second_token != first_token
+    second_otp = verification_otps[-1]
+    assert second_otp and second_otp != first_otp
 
-    # Previous token was invalidated on resend
-    assert client.post("/api/v1/auth/verify-email", json={"token": first_token}).status_code == 400
+    assert client.post(
+        "/api/v1/auth/verify-email",
+        json={"email": "verify@pasaley.np", "otp": first_otp},
+    ).status_code == 400
 
-    # GET verification link works and is single-use
-    get_verify = client.get(f"/api/v1/auth/verify-email?token={second_token}")
-    assert get_verify.status_code == 200
-    assert client.get(f"/api/v1/auth/verify-email?token={second_token}").status_code == 400
+    verify = client.post(
+        "/api/v1/auth/verify-email",
+        json={"email": "verify@pasaley.np", "otp": second_otp},
+    )
+    assert verify.status_code == 200
+    assert client.post(
+        "/api/v1/auth/verify-email",
+        json={"email": "verify@pasaley.np", "otp": second_otp},
+    ).status_code == 400
 
     # Forgot + reset password revokes refresh tokens and allows new password login
     login_res = client.post(
@@ -197,8 +231,8 @@ def test_email_verification_get_resend_password_reset_and_logout_all(client):
 
     forgot = client.post("/api/v1/auth/forgot-password", json={"email": "verify@pasaley.np"})
     assert forgot.status_code == 200
-    reset_token = forgot.json()["dev_token"]
-    assert reset_token
+    assert len(reset_tokens) == 1
+    reset_token = reset_tokens[0]
 
     reset = client.post(
         "/api/v1/auth/reset-password",
