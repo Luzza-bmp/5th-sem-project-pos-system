@@ -18,8 +18,8 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import { useEffect, useState } from "react";
-import { BrowserRouter, NavLink, Navigate, Route, Routes, useNavigate } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { apiFetch, hasPermission, NotificationItem } from "./api/client";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { AccountingPage } from "./pages/AccountingPage";
@@ -57,34 +57,97 @@ function AppShell() {
     logout,
   } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const searchContainerRef = useRef<HTMLDivElement>(null);
+  const notifContainerRef = useRef<HTMLDivElement>(null);
 
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SearchResults | null>(null);
+  const [showSearchDropdown, setShowSearchDropdown] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [showNotifDrawer, setShowNotifDrawer] = useState(false);
 
   const activeStoreId = activeStore?.store_id;
 
   useEffect(() => {
+    setShowNotifDrawer(false);
+    setShowSearchDropdown(false);
+    setSearchQuery("");
+    setSearchResults(null);
+    setNotifications([]);
     if (!activeStoreId) return;
+    let cancelled = false;
     apiFetch<NotificationItem[]>(`/stores/${activeStoreId}/notifications`)
-      .then(setNotifications)
+      .then((items) => {
+        if (!cancelled) setNotifications(items);
+      })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [activeStoreId]);
+
+  useEffect(() => {
+    setShowNotifDrawer(false);
+    setShowSearchDropdown(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (!showNotifDrawer && !showSearchDropdown) return;
+
+    const handleMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        searchContainerRef.current?.contains(target) ||
+        notifContainerRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setShowNotifDrawer(false);
+      setShowSearchDropdown(false);
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowNotifDrawer(false);
+        setShowSearchDropdown(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handleMouseDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [showNotifDrawer, showSearchDropdown]);
 
   useEffect(() => {
     if (!activeStoreId || searchQuery.trim().length < 2) {
       setSearchResults(null);
+      setShowSearchDropdown(false);
       return;
     }
+    let cancelled = false;
     const t = setTimeout(() => {
       apiFetch<SearchResults>(`/stores/${activeStoreId}/search?q=${encodeURIComponent(searchQuery.trim())}`)
-        .then(setSearchResults)
-        .catch(() => setSearchResults(null));
+        .then((res) => {
+          if (cancelled) return;
+          setSearchResults(res);
+          setShowSearchDropdown(true);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setSearchResults(null);
+          setShowSearchDropdown(false);
+        });
     }, 220);
-    return () => clearTimeout(t);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
   }, [searchQuery, activeStoreId]);
 
   const markAllRead = async () => {
@@ -246,7 +309,7 @@ function AppShell() {
             </div>
           </div>
 
-          <div style={{ position: "relative", flex: "1 1 260px", maxWidth: 380 }}>
+          <div ref={searchContainerRef} style={{ position: "relative", flex: "1 1 260px", maxWidth: 380 }}>
             <div style={{ display: "flex", alignItems: "center", position: "relative" }}>
               <Search size={15} style={{ position: "absolute", left: 10, color: "var(--text-muted)" }} />
               <input
@@ -254,10 +317,19 @@ function AppShell() {
                 style={{ paddingLeft: 32 }}
                 placeholder="Search products, invoices, suppliers..."
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onFocus={() => {
+                  setShowNotifDrawer(false);
+                  if (searchResults && searchQuery.trim().length >= 2) {
+                    setShowSearchDropdown(true);
+                  }
+                }}
+                onChange={(e) => {
+                  setShowNotifDrawer(false);
+                  setSearchQuery(e.target.value);
+                }}
               />
             </div>
-            {searchResults && (
+            {showSearchDropdown && searchResults && (
               <div className="search-dropdown">
                 {searchResults.products.length === 0 &&
                 searchResults.invoices.length === 0 &&
@@ -271,6 +343,7 @@ function AppShell() {
                         style={{ padding: "6px 8px", borderRadius: 8, cursor: "pointer", fontSize: 13 }}
                         onClick={() => {
                           setSearchQuery("");
+                          setShowSearchDropdown(false);
                           navigate("/inventory");
                         }}
                       >
@@ -283,6 +356,7 @@ function AppShell() {
                         style={{ padding: "6px 8px", borderRadius: 8, cursor: "pointer", fontSize: 13 }}
                         onClick={() => {
                           setSearchQuery("");
+                          setShowSearchDropdown(false);
                           navigate("/orders");
                         }}
                       >
@@ -295,6 +369,7 @@ function AppShell() {
                         style={{ padding: "6px 8px", borderRadius: 8, cursor: "pointer", fontSize: 13 }}
                         onClick={() => {
                           setSearchQuery("");
+                          setShowSearchDropdown(false);
                           navigate("/parties");
                         }}
                       >
@@ -312,10 +387,15 @@ function AppShell() {
               {isOnline ? <Wifi size={12} /> : <WifiOff size={12} />} {isOnline ? "Online" : "Offline"}
             </span>
 
-            <div style={{ position: "relative" }}>
+            <div ref={notifContainerRef} style={{ position: "relative" }}>
               <button
                 className="btn btn-secondary"
-                onClick={() => setShowNotifDrawer((v) => !v)}
+                aria-expanded={showNotifDrawer}
+                aria-haspopup="true"
+                onClick={() => {
+                  setShowSearchDropdown(false);
+                  setShowNotifDrawer((v) => !v);
+                }}
                 style={{ position: "relative", padding: "8px 10px" }}
                 title="Notifications"
               >

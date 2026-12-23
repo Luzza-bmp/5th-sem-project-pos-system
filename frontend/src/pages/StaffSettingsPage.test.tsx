@@ -348,4 +348,27 @@ describe("StaffSettingsPage", () => {
     expect(screen.queryByRole("button", { name: "Enable" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
   });
+
+  it("renders Edit Staff save errors inside the modal rather than behind the backdrop (BUG-26)", async () => {
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/stores/store-1/members" && !options?.method) {
+        return Promise.resolve(sampleMembers);
+      }
+      if (path === "/stores/store-1/members/member-mgr" && options?.method === "PATCH") {
+        return Promise.reject(new Error("Role update rejected"));
+      }
+      return Promise.resolve({});
+    });
+
+    renderStaffSettings();
+
+    await screen.findByText("Store Manager");
+    const editButtons = screen.getAllByRole("button", { name: /Edit Staff/i });
+    fireEvent.click(editButtons[1]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    const errBanner = await screen.findByText("Role update rejected");
+    expect(errBanner.closest(".modal-card")).not.toBeNull();
+  });
 });

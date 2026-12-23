@@ -1,0 +1,122 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "./App";
+
+const mockApiFetch = vi.fn();
+
+const mockAuthState = {
+  user: {
+    id: "user-1",
+    email: "owner@pasaley.np",
+    full_name: "Store Owner",
+    app_lock_enabled: false,
+  },
+  stores: [
+    {
+      store_id: "store-1",
+      store_name: "Pasaley Mart",
+      role: "owner" as const,
+      currency_code: "NPR",
+      theme_color: "#D81B60",
+      permissions: ["product:read", "reports:read"],
+    },
+  ],
+  activeStore: {
+    store_id: "store-1",
+    store_name: "Pasaley Mart",
+    role: "owner" as const,
+    currency_code: "NPR",
+    theme_color: "#D81B60",
+    permissions: ["product:read", "reports:read"],
+  },
+  loading: false,
+  isLocked: false,
+  isOnline: true,
+  setActiveStoreId: vi.fn(),
+  lockApp: vi.fn(),
+  unlockApp: vi.fn(),
+  logout: vi.fn(),
+};
+
+vi.mock("./context/AuthContext", () => ({
+  AuthProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  useAuth: () => mockAuthState,
+}));
+
+vi.mock("./api/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./api/client")>();
+  return {
+    ...actual,
+    apiFetch: (...args: unknown[]) => mockApiFetch(...args),
+  };
+});
+
+vi.mock("./pages/PosCheckoutPage", () => ({
+  PosCheckoutPage: () => <div>POS Page</div>,
+}));
+
+describe("AppShell popovers (BUG-20)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.includes("/notifications")) {
+        return Promise.resolve([
+          {
+            id: "notif-1",
+            title: "Low Stock",
+            message: "Tea is low",
+            is_read: false,
+          },
+        ]);
+      }
+      if (path.includes("/search")) {
+        return Promise.resolve({
+          products: [{ id: "prod-1", name: "Organic Tea", sku: "TEA-1", unit_price: 100, stock_qty: 5 }],
+          invoices: [],
+          parties: [],
+        });
+      }
+      return Promise.resolve([]);
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    cleanup();
+  });
+
+  it("closes notifications when search opens, closes search when notifications open, and closes on Escape & click-outside", async () => {
+    render(<App />);
+
+    // Open notifications drawer
+    const notifBtn = screen.getByTitle("Notifications");
+    fireEvent.click(notifBtn);
+    expect(screen.getByText("Notifications")).toBeInTheDocument();
+
+    // Typing in search closes notifications drawer and opens search dropdown
+    const searchInput = screen.getByPlaceholderText("Search products, invoices, suppliers...");
+    fireEvent.change(searchInput, { target: { value: "Tea" } });
+    expect(screen.queryByText("Notifications")).not.toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(screen.getByText(/Organic Tea/)).toBeInTheDocument();
+
+    // Opening notifications closes search dropdown
+    fireEvent.click(notifBtn);
+    expect(screen.getByText("Notifications")).toBeInTheDocument();
+    expect(screen.queryByText(/Organic Tea/)).not.toBeInTheDocument();
+
+    // Escape closes notifications
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByText("Notifications")).not.toBeInTheDocument();
+
+    // Click outside closes open popover
+    fireEvent.click(notifBtn);
+    expect(screen.getByText("Notifications")).toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByText("Notifications")).not.toBeInTheDocument();
+  });
+});

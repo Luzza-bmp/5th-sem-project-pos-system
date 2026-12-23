@@ -13,14 +13,21 @@ interface AuditPageResponse {
 export function ActivitySearchPage() {
   const { activeStore } = useAuth();
   const [page, setPage] = useState(1);
-  const [deviceFilter, setDeviceFilter] = useState("");
+  const [deviceInput, setDeviceInput] = useState("");
+  const [appliedDevice, setAppliedDevice] = useState("");
   const [data, setData] = useState<AuditPageResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const storeId = activeStore?.store_id;
+  const [prevStoreId, setPrevStoreId] = useState(storeId);
+  if (storeId !== prevStoreId) {
+    setPrevStoreId(storeId);
+    if (page !== 1) setPage(1);
+  }
 
   const loadFeed = useCallback(async (targetPage: number, dev: string) => {
     if (!storeId) return;
+    setError(null);
     try {
       const qs = new URLSearchParams({ page: String(targetPage), limit: "15" });
       if (dev.trim()) qs.set("device", dev.trim());
@@ -32,12 +39,35 @@ export function ActivitySearchPage() {
   }, [storeId]);
 
   useEffect(() => {
-    void loadFeed(page, deviceFilter);
-  }, [loadFeed, page, deviceFilter]);
+    const trimmed = deviceInput.trim();
+    if (trimmed === appliedDevice) return;
+    const t = setTimeout(() => {
+      setPage(1);
+      setAppliedDevice(trimmed);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [deviceInput, appliedDevice]);
+
+  useEffect(() => {
+    void loadFeed(page, appliedDevice);
+  }, [loadFeed, page, appliedDevice]);
 
   if (!activeStore) return null;
 
   const totalPages = data ? Math.max(1, Math.ceil(data.total / data.limit)) : 1;
+
+  const handleFilterSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = deviceInput.trim();
+    if (trimmed !== appliedDevice) {
+      setPage(1);
+      setAppliedDevice(trimmed);
+    } else if (page !== 1) {
+      setPage(1);
+    } else {
+      void loadFeed(1, appliedDevice);
+    }
+  };
 
   return (
     <div style={{ display: "grid", gap: 16 }}>
@@ -48,24 +78,18 @@ export function ActivitySearchPage() {
             Paginated cross-device activity feed and store-wide operational audit events.
           </div>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
+        <form onSubmit={handleFilterSubmit} style={{ display: "flex", gap: 8 }}>
           <input
             className="input"
             style={{ width: 210 }}
             placeholder="Filter by device name..."
-            value={deviceFilter}
-            onChange={(e) => setDeviceFilter(e.target.value)}
+            value={deviceInput}
+            onChange={(e) => setDeviceInput(e.target.value)}
           />
-          <button
-            className="btn btn-secondary"
-            onClick={() => {
-              setPage(1);
-              void loadFeed(1, deviceFilter);
-            }}
-          >
+          <button type="submit" className="btn btn-secondary">
             Filter
           </button>
-        </div>
+        </form>
       </div>
 
       {error && <div className="badge badge-danger">{error}</div>}

@@ -92,7 +92,7 @@ export function InvoicesReportsPage() {
             Dashboard KPIs, sales & profit breakdown, trends, and CSV / PDF business reports.
           </div>
         </div>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <div className="no-print" style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
           <select className="select" value={period} onChange={(e) => setPeriod(e.target.value as typeof period)}>
             <option value="daily">Daily</option>
             <option value="weekly">Weekly</option>

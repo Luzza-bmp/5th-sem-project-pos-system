@@ -84,6 +84,16 @@ def _verify_with_provider(payment: Payment, req: PaymentVerifyRequest) -> tuple[
             detail="Payment provider verification timed out; please retry",
         )
 
+    if payment.amount.quantize(Decimal("0.01")) == Decimal("0.00"):
+        return True, json.dumps(
+            {
+                "mode": "zero_total",
+                "provider": payment.provider,
+                "provider_ref": payment.provider_ref,
+                "status": "COMPLETE",
+            }
+        )
+
     # Live eSewa / Khalti sandbox HTTP verification when real test keys & token are supplied
     if (
         payment.provider == "khalti_test"

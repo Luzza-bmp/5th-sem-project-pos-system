@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import or_
+from sqlalchemy import or_, update
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -236,38 +236,52 @@ def adjust_stock(
     ctx: StoreContext = Depends(require_permission("product:write")),
     db: Session = Depends(get_db),
 ):
-    product = (
-        db.query(Product)
-        .filter(Product.id == product_id, Product.store_id == ctx.store.id)
-        .first()
-    )
-    if product is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
+    conditions = [
+        Product.id == product_id,
+        Product.store_id == ctx.store.id,
+    ]
+    if payload.delta_qty < 0:
+        conditions.append(Product.stock_qty >= abs(payload.delta_qty))
 
-    new_qty = product.stock_qty + payload.delta_qty
-    if new_qty < 0:
+    stmt = (
+        update(Product)
+        .where(*conditions)
+        .values(stock_qty=Product.stock_qty + payload.delta_qty)
+        .returning(Product.stock_qty)
+    )
+    new_qty = db.execute(stmt).scalar_one_or_none()
+    if new_qty is None:
+        existing_qty = (
+            db.query(Product.stock_qty)
+            .filter(Product.id == product_id, Product.store_id == ctx.store.id)
+            .scalar()
+        )
+        if existing_qty is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Adjustment would result in negative stock ({new_qty})",
+            detail=f"Adjustment would result in negative stock ({existing_qty + payload.delta_qty})",
         )
 
-    product.stock_qty = new_qty
     db.add(
         StockMovement(
             store_id=ctx.store.id,
-            product_id=product.id,
+            product_id=product_id,
             actor_user_id=ctx.user.id,
             movement_type="adjustment",
             delta_qty=payload.delta_qty,
             balance_after=new_qty,
             reference_type="manual_adjustment",
-            reference_id=product.id,
+            reference_id=product_id,
             note=payload.note.strip(),
         )
     )
     db.commit()
-    db.refresh(product)
-    return product
+    return (
+        db.query(Product)
+        .filter(Product.id == product_id, Product.store_id == ctx.store.id)
+        .one()
+    )
 
 
 @router.get("/movements", response_model=list[StockMovementOut])
@@ -460,55 +474,127 @@ def reconcile_stock_count(
     ctx: StoreContext = Depends(require_permission("product:write")),
     db: Session = Depends(get_db),
 ):
-    sc = db.query(StockCount).filter(StockCount.id == count_id, StockCount.store_id == ctx.store.id).first()
-    if sc is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Stock count not found")
-    if sc.status == "reconciled":
-        return sc
-
-    items = json.loads(sc.items_json or "[]")
-    for entry in items:
-        pid = uuid.UUID(entry["product_id"])
-        p = db.query(Product).filter(Product.id == pid, Product.store_id == ctx.store.id).first()
-        if p is None:
-            continue
-        delta = int(entry["counted_qty"]) - p.stock_qty
-        if delta != 0:
-            p.stock_qty = int(entry["counted_qty"])
-            db.add(
-                StockMovement(
-                    store_id=ctx.store.id,
-                    product_id=p.id,
-                    actor_user_id=ctx.user.id,
-                    movement_type="adjustment",
-                    delta_qty=delta,
-                    balance_after=p.stock_qty,
-                    reference_type="stock_count",
-                    reference_id=sc.id,
-                    note=f"Physical count: {sc.title}",
-                )
+    try:
+        now = datetime.now(timezone.utc)
+        claimed = db.execute(
+            update(StockCount)
+            .where(
+                StockCount.id == count_id,
+                StockCount.store_id == ctx.store.id,
+                StockCount.status != "reconciled",
             )
-            if p.stock_qty <= p.low_stock_threshold:
-                create_notification(
-                    db,
-                    store_id=ctx.store.id,
-                    category="stock",
-                    title="Low Stock Alert",
-                    message=f"{p.name} has {p.stock_qty} {p.unit_type} left after stock count.",
-                )
+            .values(status="reconciled", reconciled_at=now)
+        )
+        if claimed.rowcount != 1:
+            sc = (
+                db.query(StockCount)
+                .filter(StockCount.id == count_id, StockCount.store_id == ctx.store.id)
+                .first()
+            )
+            if sc is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Stock count not found")
+            return sc
 
-    sc.status = "reconciled"
-    sc.reconciled_at = datetime.now(timezone.utc)
-    log_audit(
-        db,
-        store_id=ctx.store.id,
-        actor_user_id=ctx.user.id,
-        actor_name=ctx.user.full_name or ctx.user.email,
-        action="stock_count.reconcile",
-        entity_type="stock_count",
-        entity_id=str(sc.id),
-        summary=f"Reconciled physical stock count '{sc.title}'",
-    )
-    db.commit()
-    db.refresh(sc)
-    return sc
+        sc = (
+            db.query(StockCount)
+            .filter(StockCount.id == count_id, StockCount.store_id == ctx.store.id)
+            .one()
+        )
+
+        try:
+            raw_items = json.loads(sc.items_json or "[]")
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid stock count items payload",
+            ) from exc
+        if not isinstance(raw_items, list):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid stock count items payload",
+            )
+
+        parsed_by_product: dict[uuid.UUID, int] = {}
+        for entry in raw_items:
+            if not isinstance(entry, dict) or "product_id" not in entry or "counted_qty" not in entry:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid stock count item entry",
+                )
+            try:
+                pid = uuid.UUID(str(entry["product_id"]))
+                counted_qty = int(entry["counted_qty"])
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid stock count item entry",
+                ) from exc
+            if counted_qty < 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Counted quantity cannot be negative",
+                )
+            if pid in parsed_by_product:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Duplicate product_id in stock count",
+                )
+            parsed_by_product[pid] = counted_qty
+
+        # Lock products in deterministic UUID order (matching pos_service.py) to prevent AB-BA deadlocks.
+        for pid, counted_qty in sorted(parsed_by_product.items(), key=lambda item: str(item[0])):
+            p = (
+                db.query(Product)
+                .filter(Product.id == pid, Product.store_id == ctx.store.id)
+                .with_for_update()
+                .first()
+            )
+            if p is None:
+                continue
+            delta = counted_qty - p.stock_qty
+            if delta != 0:
+                p.stock_qty = counted_qty
+                db.add(
+                    StockMovement(
+                        store_id=ctx.store.id,
+                        product_id=p.id,
+                        actor_user_id=ctx.user.id,
+                        movement_type="adjustment",
+                        delta_qty=delta,
+                        balance_after=p.stock_qty,
+                        reference_type="stock_count",
+                        reference_id=sc.id,
+                        note=f"Physical count: {sc.title}",
+                    )
+                )
+                if p.stock_qty <= p.low_stock_threshold:
+                    create_notification(
+                        db,
+                        store_id=ctx.store.id,
+                        category="stock",
+                        title="Low Stock Alert",
+                        message=f"{p.name} has {p.stock_qty} {p.unit_type} left after stock count.",
+                    )
+
+        log_audit(
+            db,
+            store_id=ctx.store.id,
+            actor_user_id=ctx.user.id,
+            actor_name=ctx.user.full_name or ctx.user.email,
+            action="stock_count.reconcile",
+            entity_type="stock_count",
+            entity_id=str(sc.id),
+            summary=f"Reconciled physical stock count '{sc.title}'",
+        )
+        db.commit()
+        db.refresh(sc)
+        return sc
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to reconcile stock count atomically",
+        ) from exc

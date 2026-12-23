@@ -3,6 +3,33 @@ import { useCallback, useEffect, useState } from "react";
 import { apiFetch, Invoice } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
+interface ParsedCustomItem {
+  name: string;
+  qty: number;
+  line_total: number;
+}
+
+function parseCustomItems(raw: string | null | undefined): ParsedCustomItem[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null)
+      .map((item) => {
+        const qty = Number(item.qty);
+        const lineTotal = Number(item.line_total);
+        return {
+          name: typeof item.name === "string" && item.name.trim() ? item.name : "Custom Item",
+          qty: Number.isFinite(qty) && qty > 0 ? qty : 1,
+          line_total: Number.isFinite(lineTotal) ? lineTotal : 0,
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
 export function OrdersHistoryPage() {
   const { activeStore } = useAuth();
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -12,8 +39,10 @@ export function OrdersHistoryPage() {
   const [editCustomer, setEditCustomer] = useState("");
   const [editDiscount, setEditDiscount] = useState("0");
   const [editNotes, setEditNotes] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
   const [returning, setReturning] = useState<Invoice | null>(null);
   const [returnReason, setReturnReason] = useState("");
+  const [returnError, setReturnError] = useState<string | null>(null);
   const [receiptInvoice, setReceiptInvoice] = useState<Invoice | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -44,7 +73,7 @@ export function OrdersHistoryPage() {
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing) return;
-    setError(null);
+    setEditError(null);
     try {
       await apiFetch(`/stores/${activeStore.store_id}/invoices/${editing.id}`, {
         method: "PATCH",
@@ -55,9 +84,10 @@ export function OrdersHistoryPage() {
         }),
       });
       setEditing(null);
+      setEditError(null);
       await loadOrders();
     } catch (err) {
-      setError((err as Error).message);
+      setEditError((err as Error).message);
     }
   };
 
@@ -75,7 +105,7 @@ export function OrdersHistoryPage() {
   const handleReturn = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!returning) return;
-    setError(null);
+    setReturnError(null);
     try {
       await apiFetch(`/stores/${activeStore.store_id}/invoices/${returning.id}/return`, {
         method: "POST",
@@ -83,9 +113,10 @@ export function OrdersHistoryPage() {
       });
       setReturning(null);
       setReturnReason("");
+      setReturnError(null);
       await loadOrders();
     } catch (err) {
-      setError((err as Error).message);
+      setReturnError((err as Error).message);
     }
   };
 
@@ -140,15 +171,15 @@ export function OrdersHistoryPage() {
             ) : (
               filtered.map((inv) => (
                 <tr key={inv.id}>
-                  <td style={{ fontWeight: 700 }}>{inv.invoice_number}</td>
+                  <td style={{ fontWeight: 700, whiteSpace: "nowrap" }}>{inv.invoice_number}</td>
                   <td>
                     <span className={`badge ${inv.order_type === "purchase" ? "badge-info" : "badge-neutral"}`}>
                       {(inv.order_type || "sale").toUpperCase()}
                     </span>
                   </td>
                   <td>{inv.customer_name || "Walk-in"}</td>
-                  <td>{(inv.payment_method || "cash").toUpperCase()}</td>
-                  <td style={{ fontWeight: 700 }}>
+                  <td style={{ whiteSpace: "nowrap" }}>{(inv.payment_method || "cash").toUpperCase()}</td>
+                  <td style={{ fontWeight: 700, whiteSpace: "nowrap" }}>
                     {activeStore.currency_code} {Number(inv.total).toFixed(2)}
                   </td>
                   <td>
@@ -164,7 +195,7 @@ export function OrdersHistoryPage() {
                       {inv.status}
                     </span>
                   </td>
-                  <td style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                  <td style={{ fontSize: 12, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
                     {new Date(inv.created_at).toLocaleString()}
                   </td>
                   <td>
@@ -184,6 +215,7 @@ export function OrdersHistoryPage() {
                             style={{ padding: "5px 8px", fontSize: 12 }}
                             onClick={() => {
                               setEditing(inv);
+                              setEditError(null);
                               setEditCustomer(inv.customer_name || "");
                               setEditDiscount(String(inv.discount));
                               setEditNotes(inv.notes || "");
@@ -204,7 +236,10 @@ export function OrdersHistoryPage() {
                             <button
                               className="btn btn-secondary"
                               style={{ padding: "5px 8px", fontSize: 12 }}
-                              onClick={() => setReturning(inv)}
+                              onClick={() => {
+                                setReturning(inv);
+                                setReturnError(null);
+                              }}
                               title="Process Return"
                             >
                               <RotateCcw size={13} />
@@ -225,6 +260,11 @@ export function OrdersHistoryPage() {
         <div className="modal-backdrop">
           <form className="modal-card" onSubmit={handleSaveEdit}>
             <h3 style={{ marginTop: 0 }}>Edit Order {editing.invoice_number}</h3>
+            {editError && (
+              <div className="badge badge-danger" style={{ padding: "8px 12px", borderRadius: 10, marginBottom: 10, width: "100%" }}>
+                {editError}
+              </div>
+            )}
             <div style={{ display: "grid", gap: 10 }}>
               <input
                 className="input"
@@ -248,7 +288,14 @@ export function OrdersHistoryPage() {
                 onChange={(e) => setEditNotes(e.target.value)}
               />
               <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-                <button type="button" className="btn btn-secondary" onClick={() => setEditing(null)}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => {
+                    setEditing(null);
+                    setEditError(null);
+                  }}
+                >
                   Cancel
                 </button>
                 <button type="submit" className="btn btn-primary">
@@ -264,6 +311,11 @@ export function OrdersHistoryPage() {
         <div className="modal-backdrop">
           <form className="modal-card" onSubmit={handleReturn}>
             <h3 style={{ marginTop: 0 }}>Return Order {returning.invoice_number}</h3>
+            {returnError && (
+              <div className="badge badge-danger" style={{ padding: "8px 12px", borderRadius: 10, marginBottom: 10, width: "100%" }}>
+                {returnError}
+              </div>
+            )}
             <p style={{ fontSize: 13, color: "var(--text-muted)" }}>
               Returning this order will restore catalog stock quantities and mark the order as refunded.
             </p>
@@ -277,7 +329,14 @@ export function OrdersHistoryPage() {
               style={{ marginBottom: 12 }}
             />
             <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-              <button type="button" className="btn btn-secondary" onClick={() => setReturning(null)}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setReturning(null);
+                  setReturnError(null);
+                }}
+              >
                 Cancel
               </button>
               <button type="submit" className="btn btn-primary">
@@ -289,7 +348,7 @@ export function OrdersHistoryPage() {
       )}
 
       {receiptInvoice && (
-        <div className="modal-backdrop">
+        <div className="modal-backdrop receipt-print-modal">
           <div className="modal-card">
             <div style={{ textAlign: "center", borderBottom: "1px dashed var(--border)", paddingBottom: 12, marginBottom: 12 }}>
               <h3 style={{ margin: 0 }}>{activeStore.store_name}</h3>
@@ -308,19 +367,16 @@ export function OrdersHistoryPage() {
                   </span>
                 </div>
               ))}
-              {receiptInvoice.custom_items_json &&
-                (JSON.parse(receiptInvoice.custom_items_json) as Array<{ name: string; qty: number; line_total: string }>).map(
-                  (ci, idx) => (
-                    <div key={idx} style={{ display: "flex", justifyContent: "space-between" }}>
-                      <span>
-                        {ci.name} (Custom) x {ci.qty}
-                      </span>
-                      <span>
-                        {activeStore.currency_code} {Number(ci.line_total).toFixed(2)}
-                      </span>
-                    </div>
-                  )
-                )}
+              {parseCustomItems(receiptInvoice.custom_items_json).map((ci, idx) => (
+                <div key={idx} style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span>
+                    {ci.name} (Custom) x {ci.qty}
+                  </span>
+                  <span>
+                    {activeStore.currency_code} {ci.line_total.toFixed(2)}
+                  </span>
+                </div>
+              ))}
             </div>
             <div style={{ borderTop: "1px dashed var(--border)", paddingTop: 10, fontSize: 13, display: "grid", gap: 4 }}>
               <div style={{ display: "flex", justifyContent: "space-between" }}>
@@ -346,7 +402,7 @@ export function OrdersHistoryPage() {
                 </span>
               </div>
             </div>
-            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 16 }}>
+            <div className="no-print" style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 16 }}>
               <button className="btn btn-secondary" onClick={() => window.print()}>
                 <Printer size={14} /> Print
               </button>

@@ -159,3 +159,85 @@ def test_list_stock_movements_archived_product_keeps_name_and_store_isolation(cl
 
     forbidden = client.get(f"/api/v1/stores/{store1_id}/products/movements", headers=headers2)
     assert forbidden.status_code == 403
+
+
+def test_atomic_adjust_stock_and_idempotent_reconcile_stock_count(client):
+    store_id, headers = _setup_store_and_owner(client, email="owner-atomic@pasaley.np", name="Atomic Owner")
+
+    p1 = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Matcha Tin", "unit_price": "300.00", "stock_qty": 4},
+    ).json()
+
+    # Over-deduction is rejected with 409 and leaves stock unchanged
+    neg_res = client.post(
+        f"/api/v1/stores/{store_id}/products/{p1['id']}/adjust-stock",
+        headers=headers,
+        json={"delta_qty": -5, "note": "Too much deduction"},
+    )
+    assert neg_res.status_code == 409
+    prods = client.get(f"/api/v1/stores/{store_id}/products", headers=headers).json()
+    assert prods[0]["stock_qty"] == 4
+
+    # Valid adjustment updates stock and records accurate balance_after
+    ok_res = client.post(
+        f"/api/v1/stores/{store_id}/products/{p1['id']}/adjust-stock",
+        headers=headers,
+        json={"delta_qty": -2, "note": "Damaged tins"},
+    )
+    assert ok_res.status_code == 200
+    assert ok_res.json()["stock_qty"] == 2
+
+    # Stock count reconciliation is idempotent on repeat calls
+    sc = client.post(
+        f"/api/v1/stores/{store_id}/products/stock-counts",
+        headers=headers,
+        json={"title": "Weekly Audit", "items": [{"product_id": p1["id"], "counted_qty": 7}]},
+    ).json()
+
+    r1 = client.post(
+        f"/api/v1/stores/{store_id}/products/stock-counts/{sc['id']}/reconcile",
+        headers=headers,
+    )
+    assert r1.status_code == 200
+    assert r1.json()["status"] == "reconciled"
+
+    r2 = client.post(
+        f"/api/v1/stores/{store_id}/products/stock-counts/{sc['id']}/reconcile",
+        headers=headers,
+    )
+    assert r2.status_code == 200
+    assert r2.json()["status"] == "reconciled"
+
+    movements = client.get(f"/api/v1/stores/{store_id}/products/movements", headers=headers).json()
+    sc_movements = [m for m in movements if m["reference_type"] == "stock_count"]
+    assert len(sc_movements) == 1
+    assert sc_movements[0]["delta_qty"] == 5
+    assert sc_movements[0]["balance_after"] == 7
+
+    # Missing product_id on adjust-stock returns 404
+    missing_res = client.post(
+        f"/api/v1/stores/{store_id}/products/00000000-0000-0000-0000-000000000000/adjust-stock",
+        headers=headers,
+        json={"delta_qty": 1, "note": "Missing product"},
+    )
+    assert missing_res.status_code == 404
+
+    # Duplicate product_id in stock count fails with 400 and rolls back status
+    dup_sc = client.post(
+        f"/api/v1/stores/{store_id}/products/stock-counts",
+        headers=headers,
+        json={
+            "title": "Dup Audit",
+            "items": [
+                {"product_id": p1["id"], "counted_qty": 8},
+                {"product_id": p1["id"], "counted_qty": 9},
+            ],
+        },
+    ).json()
+    dup_rec = client.post(
+        f"/api/v1/stores/{store_id}/products/stock-counts/{dup_sc['id']}/reconcile",
+        headers=headers,
+    )
+    assert dup_rec.status_code == 400

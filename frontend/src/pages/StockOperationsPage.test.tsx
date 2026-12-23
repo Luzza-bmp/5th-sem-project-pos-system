@@ -198,6 +198,8 @@ describe("StockOperationsPage Movement History", () => {
     fireEvent.click(screen.getByRole("button", { name: /Movement History/i }));
 
     const loadMoreBtn = await screen.findByRole("button", { name: /Load More/i });
+    expect(loadMoreBtn).toHaveClass("btn", "btn-secondary");
+    expect(screen.getByRole("button", { name: /Refresh/i })).toHaveClass("btn", "btn-secondary");
     fireEvent.click(loadMoreBtn);
 
     await screen.findByText("Note 50");

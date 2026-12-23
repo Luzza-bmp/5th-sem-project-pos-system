@@ -532,31 +532,33 @@ export function PosCheckoutPage() {
             onChange={(e) => updateActiveSession((s) => ({ ...s, customerName: e.target.value }))}
           />
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
-            <div>
-              <label style={{ fontSize: 12, color: "var(--text-muted)" }}>Discount ({currency})</label>
-              <input
-                className="input"
-                type="number"
-                min="0"
-                step="0.01"
-                value={activeSession.discount}
-                onChange={(e) => updateActiveSession((s) => ({ ...s, discount: e.target.value }))}
-              />
-            </div>
-            <div>
-              <label style={{ fontSize: 12, color: "var(--text-muted)" }}>Tax Rate (%)</label>
-              <input
-                className="input"
-                type="number"
-                min="0"
-                max="100"
-                step="0.01"
-                aria-label="Cart Tax Rate (%)"
-                placeholder={`Default (${activeSession.orderType === "sale" ? storeTaxRate : 0}%)`}
-                value={activeSession.taxRateOverride ?? ""}
-                onChange={(e) => updateActiveSession((s) => ({ ...s, taxRateOverride: e.target.value }))}
-              />
+          <div style={{ display: "grid", gap: 8 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <div>
+                <label style={{ fontSize: 12, color: "var(--text-muted)" }}>Discount ({currency})</label>
+                <input
+                  className="input"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={activeSession.discount}
+                  onChange={(e) => updateActiveSession((s) => ({ ...s, discount: e.target.value }))}
+                />
+              </div>
+              <div>
+                <label style={{ fontSize: 12, color: "var(--text-muted)" }}>Tax Rate (%)</label>
+                <input
+                  className="input"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.01"
+                  aria-label="Cart Tax Rate (%)"
+                  placeholder={`Default (${activeSession.orderType === "sale" ? storeTaxRate : 0}%)`}
+                  value={activeSession.taxRateOverride ?? ""}
+                  onChange={(e) => updateActiveSession((s) => ({ ...s, taxRateOverride: e.target.value }))}
+                />
+              </div>
             </div>
             <div>
               <label style={{ fontSize: 12, color: "var(--text-muted)" }}>Payment Method</label>
@@ -676,7 +678,7 @@ export function PosCheckoutPage() {
       )}
 
       {paidReceipt && (
-        <div className="modal-backdrop">
+        <div className="modal-backdrop receipt-print-modal">
           <div className="modal-card">
             <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--success)", fontWeight: 700, fontSize: 17 }}>
               <CheckCircle2 size={20} /> Receipt #{paidReceipt.invoice_number}
@@ -708,7 +710,7 @@ export function PosCheckoutPage() {
                 <span>{currency} {Number(paidReceipt.total).toFixed(2)}</span>
               </div>
             </div>
-            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+            <div className="no-print" style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
               <button className="btn btn-secondary" onClick={() => window.print()}>
                 <Printer size={14} /> Print Receipt
               </button>

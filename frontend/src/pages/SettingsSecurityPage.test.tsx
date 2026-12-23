@@ -30,9 +30,11 @@ const mockUser = {
   created_at: "2026-12-01T00:00:00Z",
 };
 
+let currentUser = { ...mockUser };
+
 vi.mock("../context/AuthContext", () => ({
   useAuth: () => ({
-    user: mockUser,
+    user: currentUser,
     activeStore: mockActiveStore,
     refreshSession: mockRefreshSession,
     lockApp: mockLockApp,
@@ -50,6 +52,7 @@ vi.mock("../api/client", async (importOriginal) => {
 describe("SettingsSecurityPage store profile fields", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    currentUser = { ...mockUser };
     mockRefreshSession.mockResolvedValue(undefined);
     mockApiFetch.mockResolvedValue({});
   });
@@ -138,5 +141,17 @@ describe("SettingsSecurityPage store profile fields", () => {
     expect(screen.queryByPlaceholderText("Issue Subject")).not.toBeInTheDocument();
     expect(mockApiFetch).not.toHaveBeenCalledWith(expect.stringContaining("/support/tickets"), expect.anything());
     expect(mockApiFetch).not.toHaveBeenCalledWith(expect.stringContaining("/support/tickets"));
+  });
+
+  it("syncs profile form fields when user updates after mount (BUG-26)", () => {
+    const { rerender } = render(<SettingsSecurityPage />);
+    expect((screen.getByPlaceholderText("Full Name") as HTMLInputElement).value).toBe("Store Owner");
+    expect((screen.getByPlaceholderText("Phone Number") as HTMLInputElement).value).toBe("9800000000");
+
+    currentUser = { ...mockUser, full_name: "Updated Owner", phone: "9811111111", app_lock_enabled: true };
+    rerender(<SettingsSecurityPage />);
+
+    expect((screen.getByPlaceholderText("Full Name") as HTMLInputElement).value).toBe("Updated Owner");
+    expect((screen.getByPlaceholderText("Phone Number") as HTMLInputElement).value).toBe("9811111111");
   });
 });

@@ -43,6 +43,18 @@ export function SettingsSecurityPage() {
     setIsTaxInclusive(Boolean(activeStore.is_tax_inclusive));
   }, [activeStore]);
 
+  const userId = user?.id;
+  const userFullName = user?.full_name;
+  const userPhone = user?.phone;
+  const userAppLockEnabled = user?.app_lock_enabled;
+
+  useEffect(() => {
+    if (!userId) return;
+    setFullName(userFullName || "");
+    setPhone(userPhone || "");
+    setAppLockEnabled(Boolean(userAppLockEnabled));
+  }, [userId, userFullName, userPhone, userAppLockEnabled]);
+
   useEffect(() => {
     applyThemeColor(themeColor);
     return () => {

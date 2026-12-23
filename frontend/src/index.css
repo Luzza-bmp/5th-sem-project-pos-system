@@ -381,3 +381,49 @@ textarea {
     grid-template-columns: 1fr;
   }
 }
+
+@media print {
+  .sidebar,
+  .topbar,
+  .search-dropdown,
+  .no-print,
+  .modal-backdrop:not(.receipt-print-modal) {
+    display: none !important;
+  }
+
+  body,
+  .app-shell,
+  .main-area,
+  .page-content {
+    background: #fff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: none !important;
+    display: block !important;
+  }
+
+  .card {
+    box-shadow: none !important;
+    break-inside: avoid;
+  }
+
+  .page-content:has(.receipt-print-modal) > * > :not(.receipt-print-modal) {
+    display: none !important;
+  }
+
+  .receipt-print-modal {
+    position: static !important;
+    inset: auto !important;
+    background: none !important;
+    padding: 0 !important;
+    display: block !important;
+  }
+
+  .receipt-print-modal .modal-card {
+    box-shadow: none !important;
+    border: none !important;
+    max-width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+}

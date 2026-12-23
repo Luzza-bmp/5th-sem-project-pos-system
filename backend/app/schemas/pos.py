@@ -217,6 +217,6 @@ class PaymentInitiateRequest(BaseModel):
 
 class PaymentVerifyRequest(BaseModel):
     provider_ref: str = Field(min_length=3, max_length=120)
-    paid_amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    paid_amount: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
     provider_token: str | None = None
     simulate_outcome: Literal["success", "failed", "timeout"] = "success"

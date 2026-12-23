@@ -118,6 +118,8 @@ export function StaffSettingsPage() {
   const [confirmDisableMember, setConfirmDisableMember] = useState<StoreMember | null>(null);
   const [confirmRemoveMember, setConfirmRemoveMember] = useState<StoreMember | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [savingMember, setSavingMember] = useState(false);
 
   const { data: members = [] } = useQuery({
     queryKey: ["members", storeId],
@@ -186,8 +188,9 @@ export function StaffSettingsPage() {
 
   const saveMemberDetails = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingMember) return;
-    setErrorMsg(null);
+    if (!editingMember || savingMember) return;
+    setEditError(null);
+    setSavingMember(true);
     const editedSelf = user?.id === editingMember.user_id;
     try {
       await apiFetch(`/stores/${storeId}/members/${editingMember.id}`, {
@@ -203,13 +206,16 @@ export function StaffSettingsPage() {
         }),
       });
       setEditingMember(null);
+      setEditError(null);
       setShowPermissions(false);
       await queryClient.invalidateQueries({ queryKey: ["members", storeId] });
       if (editedSelf) {
         await refreshSession();
       }
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setEditError((err as Error).message);
+    } finally {
+      setSavingMember(false);
     }
   };
 
@@ -300,6 +306,7 @@ export function StaffSettingsPage() {
                         style={{ padding: "5px 10px", fontSize: 12 }}
                         onClick={() => {
                           setEditingMember(m);
+                          setEditError(null);
                           setEditRole(m.role);
                           setSalaryAmount(String(m.salary_amount || 0));
                           setSalaryCycle((m.salary_cycle as "monthly" | "weekly" | "daily") || "monthly");
@@ -454,6 +461,11 @@ export function StaffSettingsPage() {
           <div className="modal-backdrop">
             <form className="modal-card" style={{ maxWidth: 520 }} onSubmit={saveMemberDetails}>
               <h3 style={{ marginTop: 0 }}>Edit {editingMember.full_name}</h3>
+              {editError && (
+                <div className="badge badge-danger" style={{ padding: "8px 12px", borderRadius: 10, marginBottom: 10, width: "100%" }}>
+                  {editError}
+                </div>
+              )}
               <div style={{ display: "grid", gap: 10 }}>
                 <div>
                   <label
@@ -630,15 +642,17 @@ export function StaffSettingsPage() {
                   <button
                     type="button"
                     className="btn btn-secondary"
+                    disabled={savingMember}
                     onClick={() => {
                       setEditingMember(null);
+                      setEditError(null);
                       setShowPermissions(false);
                     }}
                   >
                     Cancel
                   </button>
-                  <button type="submit" className="btn btn-primary">
-                    Save
+                  <button type="submit" className="btn btn-primary" disabled={savingMember}>
+                    {savingMember ? "Saving..." : "Save"}
                   </button>
                 </div>
               </div>

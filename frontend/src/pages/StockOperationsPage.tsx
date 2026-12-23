@@ -385,7 +385,7 @@ export function StockOperationsPage() {
 
             <button
               type="button"
-              className="btn"
+              className="btn btn-secondary"
               onClick={() => void loadMovements(0, false)}
               disabled={movementsLoading}
             >
@@ -446,7 +446,7 @@ export function StockOperationsPage() {
                   <div style={{ marginTop: 14, display: "flex", justifyContent: "center" }}>
                     <button
                       type="button"
-                      className="btn"
+                      className="btn btn-secondary"
                       onClick={() => void loadMovements(movements.length, true)}
                       disabled={movementsLoading}
                     >
