@@ -11,6 +11,7 @@ from app.models.invite import Invite
 from app.models.member import StockMember
 from app.models.store import Store
 from app.models.user import User
+from app.routes.accounting import seed_store_accounting_defaults
 from app.schemas.auth import StoreMembershipSummary
 from app.schemas.store import (
     InviteAcceptRequest,
@@ -104,6 +105,7 @@ def create_store(
         db.flush()
 
         db.add(StockMember(user_id=user.id, store_id=store.id, role="owner", is_active=True))
+        seed_store_accounting_defaults(db, store.id)
         log_audit(
             db,
             store_id=store.id,

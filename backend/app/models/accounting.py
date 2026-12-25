@@ -1,7 +1,7 @@
 from decimal import Decimal
 import uuid
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Numeric, String, Text, Uuid as UUID
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Numeric, String, Text, UniqueConstraint, Uuid as UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
@@ -13,6 +13,7 @@ class LedgerCategory(Base):
 
     __table_args__ = (
         CheckConstraint("kind IN ('income', 'expense')", name="ck_ledger_category_kind_valid"),
+        UniqueConstraint("store_id", "kind", "name", name="uq_ledger_category_store_kind_name"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -28,6 +29,7 @@ class CashAccount(Base):
 
     __table_args__ = (
         CheckConstraint("account_type IN ('cash', 'bank')", name="ck_cash_account_type_valid"),
+        UniqueConstraint("store_id", "name", name="uq_cash_account_store_name"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)

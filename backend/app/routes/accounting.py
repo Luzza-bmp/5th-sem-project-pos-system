@@ -5,7 +5,10 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func
+from sqlalchemy import func, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -73,17 +76,107 @@ class EntryOut(BaseModel):
     created_at: datetime
 
 
-def _ensure_defaults(db: Session, store_id: uuid.UUID) -> None:
-    if db.query(CashAccount).filter(CashAccount.store_id == store_id).count() == 0:
-        db.add(CashAccount(store_id=store_id, name="Main Cash Drawer", account_type="cash", balance=Decimal("0.00"), is_default=True))
-    if db.query(LedgerCategory).filter(LedgerCategory.store_id == store_id).count() == 0:
-        db.add_all([
-            LedgerCategory(store_id=store_id, name="Product Sales", kind="income", description="POS retail income"),
-            LedgerCategory(store_id=store_id, name="Other Income", kind="income", description="Miscellaneous store income"),
-            LedgerCategory(store_id=store_id, name="Rent & Utilities", kind="expense", description="Shop rent, electricity, internet"),
-            LedgerCategory(store_id=store_id, name="Inventory Purchase", kind="expense", description="Supplier stock purchases"),
-            LedgerCategory(store_id=store_id, name="Staff Salary", kind="expense", description="Monthly staff payroll"),
-        ])
+_DEFAULT_CATEGORIES = (
+    ("Product Sales", "income", "POS retail income"),
+    ("Other Income", "income", "Miscellaneous store income"),
+    ("Rent & Utilities", "expense", "Shop rent, electricity, internet"),
+    ("Inventory Purchase", "expense", "Supplier stock purchases"),
+    ("Staff Salary", "expense", "Monthly staff payroll"),
+)
+
+
+def seed_store_accounting_defaults(db: Session, store_id: uuid.UUID) -> None:
+    """Idempotently seed default cash account and ledger categories for a store."""
+    try:
+        dialect_name = db.get_bind().dialect.name
+    except Exception:
+        dialect_name = ""
+    if dialect_name == "postgresql":
+        # Transaction-scoped advisory lock serializes parallel initial GETs under RLS.
+        db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(CAST(:sid AS text)))"),
+            {"sid": str(store_id)},
+        )
+
+    need_account = db.query(CashAccount.id).filter(CashAccount.store_id == store_id).first() is None
+    need_categories = db.query(LedgerCategory.id).filter(LedgerCategory.store_id == store_id).first() is None
+    if not need_account and not need_categories:
+        return
+
+    if dialect_name == "postgresql":
+        if need_account:
+            db.execute(
+                pg_insert(CashAccount)
+                .values(
+                    id=uuid.uuid4(),
+                    store_id=store_id,
+                    name="Main Cash Drawer",
+                    account_type="cash",
+                    balance=Decimal("0.00"),
+                    is_default=True,
+                )
+                .on_conflict_do_nothing(constraint="uq_cash_account_store_name")
+            )
+        if need_categories:
+            db.execute(
+                pg_insert(LedgerCategory)
+                .values([
+                    {
+                        "id": uuid.uuid4(),
+                        "store_id": store_id,
+                        "name": name,
+                        "kind": kind,
+                        "description": description,
+                    }
+                    for name, kind, description in _DEFAULT_CATEGORIES
+                ])
+                .on_conflict_do_nothing(constraint="uq_ledger_category_store_kind_name")
+            )
+    elif dialect_name == "sqlite":
+        if need_account:
+            db.execute(
+                sqlite_insert(CashAccount)
+                .values(
+                    id=uuid.uuid4(),
+                    store_id=store_id,
+                    name="Main Cash Drawer",
+                    account_type="cash",
+                    balance=Decimal("0.00"),
+                    is_default=True,
+                )
+                .on_conflict_do_nothing(index_elements=["store_id", "name"])
+            )
+        if need_categories:
+            db.execute(
+                sqlite_insert(LedgerCategory)
+                .values([
+                    {
+                        "id": uuid.uuid4(),
+                        "store_id": store_id,
+                        "name": name,
+                        "kind": kind,
+                        "description": description,
+                    }
+                    for name, kind, description in _DEFAULT_CATEGORIES
+                ])
+                .on_conflict_do_nothing(index_elements=["store_id", "kind", "name"])
+            )
+    else:
+        if need_account:
+            db.add(
+                CashAccount(
+                    store_id=store_id,
+                    name="Main Cash Drawer",
+                    account_type="cash",
+                    balance=Decimal("0.00"),
+                    is_default=True,
+                )
+            )
+        if need_categories:
+            db.add_all([
+                LedgerCategory(store_id=store_id, name=name, kind=kind, description=description)
+                for name, kind, description in _DEFAULT_CATEGORIES
+            ])
     db.flush()
 
 
@@ -93,7 +186,7 @@ def list_categories(
     ctx: StoreContext = Depends(require_permission("accounting:read")),
     db: Session = Depends(get_db),
 ):
-    _ensure_defaults(db, ctx.store.id)
+    seed_store_accounting_defaults(db, ctx.store.id)
     db.commit()
     query = db.query(LedgerCategory).filter(LedgerCategory.store_id == ctx.store.id)
     if kind:
@@ -114,7 +207,14 @@ def create_category(
         description=payload.description,
     )
     db.add(cat)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"A {payload.kind} category with this name already exists.",
+        ) from exc
     db.refresh(cat)
     return cat
 
@@ -124,7 +224,7 @@ def list_cash_accounts(
     ctx: StoreContext = Depends(require_permission("accounting:read")),
     db: Session = Depends(get_db),
 ):
-    _ensure_defaults(db, ctx.store.id)
+    seed_store_accounting_defaults(db, ctx.store.id)
     db.commit()
     return db.query(CashAccount).filter(CashAccount.store_id == ctx.store.id).order_by(CashAccount.created_at.asc()).all()
 
@@ -143,7 +243,14 @@ def create_cash_account(
         is_default=payload.is_default,
     )
     db.add(acc)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A cash account with this name already exists.",
+        ) from exc
     db.refresh(acc)
     return acc
 
@@ -218,9 +325,6 @@ def get_financial_statement(
     ctx: StoreContext = Depends(require_permission("accounting:read")),
     db: Session = Depends(get_db),
 ):
-    _ensure_defaults(db, ctx.store.id)
-    db.commit()
-
     pos_sales = (
         db.query(func.coalesce(func.sum(Invoice.total), 0))
         .filter(Invoice.store_id == ctx.store.id, Invoice.status == "paid", Invoice.order_type == "sale")

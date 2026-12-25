@@ -135,3 +135,28 @@ def test_bug06_duplicate_sku_and_csv_validation_never_crash_500(client):
     body = csv_res.json()
     assert body["created"] == 1
     assert len(body["errors"]) == 4
+
+
+def test_bug07_accounting_defaults_never_duplicate(client, db_session):
+    _, _, headers, store_id, _ = _register_and_create_store(client, "bug07@pasaley.np")
+
+    # Call endpoints multiple times
+    for _ in range(3):
+        assert client.get(f"/api/v1/stores/{store_id}/accounting/categories", headers=headers).status_code == 200
+        assert client.get(f"/api/v1/stores/{store_id}/accounting/accounts", headers=headers).status_code == 200
+        assert client.get(f"/api/v1/stores/{store_id}/accounting/statement", headers=headers).status_code == 200
+
+    cats = client.get(f"/api/v1/stores/{store_id}/accounting/categories", headers=headers).json()
+    accs = client.get(f"/api/v1/stores/{store_id}/accounting/accounts", headers=headers).json()
+    assert len(accs) == 1
+    assert len(cats) == 5
+
+    # Duplicate manual account/category -> 409
+    dup_acc = client.post(
+        f"/api/v1/stores/{store_id}/accounting/accounts",
+        headers=headers,
+        json={"name": "Main Cash Drawer", "account_type": "cash", "balance": "0"},
+    )
+    assert dup_acc.status_code == 409
+    assert db_session.query(CashAccount).count() == 1
+    assert db_session.query(LedgerCategory).count() == 5
