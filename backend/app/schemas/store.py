@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field
 class StoreCreateRequest(BaseModel):
     name: str = Field(min_length=2, max_length=150)
     theme_color: str = Field(default="#D81B60", pattern=r"^#[0-9A-Fa-f]{6}$")
-    currency_code: str = Field(default="NPR", min_length=3, max_length=8)
+    currency_code: str = Field(default="NPR", min_length=3, max_length=3, pattern=r"^[A-Za-z]{3}$")
     address: str | None = Field(default=None, max_length=255)
     phone: str | None = Field(default=None, max_length=30)
     business_category: str | None = Field(default=None, max_length=100)
@@ -20,7 +20,7 @@ class StoreCreateRequest(BaseModel):
 class StoreUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=150)
     theme_color: str | None = Field(default=None, pattern=r"^#[0-9A-Fa-f]{6}$")
-    currency_code: str | None = Field(default=None, min_length=3, max_length=8)
+    currency_code: str | None = Field(default=None, min_length=3, max_length=3, pattern=r"^[A-Za-z]{3}$")
     address: str | None = Field(default=None, max_length=255)
     phone: str | None = Field(default=None, max_length=30)
     business_category: str | None = Field(default=None, max_length=100)
