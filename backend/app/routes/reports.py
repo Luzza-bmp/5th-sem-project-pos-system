@@ -160,8 +160,11 @@ def get_analytics_report(
         .all()
     )
 
-    products = db.query(Product).filter(Product.store_id == ctx.store.id, Product.is_active.is_(True)).all()
-    product_cost_map = {p.id: p.cost_price for p in products}
+    all_products = db.query(Product).filter(Product.store_id == ctx.store.id).all()
+    products = [p for p in all_products if p.is_active]
+    product_cost_map = {
+        p.id: (p.cost_price if p.cost_price is not None else Decimal("0.00")) for p in all_products
+    }
 
     paid_sales = [i for i in invoices if i.status == "paid" and i.order_type == "sale"]
     paid_purchases = [i for i in invoices if i.status == "paid" and i.order_type == "purchase"]
@@ -175,7 +178,7 @@ def get_analytics_report(
     cogs = 0.0
     for inv in paid_sales:
         for it in inv.items:
-            cogs += float(product_cost_map.get(it.product_id, Decimal("0.00"))) * it.qty
+            cogs += float(product_cost_map.get(it.product_id) or Decimal("0.00")) * it.qty
 
     entries = (
         db.query(FinancialEntry)
@@ -212,7 +215,7 @@ def get_analytics_report(
         if p.stock_qty <= p.low_stock_threshold
     ]
     out_of_stock_items = [p for p in low_stock_items if p["stock_qty"] == 0]
-    inventory_value = sum(float(p.cost_price) * p.stock_qty for p in products)
+    inventory_value = sum(float(p.cost_price or Decimal("0.00")) * p.stock_qty for p in products)
 
     return {
         "period": period,

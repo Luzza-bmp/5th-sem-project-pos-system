@@ -127,7 +127,9 @@ def create_invoice(
             )
         effective_price = price_override_by_product.get(
             product_id,
-            product.cost_price if payload.order_type == "purchase" and product.cost_price > 0 else product.unit_price,
+            product.cost_price
+            if payload.order_type == "purchase" and product.cost_price is not None and product.cost_price > 0
+            else product.unit_price,
         )
         line_total = (effective_price * qty).quantize(Decimal("0.01"))
         subtotal += line_total
