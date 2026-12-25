@@ -380,6 +380,7 @@ export function PosCheckoutPage() {
                 return (
                   <button
                     key={p.id}
+                    type="button"
                     className="product-tile"
                     onClick={() => addToCart(p)}
                     disabled={activeSession.orderType === "sale" && out}
