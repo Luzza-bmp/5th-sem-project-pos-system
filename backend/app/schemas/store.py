@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
+from app.dependencies import ALL_PERMISSIONS, OWNER_ONLY_PERMISSIONS
 from app.security import validate_http_url
 
 
@@ -80,6 +81,22 @@ class MemberRoleUpdateRequest(BaseModel):
     custom_permissions: list[str] | None = None
     salary_amount: Decimal | None = Field(default=None, ge=0)
     salary_cycle: Literal["monthly", "weekly", "daily"] | None = None
+
+    @field_validator("custom_permissions")
+    @classmethod
+    def validate_custom_permissions(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        cleaned = sorted({p.strip() for p in value if p and p.strip()})
+        unknown = [p for p in cleaned if p not in ALL_PERMISSIONS]
+        if unknown:
+            raise ValueError(f"Unknown permission(s): {', '.join(unknown)}")
+        owner_only = [p for p in cleaned if p in OWNER_ONLY_PERMISSIONS]
+        if owner_only:
+            raise ValueError(
+                f"Owner-only permission(s) cannot be assigned via custom_permissions: {', '.join(owner_only)}"
+            )
+        return cleaned
 
 
 class InviteCreateRequest(BaseModel):

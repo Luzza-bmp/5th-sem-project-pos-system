@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import get_db, set_rls_user_context
-from app.dependencies import ROLE_PERMISSIONS, get_current_user
+from app.dependencies import get_current_user, resolve_member_permissions
 from app.email import send_password_reset_email, send_verification_email
 from app.models.action_token import ActionToken
 from app.models.member import StockMember
@@ -78,15 +78,7 @@ def _clear_refresh_cookie(response: Response) -> None:
 
 
 def _member_permissions(member: StockMember) -> list[str]:
-    perms = set(ROLE_PERMISSIONS.get(member.role, set()))
-    if member.custom_permissions_json:
-        try:
-            custom = json.loads(member.custom_permissions_json)
-            if isinstance(custom, list):
-                perms.update(str(p) for p in custom)
-        except ValueError:
-            pass
-    return sorted(perms)
+    return sorted(resolve_member_permissions(member.role, member.custom_permissions_json))
 
 
 def _user_store_summaries(db: Session, user: User) -> list[StoreMembershipSummary]:
