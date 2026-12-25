@@ -123,3 +123,35 @@ def test_store_summary_excludes_purchases_drafts_refunds_and_archived_products(c
     assert summary["paid_invoices_count"] == 1
     assert float(summary["total_revenue"]) == 400.0
     assert summary["pending_restock_batches"] == 1
+
+
+def test_analytics_and_csv_reject_invalid_custom_dates(client):
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "dates_owner@pasaley.np", "full_name": "Dates Owner", "password": "StrongPassword123"},
+    )
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    store_id = client.post("/api/v1/stores", headers=headers, json={"name": "Dates Mart"}).json()["id"]
+
+    for endpoint in ("analytics", "export/csv"):
+        bad = client.get(
+            f"/api/v1/stores/{store_id}/reports/{endpoint}?period=custom&start_date=not-a-date&end_date=not-a-date",
+            headers=headers,
+        )
+        assert bad.status_code == 422
+
+        partial = client.get(
+            f"/api/v1/stores/{store_id}/reports/{endpoint}?period=custom&start_date=2026-12-01",
+            headers=headers,
+        )
+        assert partial.status_code == 422
+
+        reversed_range = client.get(
+            f"/api/v1/stores/{store_id}/reports/{endpoint}?period=custom&start_date=2026-12-10&end_date=2026-12-01",
+            headers=headers,
+        )
+        assert reversed_range.status_code == 422
+
+    # Custom period with neither date falls back to last 30 days without error
+    ok_empty = client.get(f"/api/v1/stores/{store_id}/reports/analytics?period=custom", headers=headers)
+    assert ok_empty.status_code == 200

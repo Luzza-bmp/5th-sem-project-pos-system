@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import func
@@ -91,16 +91,45 @@ def get_store_summary(
     )
 
 
+def _parse_iso_datetime(raw: str, *, end_of_day: bool = False) -> datetime:
+    value = raw.strip()
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Invalid date format. Expected ISO date (YYYY-MM-DD).",
+        ) from exc
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    if end_of_day and "T" not in value and " " not in value:
+        dt = dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+    return dt
+
+
 def _resolve_range(
     period: Literal["daily", "weekly", "monthly", "yearly", "custom"],
     start_date: str | None,
     end_date: str | None,
 ) -> tuple[datetime, datetime]:
     now = datetime.now(timezone.utc)
-    if period == "custom" and start_date and end_date:
-        s = datetime.fromisoformat(start_date).replace(tzinfo=timezone.utc)
-        e = datetime.fromisoformat(end_date).replace(hour=23, minute=59, second=59, tzinfo=timezone.utc)
-        return s, e
+    if period == "custom":
+        if bool(start_date) != bool(end_date):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Both start_date and end_date are required for custom period.",
+            )
+        if start_date and end_date:
+            s = _parse_iso_datetime(start_date)
+            e = _parse_iso_datetime(end_date, end_of_day=True)
+            if s > e:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="start_date must be on or before end_date.",
+                )
+            return s, e
     if period == "daily":
         return now.replace(hour=0, minute=0, second=0, microsecond=0), now
     if period == "weekly":
