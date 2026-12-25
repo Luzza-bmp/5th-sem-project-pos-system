@@ -52,7 +52,7 @@ def mock_groq_response(json_payload: str):
 def test_rejects_malformed_llm_json(mock_create):
     mock_create.return_value = mock_groq_response("{not valid json")
     with pytest.raises(ValidationError):
-        extract_items_from_prompt("Add 10 Wai Wai")
+        extract_items_from_prompt("Add 15 Wai Wai")
 
 
 # --- Test 2: Negative or Zero Quantities ---
@@ -61,7 +61,7 @@ def test_rejects_negative_or_zero_quantities(mock_create):
     bad_payload = '{"items": [{"ai_product_name": "Wai Wai", "suggested_quantity": -5}]}'
     mock_create.return_value = mock_groq_response(bad_payload)
     with pytest.raises(ValidationError):
-        extract_items_from_prompt("Remove 5 Wai Wai")
+        extract_items_from_prompt("Remove 7 Wai Wai")
 
 
 # --- Test 3 & 4: Store-Scoped Matching & Unmatched Products ---
