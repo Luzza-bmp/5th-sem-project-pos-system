@@ -128,6 +128,7 @@ export interface RestockLine {
   raw_item_name: string;
   requested_qty: number;
   unit_note: string | null;
+  note?: string | null;
   matched_product_id: string | null;
   matched_product_name: string | null;
   match_confidence: number;
