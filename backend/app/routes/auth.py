@@ -1,19 +1,23 @@
-import json
+import math
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 
+import jwt
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
-from sqlalchemy import text
+from fastapi.security import HTTPAuthorizationCredentials
+from sqlalchemy import text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import get_db, set_rls_user_context
-from app.dependencies import get_current_user, resolve_member_permissions
+from app.dependencies import bearer_scheme, get_current_user, resolve_member_permissions
 from app.email import send_password_reset_email, send_verification_email
 from app.models.action_token import ActionToken
 from app.models.member import StockMember
 from app.models.refresh_token import RefreshToken
+from app.models.revoked_token import RevokedToken
 from app.models.store import Store
 from app.models.user import User
 from app.schemas.auth import (
@@ -33,7 +37,9 @@ from app.schemas.auth import (
     VerifyEmailRequest,
 )
 from app.security import (
+    compute_pin_lockout_seconds,
     create_access_token,
+    decode_access_token_unverified_exp,
     generate_refresh_token,
     hash_password,
     hash_token,
@@ -119,7 +125,10 @@ def _issue_auth_response(
     message: str | None = None,
 ) -> AuthResponse:
     settings = get_settings()
-    token = create_access_token(str(user.id), extra_claims={"email": user.email})
+    token = create_access_token(
+        str(user.id),
+        extra_claims={"email": user.email, "tv": user.token_version},
+    )
     raw_refresh: str | None = None
     if include_refresh:
         now = datetime.now(timezone.utc)
@@ -435,9 +444,43 @@ def logout(
     request: Request,
     response: Response,
     payload: RefreshRequest | None = Body(default=None),
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ) -> None:
     _clear_refresh_cookie(response)
+    if credentials and credentials.credentials:
+        try:
+            token_payload = decode_access_token_unverified_exp(credentials.credentials)
+            jti = token_payload.get("jti")
+            sub = token_payload.get("sub")
+            exp_ts = token_payload.get("exp")
+            if jti and sub:
+                token_uid = uuid.UUID(str(sub))
+                set_rls_user_context(db, token_uid)
+                now = datetime.now(timezone.utc)
+                db.query(RevokedToken).filter(
+                    RevokedToken.user_id == token_uid,
+                    RevokedToken.expires_at <= now,
+                ).delete()
+                if db.query(RevokedToken.jti).filter(RevokedToken.jti == str(jti)).first() is None:
+                    exp_dt = (
+                        datetime.fromtimestamp(int(exp_ts), tz=timezone.utc)
+                        if exp_ts is not None
+                        else now + timedelta(minutes=get_settings().access_token_expire_minutes)
+                    )
+                    db.add(
+                        RevokedToken(
+                            jti=str(jti),
+                            user_id=token_uid,
+                            expires_at=exp_dt,
+                        )
+                    )
+                db.commit()
+        except IntegrityError:
+            db.rollback()
+        except (jwt.PyJWTError, ValueError):
+            pass
+
     raw_refresh = (payload.refresh_token if payload and payload.refresh_token else None) or request.cookies.get(
         REFRESH_COOKIE_NAME
     )
@@ -466,7 +509,8 @@ def logout_all(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> None:
-    """Revoke all active refresh tokens for the authenticated user."""
+    """Revoke all active refresh and access tokens for the authenticated user."""
+    user.token_version += 1
     _revoke_all_refresh_tokens(db, user.id)
     db.commit()
     _clear_refresh_cookie(response)
@@ -504,6 +548,7 @@ def reset_password(payload: ResetPasswordRequest, db: Session = Depends(get_db))
         )
 
     user.password_hash = hash_password(payload.new_password)
+    user.token_version += 1
     _revoke_all_refresh_tokens(db, user.id)
     db.commit()
     return MessageResponse(
@@ -522,6 +567,7 @@ def change_password(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Current password is incorrect")
 
     user.password_hash = hash_password(payload.new_password)
+    user.token_version += 1
     _revoke_all_refresh_tokens(db, user.id)
     db.commit()
     _clear_refresh_cookie(response)
@@ -545,12 +591,67 @@ def update_profile(
     return UserOut.model_validate(user)
 
 
+def _verify_pin_with_lockout(db: Session, user: User, candidate_pin: str) -> None:
+    """Verify a user's PIN with durable exponential-backoff lockout starting at 3 failures."""
+    if not user.pin_hash:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="PIN is not configured")
+
+    now = datetime.now(timezone.utc)
+    if user.pin_locked_until is not None:
+        locked_until = _as_utc(user.pin_locked_until)
+        if locked_until > now:
+            remaining = max(1, math.ceil((locked_until - now).total_seconds()))
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Too many incorrect PIN attempts. Try again in {remaining}s.",
+                headers={"Retry-After": str(remaining)},
+            )
+
+    if verify_password(candidate_pin, user.pin_hash):
+        if user.pin_failed_attempts != 0 or user.pin_locked_until is not None:
+            user.pin_failed_attempts = 0
+            user.pin_locked_until = None
+            db.commit()
+        return
+
+    db.execute(
+        update(User)
+        .where(User.id == user.id)
+        .values(pin_failed_attempts=User.pin_failed_attempts + 1)
+    )
+    db.refresh(user)
+    lockout_seconds = compute_pin_lockout_seconds(user.pin_failed_attempts)
+    if lockout_seconds is not None:
+        user.pin_locked_until = now + timedelta(seconds=lockout_seconds)
+    db.commit()
+    if lockout_seconds is not None:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many incorrect PIN attempts. Try again in {lockout_seconds}s.",
+            headers={"Retry-After": str(lockout_seconds)},
+        )
+    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Incorrect PIN")
+
+
 @router.post("/pin", response_model=UserOut)
 def configure_pin(
     payload: PinSetupRequest,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> UserOut:
+    if payload.current_password:
+        if not verify_password(payload.current_password, user.password_hash):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Current password is incorrect")
+        user.pin_failed_attempts = 0
+        user.pin_locked_until = None
+    elif user.pin_hash and payload.current_pin:
+        _verify_pin_with_lockout(db, user, payload.current_pin.strip())
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Current password is required to configure or disable PIN",
+        )
+
     if payload.pin:
         user.pin_hash = hash_password(payload.pin.strip())
     user.app_lock_enabled = payload.app_lock_enabled and bool(user.pin_hash)
@@ -563,9 +664,7 @@ def configure_pin(
 def verify_pin(
     payload: PinVerifyRequest,
     user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
-    if not user.pin_hash:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="PIN is not configured")
-    if not verify_password(payload.pin.strip(), user.pin_hash):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Incorrect PIN")
+    _verify_pin_with_lockout(db, user, payload.pin.strip())
     return {"verified": True}

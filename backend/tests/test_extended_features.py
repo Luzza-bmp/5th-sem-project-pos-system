@@ -12,7 +12,11 @@ def test_extended_pos_accounting_reports_and_operations_flow(client):
     token = reg.json()["access_token"]
     headers = _auth_headers(token)
 
-    pin_res = client.post("/api/v1/auth/pin", headers=headers, json={"pin": "4321", "app_lock_enabled": True})
+    pin_res = client.post(
+        "/api/v1/auth/pin",
+        headers=headers,
+        json={"pin": "4321", "app_lock_enabled": True, "current_password": "StrongPassword123"},
+    )
     assert pin_res.status_code == 200
     assert pin_res.json()["app_lock_enabled"] is True
     assert client.post("/api/v1/auth/pin/verify", headers=headers, json={"pin": "4321"}).status_code == 200

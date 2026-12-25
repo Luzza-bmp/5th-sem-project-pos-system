@@ -19,6 +19,10 @@ _SAFE_DATA_IMAGE_RE = re.compile(
 )
 _MAX_HTTP_URL_LENGTH = 2048
 _MAX_DATA_IMAGE_URL_LENGTH = 2_800_000
+_PIN_FIRST_LOCKOUT_FAILURE = 3
+_PIN_INITIAL_LOCKOUT_SECONDS = 30
+_PIN_MAX_LOCKOUT_EXPONENT = 5
+_PIN_MAX_LOCKOUT_SECONDS = 900
 
 
 def normalize_email(email: str) -> str:
@@ -83,6 +87,17 @@ def decode_access_token(token: str) -> dict[str, Any]:
     return jwt.decode(token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
 
 
+def decode_access_token_unverified_exp(token: str) -> dict[str, Any]:
+    """Decode and verify token signature while ignoring expiration (for logout revocation)."""
+    settings = get_settings()
+    return jwt.decode(
+        token,
+        settings.jwt_secret_key,
+        algorithms=[settings.jwt_algorithm],
+        options={"verify_exp": False},
+    )
+
+
 def validate_http_url(
     value: str | None,
     field_name: str = "url",
@@ -118,3 +133,11 @@ def validate_photo_url(value: str | None, field_name: str = "photo_url") -> str 
             )
         return cleaned
     return validate_http_url(cleaned, field_name=field_name)
+
+
+def compute_pin_lockout_seconds(failed_attempts: int) -> int | None:
+    """Exponential backoff starting on the 3rd failure: 30s -> 60s -> 120s -> 240s -> 480s -> 900s."""
+    if failed_attempts < _PIN_FIRST_LOCKOUT_FAILURE:
+        return None
+    exponent = min(max(failed_attempts - _PIN_FIRST_LOCKOUT_FAILURE, 0), _PIN_MAX_LOCKOUT_EXPONENT)
+    return min(_PIN_INITIAL_LOCKOUT_SECONDS * (1 << exponent), _PIN_MAX_LOCKOUT_SECONDS)

@@ -296,6 +296,7 @@ const NO_REFRESH_PATHS = new Set([
   "/auth/forgot-password",
   "/auth/reset-password",
   "/auth/change-password",
+  "/auth/pin",
   "/auth/pin/verify",
 ]);
 let accessTokenMemory: string | null = null;

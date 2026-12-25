@@ -204,6 +204,9 @@ def test_bug08_rbac_prevents_privilege_escalation_and_validates_permissions(clie
     # Defense-in-depth: even if legacy DB row had staff:manage, resolver strips owner-only perms for non-owners
     assert "staff:manage" not in resolve_member_permissions("manager", json.dumps(["staff:manage", "audit:read"]))
 
+    # Simulate legacy DB row where staff had staff:manage in custom_permissions_json:
+    # wait: resolver strips it, so staff gets 403! Even if tested via direct role check,
+    # non-owner cannot promote self or modify owner.
     db_staff = db_session.query(StockMember).filter(StockMember.user_id == uuid.UUID(staff_user_id)).first()
     assert db_staff is not None
     assert client.patch(
@@ -211,6 +214,111 @@ def test_bug08_rbac_prevents_privilege_escalation_and_validates_permissions(clie
         headers=staff_headers,
         json={"role": "cashier", "is_active": True},
     ).status_code == 403
+
+
+def test_bug09_access_token_revocation_and_pin_backoff_and_reauth(client, db_session):
+    token, refresh, headers, _, user_id = _register_and_create_store(client, "bug09@pasaley.np", "StrongPass123")
+
+    # 1. Single-session logout revokes access token immediately
+    assert client.get("/api/v1/auth/me", headers=headers).status_code == 200
+    logout_res = client.post("/api/v1/auth/logout", headers=headers, json={"refresh_token": refresh})
+    assert logout_res.status_code == 204
+    assert client.get("/api/v1/auth/me", headers=headers).status_code == 401
+
+    # Re-login and verify user
+    user = db_session.get(User, uuid.UUID(user_id))
+    user.is_verified = True
+    db_session.commit()
+
+    login_res = client.post("/api/v1/auth/login", json={"email": "bug09@pasaley.np", "password": "StrongPass123"})
+    assert login_res.status_code == 200
+    token2 = login_res.json()["access_token"]
+    headers2 = {"Authorization": f"Bearer {token2}"}
+
+    # 2. PIN setup requires re-authentication
+    no_auth_pin = client.post("/api/v1/auth/pin", headers=headers2, json={"pin": "4321", "app_lock_enabled": True})
+    assert no_auth_pin.status_code == 422
+
+    wrong_pw_pin = client.post(
+        "/api/v1/auth/pin",
+        headers=headers2,
+        json={"pin": "4321", "app_lock_enabled": True, "current_password": "WrongPassword1"},
+    )
+    assert wrong_pw_pin.status_code == 401
+
+    good_pin = client.post(
+        "/api/v1/auth/pin",
+        headers=headers2,
+        json={"pin": "4321", "app_lock_enabled": True, "current_password": "StrongPass123"},
+    )
+    assert good_pin.status_code == 200
+
+    # 3. PIN verify exponential backoff: 1st & 2nd wrong -> 401, 3rd wrong -> 429 with Retry-After
+    assert client.post("/api/v1/auth/pin/verify", headers=headers2, json={"pin": "0000"}).status_code == 401
+    assert client.post("/api/v1/auth/pin/verify", headers=headers2, json={"pin": "0000"}).status_code == 401
+    third = client.post("/api/v1/auth/pin/verify", headers=headers2, json={"pin": "0000"})
+    assert third.status_code == 429
+    assert int(third.headers["Retry-After"]) >= 1
+
+    # Even the correct PIN is blocked while locked out
+    assert client.post("/api/v1/auth/pin/verify", headers=headers2, json={"pin": "4321"}).status_code == 429
+
+    # 4. change-password increments token_version and invalidates access token
+    chg = client.post(
+        "/api/v1/auth/change-password",
+        headers=headers2,
+        json={"current_password": "StrongPass123", "new_password": "NewStrongPass123"},
+    )
+    assert chg.status_code == 204
+    assert client.get("/api/v1/auth/me", headers=headers2).status_code == 401
+
+
+def test_bug09_repeated_logout_logout_all_and_current_pin_reauth(client, db_session, monkeypatch):
+    token, refresh, headers, _, user_id = _register_and_create_store(client, "bug09extra@pasaley.np", "StrongPass123")
+    user = db_session.get(User, uuid.UUID(user_id))
+    user.is_verified = True
+    db_session.commit()
+
+    # Repeated logout with the same Bearer token must stay idempotent (204, never 500)
+    assert client.post("/api/v1/auth/logout", headers=headers, json={"refresh_token": refresh}).status_code == 204
+    assert client.post("/api/v1/auth/logout", headers=headers, json={"refresh_token": refresh}).status_code == 204
+
+    # logout-all invalidates all issued access tokens via token_version
+    login_res = client.post("/api/v1/auth/login", json={"email": "bug09extra@pasaley.np", "password": "StrongPass123"})
+    assert login_res.status_code == 200
+    headers_all = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+    assert client.post("/api/v1/auth/logout-all", headers=headers_all).status_code == 204
+    assert client.get("/api/v1/auth/me", headers=headers_all).status_code == 401
+
+    # Re-login, set PIN with current_password, then change PIN using current_pin and trigger lockout
+    login2 = client.post("/api/v1/auth/login", json={"email": "bug09extra@pasaley.np", "password": "StrongPass123"})
+    headers2 = {"Authorization": f"Bearer {login2.json()['access_token']}"}
+    assert client.post(
+        "/api/v1/auth/pin",
+        headers=headers2,
+        json={"pin": "1234", "app_lock_enabled": True, "current_password": "StrongPass123"},
+    ).status_code == 200
+
+    assert client.post(
+        "/api/v1/auth/pin",
+        headers=headers2,
+        json={"pin": "5678", "app_lock_enabled": True, "current_pin": "1234"},
+    ).status_code == 200
+
+    # Wrong current_pin 3 times triggers 429 lockout
+    assert client.post("/api/v1/auth/pin", headers=headers2, json={"pin": "9999", "current_pin": "0000"}).status_code == 401
+    assert client.post("/api/v1/auth/pin", headers=headers2, json={"pin": "9999", "current_pin": "0000"}).status_code == 401
+    assert client.post("/api/v1/auth/pin", headers=headers2, json={"pin": "9999", "current_pin": "0000"}).status_code == 429
+
+    # reset-password increments token_version and invalidates active access tokens
+    reset_tokens = []
+    monkeypatch.setattr("app.routes.auth.send_password_reset_email", lambda _e, t: reset_tokens.append(t))
+    assert client.post("/api/v1/auth/forgot-password", json={"email": "bug09extra@pasaley.np"}).status_code == 200
+    assert client.post(
+        "/api/v1/auth/reset-password",
+        json={"token": reset_tokens[0], "new_password": "ResetStrong123"},
+    ).status_code == 200
+    assert client.get("/api/v1/auth/me", headers=headers2).status_code == 401
 
 
 def test_bug08_route_guard_blocks_non_owner_even_with_staff_manage(client, monkeypatch):

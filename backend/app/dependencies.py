@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db, set_rls_user_context
 from app.models.member import StockMember
+from app.models.revoked_token import RevokedToken
 from app.models.store import Store
 from app.models.user import User
 from app.security import decode_access_token
@@ -119,6 +120,15 @@ def get_current_user(
     user = db.get(User, user_id)
     if user is None or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account is inactive")
+
+    token_version = payload.get("tv")
+    if isinstance(token_version, bool) or not isinstance(token_version, int) or token_version != user.token_version:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has been revoked")
+
+    jti = payload.get("jti")
+    if jti and db.query(RevokedToken.jti).filter(RevokedToken.jti == str(jti)).first() is not None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has been revoked")
+
     return user
 
 
