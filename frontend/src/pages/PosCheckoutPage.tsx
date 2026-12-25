@@ -100,6 +100,24 @@ export function PosCheckoutPage() {
     enabled: Boolean(storeId),
   });
 
+  const handlePaymentFinalized = (invoice: Invoice) => {
+    setErrorMsg(null);
+    setActivePayment(null);
+    setPaidReceipt(invoice);
+    updateActiveSession((s) => ({
+      ...s,
+      cart: [],
+      customItems: [],
+      customerName: "",
+      discount: "0",
+      taxRateOverride: "",
+    }));
+    void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
+    void queryClient.invalidateQueries({ queryKey: ["invoices", storeId] });
+    void queryClient.invalidateQueries({ queryKey: ["summary", storeId] });
+    void queryClient.invalidateQueries({ queryKey: ["analytics", storeId] });
+  };
+
   const checkoutMutation = useMutation({
     mutationFn: async () => {
       const invoice = await apiFetch<Invoice>(`/stores/${storeId}/invoices`, {
@@ -128,11 +146,35 @@ export function PosCheckoutPage() {
         method: "POST",
         body: JSON.stringify({ invoice_id: invoice.id, provider }),
       });
-      return { payment, invoice };
+      if (provider === "cash") {
+        try {
+          const verified = await apiFetch<{ payment: Payment; invoice: Invoice }>(
+            `/stores/${storeId}/payments/verify`,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                provider_ref: payment.provider_ref,
+                paid_amount: payment.amount,
+                simulate_outcome: "success",
+              }),
+            }
+          );
+          return { finalizedInvoice: verified.invoice, pending: null };
+        } catch (err) {
+          await apiFetch(`/stores/${storeId}/invoices/${invoice.id}/void`, { method: "POST" }).catch(() => {});
+          void queryClient.invalidateQueries({ queryKey: ["invoices", storeId] });
+          throw err;
+        }
+      }
+      return { finalizedInvoice: null, pending: { payment, invoice } };
     },
     onSuccess: (data) => {
+      if (data.finalizedInvoice) {
+        handlePaymentFinalized(data.finalizedInvoice);
+        return;
+      }
       setErrorMsg(null);
-      setActivePayment(data);
+      setActivePayment(data.pending);
     },
     onError: (err: Error) => {
       setErrorMsg(err.message);
@@ -152,21 +194,20 @@ export function PosCheckoutPage() {
       });
     },
     onSuccess: (data) => {
-      setErrorMsg(null);
+      handlePaymentFinalized(data.invoice);
+    },
+    onError: (err: Error) => {
+      setErrorMsg(err.message);
+    },
+  });
+
+  const cancelPaymentMutation = useMutation({
+    mutationFn: async (invoiceId: string) =>
+      apiFetch<Invoice>(`/stores/${storeId}/invoices/${invoiceId}/void`, { method: "POST" }),
+    onSuccess: () => {
       setActivePayment(null);
-      setPaidReceipt(data.invoice);
-      updateActiveSession((s) => ({
-        ...s,
-        cart: [],
-        customItems: [],
-        customerName: "",
-        discount: "0",
-        taxRateOverride: "",
-      }));
-      void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
+      setErrorMsg(null);
       void queryClient.invalidateQueries({ queryKey: ["invoices", storeId] });
-      void queryClient.invalidateQueries({ queryKey: ["summary", storeId] });
-      void queryClient.invalidateQueries({ queryKey: ["analytics", storeId] });
     },
     onError: (err: Error) => {
       setErrorMsg(err.message);
@@ -652,7 +693,14 @@ export function PosCheckoutPage() {
               <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 16 }}>
                 <QrCode size={18} /> Verify Payment
               </div>
-              <button className="btn btn-secondary" style={{ padding: 6 }} onClick={() => setActivePayment(null)}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ padding: 6 }}
+                aria-label="Cancel payment"
+                disabled={verifyMutation.isPending || cancelPaymentMutation.isPending}
+                onClick={() => cancelPaymentMutation.mutate(activePayment.invoice.id)}
+              >
                 <X size={16} />
               </button>
             </div>

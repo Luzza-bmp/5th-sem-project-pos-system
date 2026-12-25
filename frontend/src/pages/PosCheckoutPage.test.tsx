@@ -105,6 +105,40 @@ describe("PosCheckoutPage tax calculation", () => {
           created_at: "2026-12-01T00:00:00Z",
         });
       }
+      if (path.endsWith("/payments/verify")) {
+        return Promise.resolve({
+          payment: {
+            id: "pay-1",
+            store_id: "store-1",
+            invoice_id: "inv-1",
+            provider: "cash",
+            provider_ref: "CASH-123",
+            amount: "1050.00",
+            status: "verified",
+            qr_payload: null,
+            expires_at: "2026-12-01T00:15:00Z",
+            verified_at: "2026-12-01T00:00:01Z",
+            created_at: "2026-12-01T00:00:00Z",
+          },
+          invoice: {
+            id: "inv-1",
+            store_id: "store-1",
+            invoice_number: "INV-00001",
+            customer_name: null,
+            status: "paid",
+            subtotal: "1000.00",
+            discount: "0.00",
+            tax_rate: "5.00",
+            tax_amount: "50.00",
+            is_tax_inclusive: false,
+            total: "1050.00",
+            finalized_at: "2026-12-01T00:00:01Z",
+            created_at: "2026-12-01T00:00:00Z",
+            items: [],
+            payments: [],
+          },
+        });
+      }
       return Promise.resolve({});
     });
   });
@@ -140,6 +174,90 @@ describe("PosCheckoutPage tax calculation", () => {
       const body = JSON.parse(invoiceCall![1].body as string);
       expect(body.tax_rate).toBe("5.00");
     });
+
+    // Cash checkout auto-verifies and shows receipt without opening QR modal
+    await waitFor(() => {
+      expect(screen.getByText(/Receipt #INV-00001/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByText("Verify Payment")).not.toBeInTheDocument();
+  });
+
+  it("voids unpaid invoice and preserves cart when closing QR modal", async () => {
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path.includes("/products")) {
+        return Promise.resolve([
+          {
+            id: "prod-1",
+            store_id: "store-1",
+            name: "Organic Tea",
+            sku: "TEA-01",
+            category: "Beverages",
+            unit_type: "pcs",
+            unit_price: "100.00",
+            cost_price: "60.00",
+            stock_qty: 10,
+            low_stock_threshold: 2,
+            is_active: true,
+            created_at: "2026-12-01T00:00:00Z",
+          },
+        ]);
+      }
+      if (path.endsWith("/invoices") && opts?.method === "POST") {
+        return Promise.resolve({
+          id: "inv-qr-1",
+          store_id: "store-1",
+          invoice_number: "INV-00002",
+          customer_name: null,
+          status: "draft",
+          subtotal: "100.00",
+          discount: "0.00",
+          tax_rate: "0.00",
+          tax_amount: "0.00",
+          is_tax_inclusive: false,
+          total: "100.00",
+          finalized_at: null,
+          created_at: "2026-12-01T00:00:00Z",
+          items: [],
+          payments: [],
+        });
+      }
+      if (path.endsWith("/payments/initiate")) {
+        return Promise.resolve({
+          id: "pay-qr-1",
+          store_id: "store-1",
+          invoice_id: "inv-qr-1",
+          provider: "esewa_test",
+          provider_ref: "ESEWA-123",
+          amount: "100.00",
+          status: "initiated",
+          qr_payload: '{"provider":"esewa_test"}',
+          expires_at: "2026-12-01T00:15:00Z",
+          verified_at: null,
+          created_at: "2026-12-01T00:00:00Z",
+        });
+      }
+      if (path.endsWith("/invoices/inv-qr-1/void") && opts?.method === "POST") {
+        return Promise.resolve({ id: "inv-qr-1", status: "cancelled" });
+      }
+      return Promise.resolve({});
+    });
+
+    renderPage();
+    fireEvent.click(await screen.findByText("Organic Tea"));
+    fireEvent.change(screen.getByDisplayValue("Cash"), { target: { value: "esewa_test" } });
+    fireEvent.click(screen.getByRole("button", { name: /Checkout & Pay/i }));
+
+    await screen.findByText("Verify Payment");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel payment" }));
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith("/stores/store-1/invoices/inv-qr-1/void", {
+        method: "POST",
+      });
+      expect(screen.queryByText("Verify Payment")).not.toBeInTheDocument();
+    });
+    // Cart still has Organic Tea
+    expect(screen.getByText(/Cart 1 \(1\)/)).toBeInTheDocument();
   });
 
   it("calculates tax-inclusive pricing without adding tax on top of total", async () => {

@@ -155,3 +155,36 @@ def test_zero_total_invoice_can_be_verified_and_finalized(client):
 
     products = client.get(f"/api/v1/stores/{store['id']}/products", headers=headers).json()
     assert products[0]["stock_qty"] == 3
+
+
+def test_cash_initiate_has_no_qr_and_cancelled_invoice_cannot_be_verified(client, db_session):
+    headers, store, invoice = _setup_invoice(client)
+
+    cash_pay = client.post(
+        f"/api/v1/stores/{store['id']}/payments/initiate",
+        json={"invoice_id": invoice["id"], "provider": "cash"},
+        headers=headers,
+    )
+    assert cash_pay.status_code == 201
+    assert cash_pay.json()["qr_payload"] is None
+
+    qr_pay = client.post(
+        f"/api/v1/stores/{store['id']}/payments/initiate",
+        json={"invoice_id": invoice["id"], "provider": "esewa_test"},
+        headers=headers,
+    ).json()
+    assert qr_pay["qr_payload"] is not None
+
+    void_res = client.post(f"/api/v1/stores/{store['id']}/invoices/{invoice['id']}/void", headers=headers)
+    assert void_res.status_code == 200
+    assert void_res.json()["status"] == "cancelled"
+
+    verify_res = client.post(
+        f"/api/v1/stores/{store['id']}/payments/verify",
+        json={"provider_ref": qr_pay["provider_ref"], "paid_amount": "120.00"},
+        headers=headers,
+    )
+    assert verify_res.status_code == 409
+
+    db_payment = db_session.query(Payment).filter(Payment.provider_ref == qr_pay["provider_ref"]).one()
+    assert db_payment.status != "verified"
