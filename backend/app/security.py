@@ -1,8 +1,10 @@
 import hashlib
+import re
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlparse
 
 import jwt
 from pwdlib import PasswordHash
@@ -10,6 +12,13 @@ from pwdlib import PasswordHash
 from app.config import get_settings
 
 password_hash = PasswordHash.recommended()
+
+_SAFE_DATA_IMAGE_RE = re.compile(
+    r"^data:image/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$",
+    re.IGNORECASE,
+)
+_MAX_HTTP_URL_LENGTH = 2048
+_MAX_DATA_IMAGE_URL_LENGTH = 2_800_000
 
 
 def normalize_email(email: str) -> str:
@@ -72,3 +81,40 @@ def create_access_token(
 def decode_access_token(token: str) -> dict[str, Any]:
     settings = get_settings()
     return jwt.decode(token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
+
+
+def validate_http_url(
+    value: str | None,
+    field_name: str = "url",
+    max_length: int = _MAX_HTTP_URL_LENGTH,
+) -> str | None:
+    """Validate that a URL is blank/None or uses http:// or https:// with a valid host."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > max_length:
+        raise ValueError(f"{field_name} must be at most {max_length} characters")
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"{field_name} must be a valid http:// or https:// URL")
+    return cleaned
+
+
+def validate_photo_url(value: str | None, field_name: str = "photo_url") -> str | None:
+    """Validate product photo_url allowing http(s):// or safe raster base64 data:image/*."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if cleaned.lower().startswith("data:"):
+        if len(cleaned) > _MAX_DATA_IMAGE_URL_LENGTH:
+            raise ValueError(f"{field_name} data URL exceeds maximum allowed size")
+        if not _SAFE_DATA_IMAGE_RE.match(cleaned):
+            raise ValueError(
+                f"{field_name} data URL must be a base64-encoded PNG, JPEG, WEBP, or GIF image"
+            )
+        return cleaned
+    return validate_http_url(cleaned, field_name=field_name)

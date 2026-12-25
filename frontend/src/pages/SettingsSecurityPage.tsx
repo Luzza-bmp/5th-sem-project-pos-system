@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { apiFetch } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { THEME_PRESETS, applyThemeColor } from "../utils/theme";
+import { safeHttpUrl } from "../utils/url";
 
 const COLOR_PRESETS = THEME_PRESETS.map((p) => p.value);
 
@@ -72,6 +73,11 @@ export function SettingsSecurityPage() {
     const parsedTaxRate = Number(trimmedTaxRate === "" ? "0" : trimmedTaxRate);
     if (!Number.isFinite(parsedTaxRate) || parsedTaxRate < 0 || parsedTaxRate > 100) {
       setError("Tax rate must be a number between 0 and 100.");
+      return;
+    }
+    const trimmedStorePhoto = storePhotoUrl.trim();
+    if (trimmedStorePhoto && !safeHttpUrl(trimmedStorePhoto)) {
+      setError("Store Photo URL must be a valid http:// or https:// URL.");
       return;
     }
     try {

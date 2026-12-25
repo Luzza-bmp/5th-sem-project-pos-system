@@ -4,6 +4,7 @@ import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useState } from "react";
 import { apiFetch, Invoice, monogramColors, Payment, Product } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+import { safeImageUrl } from "../utils/url";
 
 interface CartLine {
   product: Product;
@@ -429,11 +430,11 @@ export function PosCheckoutPage() {
                     style={{ opacity: activeSession.orderType === "sale" && out ? 0.55 : 1 }}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                      {p.photo_url ? (
+                      {safeImageUrl(p.photo_url) ? (
                         <img
-                          src={p.photo_url}
+                          src={safeImageUrl(p.photo_url)!}
                           alt={p.name}
-                          style={{ width: 38, height: 38, borderRadius: 10, objectFit: "cover" }}
+                          style={{ width: 38, height: 38, borderRadius: 10, objectFit: "cover", flexShrink: 0 }}
                         />
                       ) : (
                         <div className="monogram" style={{ background: mono.bg, color: mono.fg }}>

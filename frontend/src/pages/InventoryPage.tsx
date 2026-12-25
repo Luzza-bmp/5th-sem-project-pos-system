@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { apiFetch, hasPermission, Product } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+import { safeHttpUrl, safeImageUrl } from "../utils/url";
 
 const SAMPLE_CSV = `name,sku,category,unit_type,unit_price,cost_price,mrp,stock_qty
 Wai Wai Noodles,WW-01,Snacks,pkt,20,16,25,120
@@ -454,8 +455,8 @@ export function InventoryPage() {
                   <tr key={p.id} style={p.is_active ? undefined : { opacity: 0.65 }}>
                     <td>
                       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                        {p.photo_url && (
-                          <img src={p.photo_url} alt={p.name} style={{ width: 32, height: 32, borderRadius: 6, objectFit: "cover" }} />
+                        {safeImageUrl(p.photo_url) && (
+                          <img src={safeImageUrl(p.photo_url)!} alt={p.name} style={{ width: 32, height: 32, borderRadius: 6, objectFit: "cover" }} />
                         )}
                         <div>
                           <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 6 }}>
@@ -556,8 +557,8 @@ export function InventoryPage() {
                       {p.category} · {activeStore?.currency_code} {Number(p.unit_price).toFixed(2)}
                     </div>
                   </div>
-                  {p.download_url ? (
-                    <a href={p.download_url} target="_blank" rel="noreferrer" className="btn btn-primary" style={{ textDecoration: "none", fontSize: 13 }}>
+                  {safeHttpUrl(p.download_url) ? (
+                    <a href={safeHttpUrl(p.download_url)!} target="_blank" rel="noopener noreferrer" className="btn btn-primary" style={{ textDecoration: "none", fontSize: 13 }}>
                       <Download size={14} /> Download
                     </a>
                   ) : (

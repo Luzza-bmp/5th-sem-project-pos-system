@@ -22,6 +22,7 @@ import { useEffect, useRef, useState } from "react";
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { apiFetch, hasPermission, NotificationItem } from "./api/client";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import { safeHttpUrl } from "./utils/url";
 import { AccountingPage } from "./pages/AccountingPage";
 import { ActivitySearchPage } from "./pages/ActivitySearchPage";
 import { AiRestockPage } from "./pages/AiRestockPage";
@@ -220,9 +221,9 @@ function AppShell() {
 
       <aside className="sidebar">
         <div className="brand">
-          {activeStore.store_photo_url ? (
+          {safeHttpUrl(activeStore.store_photo_url) ? (
             <img
-              src={activeStore.store_photo_url}
+              src={safeHttpUrl(activeStore.store_photo_url)!}
               alt={activeStore.store_name}
               style={{ width: 36, height: 36, borderRadius: 10, objectFit: "cover" }}
             />

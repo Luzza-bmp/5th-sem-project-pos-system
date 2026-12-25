@@ -3,7 +3,9 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+from app.security import validate_http_url
 
 
 class StoreCreateRequest(BaseModel):
@@ -15,6 +17,11 @@ class StoreCreateRequest(BaseModel):
     business_category: str | None = Field(default=None, max_length=100)
     store_photo_url: str | None = None
     setup_completed: bool = True
+
+    @field_validator("store_photo_url")
+    @classmethod
+    def check_store_photo_url(cls, value: str | None) -> str | None:
+        return validate_http_url(value, "store_photo_url")
 
 
 class StoreUpdateRequest(BaseModel):
@@ -28,6 +35,11 @@ class StoreUpdateRequest(BaseModel):
     tax_rate: Decimal | None = Field(default=None, ge=0, le=100)
     is_tax_inclusive: bool | None = None
     setup_completed: bool | None = None
+
+    @field_validator("store_photo_url")
+    @classmethod
+    def check_store_photo_url(cls, value: str | None) -> str | None:
+        return validate_http_url(value, "store_photo_url")
 
 
 class StoreOut(BaseModel):
