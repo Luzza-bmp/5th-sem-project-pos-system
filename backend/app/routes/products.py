@@ -8,6 +8,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -64,7 +65,7 @@ def create_product(
     product = Product(
         store_id=ctx.store.id,
         name=payload.name.strip(),
-        sku=payload.sku.strip() if payload.sku else None,
+        sku=(payload.sku or "").strip() or None,
         category=payload.category.strip(),
         unit_type=payload.unit_type.strip(),
         unit_price=payload.unit_price,
@@ -79,24 +80,31 @@ def create_product(
         download_url=payload.download_url,
     )
     db.add(product)
-    db.flush()
+    try:
+        db.flush()
 
-    if payload.stock_qty > 0:
-        db.add(
-            StockMovement(
-                store_id=ctx.store.id,
-                product_id=product.id,
-                actor_user_id=ctx.user.id,
-                movement_type="restock",
-                delta_qty=payload.stock_qty,
-                balance_after=payload.stock_qty,
-                reference_type="initial_stock",
-                reference_id=product.id,
-                note="Initial opening stock",
+        if payload.stock_qty > 0:
+            db.add(
+                StockMovement(
+                    store_id=ctx.store.id,
+                    product_id=product.id,
+                    actor_user_id=ctx.user.id,
+                    movement_type="restock",
+                    delta_qty=payload.stock_qty,
+                    balance_after=payload.stock_qty,
+                    reference_type="initial_stock",
+                    reference_id=product.id,
+                    note="Initial opening stock",
+                )
             )
-        )
 
-    db.commit()
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A product with this SKU already exists in this store.",
+        ) from exc
     db.refresh(product)
     return product
 
@@ -116,12 +124,22 @@ def update_product(
     if product is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
 
+    nullable_str_fields = {"sku", "photo_url", "download_url", "variants_json", "metadata_json"}
     for field, value in payload.model_dump(exclude_unset=True).items():
         if isinstance(value, str):
             value = value.strip()
+            if field in nullable_str_fields and not value:
+                value = None
         setattr(product, field, value)
 
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A product with this SKU already exists in this store.",
+        ) from exc
     db.refresh(product)
     return product
 
@@ -356,11 +374,16 @@ def import_products_csv(
     created = 0
     updated = 0
     errors: list[str] = []
+    seen_skus: set[str] = set()
+    max_decimal = Decimal("10000000000")
 
     for idx, row in enumerate(reader, start=2):
         name = (row.get("name") or row.get("Name") or "").strip()
         if not name:
             errors.append(f"Row {idx}: missing product name")
+            continue
+        if len(name) > 180:
+            errors.append(f"Row {idx} ({name[:30]}): product name exceeds 180 characters")
             continue
         try:
             unit_price = Decimal(str(row.get("unit_price") or row.get("price") or "0").strip())
@@ -372,9 +395,44 @@ def import_products_csv(
             errors.append(f"Row {idx} ({name}): invalid numeric value ({exc})")
             continue
 
+        if (
+            not unit_price.is_finite()
+            or not cost_price.is_finite()
+            or (mrp is not None and not mrp.is_finite())
+        ):
+            errors.append(f"Row {idx} ({name}): numeric values must be finite")
+            continue
+        if unit_price < 0 or cost_price < 0 or stock_qty < 0 or (mrp is not None and mrp < 0):
+            errors.append(
+                f"Row {idx} ({name}): unit_price, cost_price, mrp, and stock_qty must be non-negative"
+            )
+            continue
+        if (
+            unit_price >= max_decimal
+            or cost_price >= max_decimal
+            or (mrp is not None and mrp >= max_decimal)
+        ):
+            errors.append(f"Row {idx} ({name}): price value exceeds allowed maximum")
+            continue
+
         sku = (row.get("sku") or "").strip() or None
+        if sku and len(sku) > 64:
+            errors.append(f"Row {idx} ({name}): SKU exceeds 64 characters")
+            continue
+        if sku:
+            if sku in seen_skus:
+                errors.append(f"Row {idx} ({name}): duplicate SKU '{sku}' in CSV")
+                continue
+            seen_skus.add(sku)
+
         category = (row.get("category") or "General").strip() or "General"
+        if len(category) > 80:
+            errors.append(f"Row {idx} ({name}): category exceeds 80 characters")
+            continue
         unit_type = (row.get("unit_type") or "pcs").strip() or "pcs"
+        if len(unit_type) > 24:
+            errors.append(f"Row {idx} ({name}): unit_type exceeds 24 characters")
+            continue
 
         existing = None
         if sku:
@@ -413,7 +471,14 @@ def import_products_csv(
         entity_type="product",
         summary=f"CSV import: {created} created, {updated} updated, {len(errors)} errors",
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="CSV import failed due to a conflicting SKU or constraint violation.",
+        ) from exc
     return {"created": created, "updated": updated, "errors": errors}
 
 

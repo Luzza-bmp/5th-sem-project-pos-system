@@ -74,3 +74,64 @@ def test_bug05_url_scheme_validation_blocks_xss_and_allows_safe_urls(client):
     )
     assert good_prod.status_code == 201
     assert good_prod.json()["download_url"] == "https://cdn.example.com/file.pdf"
+
+
+def test_bug06_duplicate_sku_and_csv_validation_never_crash_500(client):
+    _, _, headers, store_id, _ = _register_and_create_store(client, "bug06@pasaley.np")
+
+    p1 = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Wai Wai", "sku": "WAI-01", "unit_price": "20.00"},
+    )
+    assert p1.status_code == 201
+
+    # Duplicate SKU on create -> 409 Conflict
+    p_dup = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Wai Wai Copy", "sku": "WAI-01", "unit_price": "20.00"},
+    )
+    assert p_dup.status_code == 409
+
+    # Two products with whitespace-only SKUs normalize to NULL (no unique conflict)
+    p2 = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Blank One", "sku": "   ", "unit_price": "10.00"},
+    )
+    p3 = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Blank Two", "sku": "", "unit_price": "15.00"},
+    )
+    assert p2.status_code == 201 and p2.json()["sku"] is None
+    assert p3.status_code == 201 and p3.json()["sku"] is None
+
+    # Updating p2 to duplicate SKU -> 409 Conflict
+    upd_dup = client.patch(
+        f"/api/v1/stores/{store_id}/products/{p2.json()['id']}",
+        headers=headers,
+        json={"sku": "WAI-01"},
+    )
+    assert upd_dup.status_code == 409
+
+    # CSV import with negative price, negative stock, NaN, and duplicate in-batch SKU -> 200 with row errors
+    csv_res = client.post(
+        f"/api/v1/stores/{store_id}/products/import-csv",
+        headers=headers,
+        json={
+            "csv_text": (
+                "name,sku,unit_price,cost_price,stock_qty\n"
+                "BadPrice,BAD-1,-10,5,5\n"
+                "BadStock,BAD-2,10,5,-3\n"
+                "NanPrice,BAD-3,NaN,5,5\n"
+                "GoodOne,DUP-1,10,5,5\n"
+                "DupInCsv,DUP-1,12,6,2\n"
+            )
+        },
+    )
+    assert csv_res.status_code == 200
+    body = csv_res.json()
+    assert body["created"] == 1
+    assert len(body["errors"]) == 4

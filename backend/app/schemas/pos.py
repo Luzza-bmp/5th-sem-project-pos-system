@@ -24,6 +24,14 @@ class ProductCreateRequest(BaseModel):
     is_downloadable: bool = False
     download_url: str | None = None
 
+    @field_validator("sku")
+    @classmethod
+    def normalize_sku(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
     @field_validator("photo_url")
     @classmethod
     def check_photo_url(cls, value: str | None) -> str | None:
@@ -50,6 +58,14 @@ class ProductUpdateRequest(BaseModel):
     metadata_json: str | None = None
     is_downloadable: bool | None = None
     download_url: str | None = None
+
+    @field_validator("sku")
+    @classmethod
+    def normalize_sku(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
 
     @field_validator("photo_url")
     @classmethod
