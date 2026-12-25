@@ -4,6 +4,7 @@ import {
   getStoredToken,
   hasPermission,
   monogramColors,
+  refreshAuthSession,
   setStoredToken,
   StoreSummary,
 } from "./client";
@@ -159,5 +160,26 @@ describe("apiFetch", () => {
     expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/auth/refresh");
     expect(fetchMock.mock.calls[1][1].credentials).toBe("include");
     expect(getStoredToken()).toBe("fresh-access");
+  });
+
+  it("deduplicates concurrent refreshAuthSession calls into a single /auth/refresh request (BUG-18)", async () => {
+    const authPayload = {
+      access_token: "deduped-access",
+      refresh_token: null,
+      token_type: "bearer",
+      user: { id: "u1", email: "a@b.com", full_name: "A", is_active: true, created_at: "" },
+      stores: [],
+    };
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(authPayload), { status: 200 })
+    );
+    globalThis.fetch = fetchMock;
+
+    const [first, second] = await Promise.all([refreshAuthSession(), refreshAuthSession()]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/auth/refresh");
+    expect(first.access_token).toBe("deduped-access");
+    expect(second.access_token).toBe("deduped-access");
+    expect(getStoredToken()).toBe("deduped-access");
   });
 });

@@ -167,6 +167,11 @@ function AppShell() {
     }
   };
 
+  const handleLogout = async () => {
+    await logout();
+    navigate("/", { replace: true });
+  };
+
   if (loading) {
     return (
       <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", color: "var(--text-muted)" }}>
@@ -205,7 +210,7 @@ function AppShell() {
               <button className="btn btn-primary" type="submit" style={{ flex: 1 }}>
                 Unlock
               </button>
-              <button className="btn btn-secondary" type="button" onClick={logout}>
+              <button className="btn btn-secondary" type="button" onClick={() => void handleLogout()}>
                 Sign Out
               </button>
             </div>
@@ -294,7 +299,7 @@ function AppShell() {
           <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 10 }}>
             {user.email} · {activeStore.role}
           </div>
-          <button className="btn btn-secondary" style={{ width: "100%" }} onClick={logout}>
+          <button className="btn btn-secondary" style={{ width: "100%" }} onClick={() => void handleLogout()}>
             <LogOut size={15} /> Sign Out
           </button>
         </div>

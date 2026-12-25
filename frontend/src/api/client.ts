@@ -299,7 +299,7 @@ const NO_REFRESH_PATHS = new Set([
   "/auth/pin/verify",
 ]);
 let accessTokenMemory: string | null = null;
-let refreshPromise: Promise<boolean> | null = null;
+let refreshAuthPromise: Promise<AuthResponse> | null = null;
 
 export function getStoredToken(): string | null {
   return accessTokenMemory;
@@ -336,9 +336,9 @@ function extractErrorMessage(errBody: unknown, status: number): string {
   return `Request failed with status ${status}`;
 }
 
-async function attemptTokenRefresh(): Promise<boolean> {
-  if (!refreshPromise) {
-    refreshPromise = (async () => {
+export async function refreshAuthSession(): Promise<AuthResponse> {
+  if (!refreshAuthPromise) {
+    refreshAuthPromise = (async () => {
       try {
         const res = await fetch("/api/v1/auth/refresh", {
           method: "POST",
@@ -346,20 +346,30 @@ async function attemptTokenRefresh(): Promise<boolean> {
         });
         if (!res.ok) {
           setStoredToken(null);
-          return false;
+          const errBody = await res.json().catch(() => ({}));
+          throw new Error(extractErrorMessage(errBody, res.status));
         }
         const auth = (await res.json()) as AuthResponse;
         setStoredToken(auth.access_token);
-        return true;
-      } catch {
+        return auth;
+      } catch (err) {
         setStoredToken(null);
-        return false;
+        throw err;
       } finally {
-        refreshPromise = null;
+        refreshAuthPromise = null;
       }
     })();
   }
-  return refreshPromise;
+  return refreshAuthPromise;
+}
+
+async function attemptTokenRefresh(): Promise<boolean> {
+  try {
+    await refreshAuthSession();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function apiFetch<T>(path: string, options: RequestInit = {}, allowRetry = true): Promise<T> {
