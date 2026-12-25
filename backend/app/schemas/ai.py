@@ -26,6 +26,7 @@ class RestockLineResolveRequest(BaseModel):
 class RestockLineDecision(BaseModel):
     line_id: uuid.UUID
     action: Literal["approve", "reject"]
+    final_quantity: int | None = Field(default=None, gt=0, le=100000)
 
 
 class RestockBatchReviewRequest(BaseModel):
@@ -40,6 +41,7 @@ class RestockLineOut(BaseModel):
     raw_item_name: str
     requested_qty: int
     unit_note: str | None
+    note: str | None = None
     matched_product_id: uuid.UUID | None
     matched_product_name: str | None = None
     match_confidence: float
