@@ -166,6 +166,20 @@ def create_entry(
     ctx: StoreContext = Depends(require_permission("accounting:write")),
     db: Session = Depends(get_db),
 ):
+    if payload.category_id is not None:
+        cat = (
+            db.query(LedgerCategory)
+            .filter(LedgerCategory.id == payload.category_id, LedgerCategory.store_id == ctx.store.id)
+            .first()
+        )
+        if cat is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Category not found")
+        if cat.kind != payload.entry_type:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Category '{cat.name}' is for {cat.kind} entries, not {payload.entry_type}",
+            )
+
     if payload.cash_account_id:
         acc = db.query(CashAccount).filter(CashAccount.id == payload.cash_account_id, CashAccount.store_id == ctx.store.id).first()
         if acc is None:

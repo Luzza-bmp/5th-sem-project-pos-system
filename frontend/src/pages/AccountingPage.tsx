@@ -137,7 +137,14 @@ export function AccountingPage() {
       {tab === "entries" && (
         <div style={{ display: "grid", gap: 16 }}>
           <form className="card" style={{ padding: 16, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }} onSubmit={handleAddEntry}>
-            <select className="select" value={entryType} onChange={(e) => setEntryType(e.target.value as "income" | "expense")}>
+            <select
+              className="select"
+              value={entryType}
+              onChange={(e) => {
+                setEntryType(e.target.value as "income" | "expense");
+                setCategoryId("");
+              }}
+            >
               <option value="expense">Expense</option>
               <option value="income">Income</option>
             </select>
@@ -159,7 +166,7 @@ export function AccountingPage() {
                 </option>
               ))}
             </select>
-            <input className="input" type="number" step="0.01" placeholder="Amount" value={amount} onChange={(e) => setAmount(e.target.value)} required />
+            <input className="input" type="number" step="0.01" min="0.01" placeholder="Amount" value={amount} onChange={(e) => setAmount(e.target.value)} required />
             <input className="input" placeholder="Description" value={description} onChange={(e) => setDescription(e.target.value)} required />
             <button className="btn btn-primary" type="submit">
               <Plus size={15} /> Record

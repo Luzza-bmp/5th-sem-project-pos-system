@@ -130,3 +130,44 @@ def test_extended_pos_accounting_reports_and_operations_flow(client):
     )
     assert dev.status_code == 201
     assert client.post(f"/api/v1/stores/{store_id}/devices/{dev.json()['id']}/sync", headers=headers).status_code == 200
+
+
+def test_accounting_entry_validates_category_kind_and_store_ownership(client):
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "acct_owner@pasaley.np", "full_name": "Acct Owner", "password": "Password123!"},
+    )
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    store_a = client.post("/api/v1/stores", headers=headers, json={"name": "Store A"}).json()["id"]
+    store_b = client.post("/api/v1/stores", headers=headers, json={"name": "Store B"}).json()["id"]
+
+    cats_a = client.get(f"/api/v1/stores/{store_a}/accounting/categories", headers=headers).json()
+    expense_cat_a = next(c for c in cats_a if c["kind"] == "expense")
+    cats_b = client.get(f"/api/v1/stores/{store_b}/accounting/categories", headers=headers).json()
+    income_cat_b = next(c for c in cats_b if c["kind"] == "income")
+
+    # Mismatched kind (expense category used on income entry) -> 422
+    mismatch = client.post(
+        f"/api/v1/stores/{store_a}/accounting/entries",
+        headers=headers,
+        json={
+            "entry_type": "income",
+            "category_id": expense_cat_a["id"],
+            "amount": 100,
+            "description": "Mismatched",
+        },
+    )
+    assert mismatch.status_code == 422
+
+    # Cross-store category_id -> 404
+    cross_store = client.post(
+        f"/api/v1/stores/{store_a}/accounting/entries",
+        headers=headers,
+        json={
+            "entry_type": "income",
+            "category_id": income_cat_b["id"],
+            "amount": 100,
+            "description": "Cross store",
+        },
+    )
+    assert cross_store.status_code == 404
