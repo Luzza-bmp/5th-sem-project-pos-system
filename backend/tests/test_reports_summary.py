@@ -208,3 +208,36 @@ def test_analytics_includes_archived_product_cogs_and_handles_none_cost_price(cl
     assert data["profit_breakdown"]["cogs"] == 120.0
     assert data["profit_breakdown"]["gross_profit"] == 80.0
     assert data["kpis"]["inventory_value"] == 0.0
+
+
+def test_csv_export_neutralizes_formula_injection(client):
+    from app.routes.reports import _csv_safe
+
+    assert _csv_safe(" =1+1") == "' =1+1"
+    assert _csv_safe("\t=1+1") == "'\t=1+1"
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "csv_owner@pasaley.np", "full_name": "CSV Owner", "password": "StrongPassword123"},
+    )
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    store_id = client.post("/api/v1/stores", headers=headers, json={"name": "CSV Mart"}).json()["id"]
+    prod = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Notebook", "unit_price": "100.00", "stock_qty": 20},
+    ).json()
+
+    payloads = ["=CMD|' /C calc'!A0", "+SUM(A1:A2)", "-1+1", "@SUM(1,1)", " =1+1"]
+    for cname in payloads:
+        res = client.post(
+            f"/api/v1/stores/{store_id}/invoices",
+            headers=headers,
+            json={"customer_name": cname, "items": [{"product_id": prod["id"], "qty": 1}]},
+        )
+        assert res.status_code == 201
+
+    csv_res = client.get(f"/api/v1/stores/{store_id}/reports/export/csv", headers=headers)
+    assert csv_res.status_code == 200
+    for cname in payloads:
+        assert f"'{cname.strip()}" in csv_res.text

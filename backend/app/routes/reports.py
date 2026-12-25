@@ -267,6 +267,18 @@ def get_analytics_report(
     }
 
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe(value: str | None) -> str:
+    if not value:
+        return ""
+    stripped = value.lstrip(" \t\r\n")
+    if value.startswith(_CSV_FORMULA_PREFIXES) or stripped.startswith(("=", "+", "-", "@")):
+        return f"'{value}"
+    return value
+
+
 @router.get("/export/csv")
 def export_report_csv(
     period: Literal["daily", "weekly", "monthly", "yearly", "custom"] = Query(default="monthly"),
@@ -287,11 +299,11 @@ def export_report_csv(
     writer.writerow(["Invoice Number", "Type", "Customer", "Status", "Payment Method", "Subtotal", "Discount", "Tax Rate (%)", "Tax Amount", "Total", "Created At"])
     for inv in invoices:
         writer.writerow([
-            inv.invoice_number,
-            inv.order_type,
-            inv.customer_name or "Walk-in",
-            inv.status,
-            inv.payment_method,
+            _csv_safe(inv.invoice_number),
+            _csv_safe(inv.order_type),
+            _csv_safe(inv.customer_name or "Walk-in"),
+            _csv_safe(inv.status),
+            _csv_safe(inv.payment_method),
             str(inv.subtotal),
             str(inv.discount),
             str(inv.tax_rate),

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { BarChart3, Download, FileText, TrendingUp } from "lucide-react";
 import { useState } from "react";
-import { apiFetch, getStoredToken } from "../api/client";
+import { apiFetch, apiFetchBlob } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
 interface AnalyticsReport {
@@ -52,6 +52,8 @@ export function InvoicesReportsPage() {
   const [period, setPeriod] = useState<"daily" | "weekly" | "monthly" | "yearly" | "custom">("monthly");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
+  const [csvError, setCsvError] = useState<string | null>(null);
+  const [downloadingCsv, setDownloadingCsv] = useState(false);
 
   const queryParams = new URLSearchParams({ period });
   if (period === "custom" && startDate && endDate) {
@@ -59,24 +61,28 @@ export function InvoicesReportsPage() {
     queryParams.set("end_date", endDate);
   }
 
-  const { data: report, isLoading } = useQuery({
+  const { data: report, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["analytics", storeId, period, startDate, endDate],
     queryFn: () => apiFetch<AnalyticsReport>(`/stores/${storeId}/reports/analytics?${queryParams.toString()}`),
     enabled: Boolean(storeId),
   });
 
   const handleDownloadCsv = async () => {
-    const token = getStoredToken();
-    const res = await fetch(`/api/v1/stores/${storeId}/reports/export/csv?${queryParams.toString()}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `pasaley-report-${period}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    setCsvError(null);
+    setDownloadingCsv(true);
+    try {
+      const blob = await apiFetchBlob(`/stores/${storeId}/reports/export/csv?${queryParams.toString()}`);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `pasaley-report-${period}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setCsvError((err as Error).message || "Failed to export CSV report.");
+    } finally {
+      setDownloadingCsv(false);
+    }
   };
 
   if (!activeStore) return null;
@@ -106,8 +112,8 @@ export function InvoicesReportsPage() {
               <input className="input" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
             </>
           )}
-          <button className="btn btn-secondary" onClick={handleDownloadCsv}>
-            <Download size={14} /> Export CSV
+          <button className="btn btn-secondary" onClick={handleDownloadCsv} disabled={downloadingCsv}>
+            <Download size={14} /> {downloadingCsv ? "Exporting..." : "Export CSV"}
           </button>
           <button className="btn btn-primary" onClick={() => window.print()}>
             <FileText size={14} /> Export PDF / Print
@@ -115,7 +121,22 @@ export function InvoicesReportsPage() {
         </div>
       </div>
 
-      {isLoading || !report ? (
+      {csvError && (
+        <div className="badge badge-danger" style={{ borderRadius: 10, padding: "8px 12px" }}>
+          {csvError}
+        </div>
+      )}
+
+      {isError ? (
+        <div className="card" style={{ padding: 24, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+          <div style={{ color: "var(--danger)", fontSize: 14 }}>
+            {(error as Error)?.message || "Failed to load analytics report."}
+          </div>
+          <button type="button" className="btn btn-secondary" onClick={() => void refetch()}>
+            Retry
+          </button>
+        </div>
+      ) : isLoading || !report ? (
         <div className="card" style={{ padding: 24, color: "var(--text-muted)" }}>Loading analytics...</div>
       ) : (
         <>

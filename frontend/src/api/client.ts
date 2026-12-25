@@ -372,7 +372,7 @@ async function attemptTokenRefresh(): Promise<boolean> {
   }
 }
 
-export async function apiFetch<T>(path: string, options: RequestInit = {}, allowRetry = true): Promise<T> {
+async function rawApiFetch(path: string, options: RequestInit = {}, allowRetry = true): Promise<Response> {
   const token = getStoredToken();
   const headers = new Headers(options.headers);
   if (!headers.has("Content-Type") && options.body) {
@@ -391,7 +391,7 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}, allow
   if (response.status === 401 && allowRetry && !NO_REFRESH_PATHS.has(path)) {
     const refreshed = await attemptTokenRefresh();
     if (refreshed) {
-      return apiFetch<T>(path, options, false);
+      return rawApiFetch(path, options, false);
     }
   }
 
@@ -399,10 +399,20 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}, allow
     const errBody = await response.json().catch(() => ({}));
     throw new Error(extractErrorMessage(errBody, response.status));
   }
+  return response;
+}
+
+export async function apiFetch<T>(path: string, options: RequestInit = {}, allowRetry = true): Promise<T> {
+  const response = await rawApiFetch(path, options, allowRetry);
   if (response.status === 204) {
     return undefined as T;
   }
   return response.json() as Promise<T>;
+}
+
+export async function apiFetchBlob(path: string, options: RequestInit = {}, allowRetry = true): Promise<Blob> {
+  const response = await rawApiFetch(path, options, allowRetry);
+  return response.blob();
 }
 
 const MONOGRAM_PALETTE = [
