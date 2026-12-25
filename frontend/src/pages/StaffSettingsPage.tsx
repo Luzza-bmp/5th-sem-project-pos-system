@@ -256,7 +256,7 @@ export function StaffSettingsPage() {
       )}
 
       <section className="card" style={{ padding: 20 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
           <div>
             <h2 style={{ margin: 0, fontSize: 18 }}>Staff, Salaries & Role Permissions</h2>
             <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
@@ -266,7 +266,8 @@ export function StaffSettingsPage() {
           <span className="badge badge-info">Role: {activeStore?.role.toUpperCase()}</span>
         </div>
 
-        <table className="table">
+        <div className="table-wrap">
+          <table className="table">
           <thead>
             <tr>
               <th>Staff Member</th>
@@ -363,7 +364,8 @@ export function StaffSettingsPage() {
               </tr>
             ))}
           </tbody>
-        </table>
+          </table>
+        </div>
       </section>
 
       {isOwner && (
@@ -409,7 +411,7 @@ export function StaffSettingsPage() {
         </section>
       )}
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+      <div className="grid-2">
         <section className="card" style={{ padding: 20 }}>
           <h3 style={{ marginTop: 0, display: "flex", alignItems: "center", gap: 8 }}>
             <StoreIcon size={17} /> Create Another Store Workspace

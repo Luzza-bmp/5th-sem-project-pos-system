@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db, set_rls_user_context
 from app.models.member import StockMember
+from app.models.revoked_token import RevokedToken
 from app.models.store import Store
 from app.models.user import User
 from app.security import decode_access_token
@@ -60,6 +61,37 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
     },
 }
 
+OWNER_ONLY_PERMISSIONS: frozenset[str] = frozenset({
+    "store:manage",
+    "staff:invite",
+    "staff:manage",
+    "devices:manage",
+})
+ALL_PERMISSIONS: frozenset[str] = frozenset().union(*ROLE_PERMISSIONS.values())
+STAFF_GRANTABLE_PERMISSIONS: frozenset[str] = ALL_PERMISSIONS - OWNER_ONLY_PERMISSIONS
+
+
+def parse_custom_permissions_json(custom_permissions_json: str | None) -> list[str]:
+    if not custom_permissions_json:
+        return []
+    try:
+        custom = json.loads(custom_permissions_json)
+        if isinstance(custom, list):
+            return sorted({str(p) for p in custom})
+    except ValueError:
+        pass
+    return []
+
+
+def resolve_member_permissions(role: str, custom_permissions_json: str | None) -> set[str]:
+    """Resolve effective permissions; strip owner-only/unknown keys from non-owners."""
+    allowed = set(ROLE_PERMISSIONS.get(role, set()))
+    if role != "owner":
+        for perm in parse_custom_permissions_json(custom_permissions_json):
+            if perm in STAFF_GRANTABLE_PERMISSIONS:
+                allowed.add(perm)
+    return allowed
+
 
 @dataclass
 class StoreContext:
@@ -88,6 +120,15 @@ def get_current_user(
     user = db.get(User, user_id)
     if user is None or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account is inactive")
+
+    token_version = payload.get("tv")
+    if isinstance(token_version, bool) or not isinstance(token_version, int) or token_version != user.token_version:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has been revoked")
+
+    jti = payload.get("jti")
+    if jti and db.query(RevokedToken.jti).filter(RevokedToken.jti == str(jti)).first() is not None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has been revoked")
+
     return user
 
 
@@ -116,14 +157,7 @@ def require_permission(permission: str) -> Callable[..., StoreContext]:
                 detail="Access denied: you are not an active member of this store",
             )
 
-        allowed = set(ROLE_PERMISSIONS.get(membership.role, set()))
-        if membership.custom_permissions_json:
-            try:
-                custom = json.loads(membership.custom_permissions_json)
-                if isinstance(custom, list):
-                    allowed.update(str(p) for p in custom)
-            except ValueError:
-                pass
+        allowed = resolve_member_permissions(membership.role, membership.custom_permissions_json)
         if permission not in allowed:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

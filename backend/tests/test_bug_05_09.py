@@ -1,0 +1,351 @@
+"""Regression tests for BUG-05, BUG-06, BUG-07, BUG-08, and BUG-09."""
+
+import json
+import uuid
+
+from app.dependencies import resolve_member_permissions
+from app.models.accounting import CashAccount, LedgerCategory
+from app.models.member import StockMember
+from app.models.user import User
+
+
+def _register_and_create_store(client, email: str, password: str = "StrongPass123"):
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "full_name": "Test Owner", "password": password},
+    )
+    assert reg.status_code == 201
+    token = reg.json()["access_token"]
+    refresh = reg.json()["refresh_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    store_res = client.post(
+        "/api/v1/stores",
+        headers=headers,
+        json={"name": "Regression Mart", "theme_color": "#D81B60", "currency_code": "NPR"},
+    )
+    assert store_res.status_code == 201
+    return token, refresh, headers, store_res.json()["id"], reg.json()["user"]["id"]
+
+
+def test_bug05_url_scheme_validation_blocks_xss_and_allows_safe_urls(client):
+    _, _, headers, store_id, _ = _register_and_create_store(client, "bug05@pasaley.np")
+
+    # javascript: in download_url -> 422
+    bad_dl = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={
+            "name": "Bad Download",
+            "unit_price": "10.00",
+            "is_downloadable": True,
+            "download_url": "javascript:alert(1)",
+        },
+    )
+    assert bad_dl.status_code == 422
+
+    # data:text/html and data:image/svg+xml in photo_url -> 422
+    for bad_photo in ("javascript:alert(1)", "data:text/html,<script>alert(1)</script>", "data:image/svg+xml;base64,PHN2Zz4="):
+        res = client.post(
+            f"/api/v1/stores/{store_id}/products",
+            headers=headers,
+            json={"name": "Bad Photo", "unit_price": "10.00", "photo_url": bad_photo},
+        )
+        assert res.status_code == 422
+
+    # javascript: in store_photo_url -> 422
+    bad_store = client.patch(
+        f"/api/v1/stores/{store_id}",
+        headers=headers,
+        json={"store_photo_url": "javascript:alert(document.cookie)"},
+    )
+    assert bad_store.status_code == 422
+
+    # Valid https:// and raster data:image/png;base64,... -> 201
+    good_prod = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={
+            "name": "Good Digital Product",
+            "unit_price": "25.00",
+            "is_downloadable": True,
+            "download_url": "https://cdn.example.com/file.pdf",
+            "photo_url": "data:image/png;base64,iVBORw0KGgo=",
+        },
+    )
+    assert good_prod.status_code == 201
+    assert good_prod.json()["download_url"] == "https://cdn.example.com/file.pdf"
+
+
+def test_bug06_duplicate_sku_and_csv_validation_never_crash_500(client):
+    _, _, headers, store_id, _ = _register_and_create_store(client, "bug06@pasaley.np")
+
+    p1 = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Wai Wai", "sku": "WAI-01", "unit_price": "20.00"},
+    )
+    assert p1.status_code == 201
+
+    # Duplicate SKU on create -> 409 Conflict
+    p_dup = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Wai Wai Copy", "sku": "WAI-01", "unit_price": "20.00"},
+    )
+    assert p_dup.status_code == 409
+
+    # Two products with whitespace-only SKUs normalize to NULL (no unique conflict)
+    p2 = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Blank One", "sku": "   ", "unit_price": "10.00"},
+    )
+    p3 = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Blank Two", "sku": "", "unit_price": "15.00"},
+    )
+    assert p2.status_code == 201 and p2.json()["sku"] is None
+    assert p3.status_code == 201 and p3.json()["sku"] is None
+
+    # Updating p2 to duplicate SKU -> 409 Conflict
+    upd_dup = client.patch(
+        f"/api/v1/stores/{store_id}/products/{p2.json()['id']}",
+        headers=headers,
+        json={"sku": "WAI-01"},
+    )
+    assert upd_dup.status_code == 409
+
+    # CSV import with negative price, negative stock, NaN, and duplicate in-batch SKU -> 200 with row errors
+    csv_res = client.post(
+        f"/api/v1/stores/{store_id}/products/import-csv",
+        headers=headers,
+        json={
+            "csv_text": (
+                "name,sku,unit_price,cost_price,stock_qty\n"
+                "BadPrice,BAD-1,-10,5,5\n"
+                "BadStock,BAD-2,10,5,-3\n"
+                "NanPrice,BAD-3,NaN,5,5\n"
+                "GoodOne,DUP-1,10,5,5\n"
+                "DupInCsv,DUP-1,12,6,2\n"
+            )
+        },
+    )
+    assert csv_res.status_code == 200
+    body = csv_res.json()
+    assert body["created"] == 1
+    assert len(body["errors"]) == 4
+
+
+def test_bug07_accounting_defaults_never_duplicate(client, db_session):
+    _, _, headers, store_id, _ = _register_and_create_store(client, "bug07@pasaley.np")
+
+    # Call endpoints multiple times
+    for _ in range(3):
+        assert client.get(f"/api/v1/stores/{store_id}/accounting/categories", headers=headers).status_code == 200
+        assert client.get(f"/api/v1/stores/{store_id}/accounting/accounts", headers=headers).status_code == 200
+        assert client.get(f"/api/v1/stores/{store_id}/accounting/statement", headers=headers).status_code == 200
+
+    cats = client.get(f"/api/v1/stores/{store_id}/accounting/categories", headers=headers).json()
+    accs = client.get(f"/api/v1/stores/{store_id}/accounting/accounts", headers=headers).json()
+    assert len(accs) == 1
+    assert len(cats) == 5
+
+    # Duplicate manual account/category -> 409
+    dup_acc = client.post(
+        f"/api/v1/stores/{store_id}/accounting/accounts",
+        headers=headers,
+        json={"name": "Main Cash Drawer", "account_type": "cash", "balance": "0"},
+    )
+    assert dup_acc.status_code == 409
+    assert db_session.query(CashAccount).count() == 1
+    assert db_session.query(LedgerCategory).count() == 5
+
+
+def test_bug08_rbac_prevents_privilege_escalation_and_validates_permissions(client, db_session):
+    _, _, owner_headers, store_id, _ = _register_and_create_store(client, "bug08owner@pasaley.np")
+
+    staff_reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "bug08staff@pasaley.np", "full_name": "Staff Member", "password": "StrongPass123"},
+    )
+    assert staff_reg.status_code == 201
+    staff_headers = {"Authorization": f"Bearer {staff_reg.json()['access_token']}"}
+    staff_user_id = staff_reg.json()["user"]["id"]
+
+    inv = client.post(
+        f"/api/v1/stores/{store_id}/invites",
+        headers=owner_headers,
+        json={"email": "bug08staff@pasaley.np", "role": "cashier"},
+    )
+    assert inv.status_code == 201
+    assert client.post("/api/v1/stores/invites/accept", headers=staff_headers, json={"token": inv.json()["invite_token"]}).status_code == 200
+
+    members = client.get(f"/api/v1/stores/{store_id}/members", headers=owner_headers).json()
+    owner_member = next(m for m in members if m["role"] == "owner")
+    staff_member = next(m for m in members if m["email"] == "bug08staff@pasaley.np")
+
+    # Unknown permission -> 422
+    bad_perm = client.patch(
+        f"/api/v1/stores/{store_id}/members/{staff_member['id']}",
+        headers=owner_headers,
+        json={"role": "cashier", "is_active": True, "custom_permissions": ["fake:admin"]},
+    )
+    assert bad_perm.status_code == 422
+
+    # Owner-only permission in custom_permissions -> 422
+    owner_perm = client.patch(
+        f"/api/v1/stores/{store_id}/members/{staff_member['id']}",
+        headers=owner_headers,
+        json={"role": "manager", "is_active": True, "custom_permissions": ["staff:manage"]},
+    )
+    assert owner_perm.status_code == 422
+
+    # Defense-in-depth: even if legacy DB row had staff:manage, resolver strips owner-only perms for non-owners
+    assert "staff:manage" not in resolve_member_permissions("manager", json.dumps(["staff:manage", "audit:read"]))
+
+    # Simulate legacy DB row where staff had staff:manage in custom_permissions_json:
+    # wait: resolver strips it, so staff gets 403! Even if tested via direct role check,
+    # non-owner cannot promote self or modify owner.
+    db_staff = db_session.query(StockMember).filter(StockMember.user_id == uuid.UUID(staff_user_id)).first()
+    assert db_staff is not None
+    assert client.patch(
+        f"/api/v1/stores/{store_id}/members/{owner_member['id']}",
+        headers=staff_headers,
+        json={"role": "cashier", "is_active": True},
+    ).status_code == 403
+
+
+def test_bug09_access_token_revocation_and_pin_backoff_and_reauth(client, db_session):
+    token, refresh, headers, _, user_id = _register_and_create_store(client, "bug09@pasaley.np", "StrongPass123")
+
+    # 1. Single-session logout revokes access token immediately
+    assert client.get("/api/v1/auth/me", headers=headers).status_code == 200
+    logout_res = client.post("/api/v1/auth/logout", headers=headers, json={"refresh_token": refresh})
+    assert logout_res.status_code == 204
+    assert client.get("/api/v1/auth/me", headers=headers).status_code == 401
+
+    # Re-login and verify user
+    user = db_session.get(User, uuid.UUID(user_id))
+    user.is_verified = True
+    db_session.commit()
+
+    login_res = client.post("/api/v1/auth/login", json={"email": "bug09@pasaley.np", "password": "StrongPass123"})
+    assert login_res.status_code == 200
+    token2 = login_res.json()["access_token"]
+    headers2 = {"Authorization": f"Bearer {token2}"}
+
+    # 2. PIN setup requires re-authentication
+    no_auth_pin = client.post("/api/v1/auth/pin", headers=headers2, json={"pin": "4321", "app_lock_enabled": True})
+    assert no_auth_pin.status_code == 422
+
+    wrong_pw_pin = client.post(
+        "/api/v1/auth/pin",
+        headers=headers2,
+        json={"pin": "4321", "app_lock_enabled": True, "current_password": "WrongPassword1"},
+    )
+    assert wrong_pw_pin.status_code == 401
+
+    good_pin = client.post(
+        "/api/v1/auth/pin",
+        headers=headers2,
+        json={"pin": "4321", "app_lock_enabled": True, "current_password": "StrongPass123"},
+    )
+    assert good_pin.status_code == 200
+
+    # 3. PIN verify exponential backoff: 1st & 2nd wrong -> 401, 3rd wrong -> 429 with Retry-After
+    assert client.post("/api/v1/auth/pin/verify", headers=headers2, json={"pin": "0000"}).status_code == 401
+    assert client.post("/api/v1/auth/pin/verify", headers=headers2, json={"pin": "0000"}).status_code == 401
+    third = client.post("/api/v1/auth/pin/verify", headers=headers2, json={"pin": "0000"})
+    assert third.status_code == 429
+    assert int(third.headers["Retry-After"]) >= 1
+
+    # Even the correct PIN is blocked while locked out
+    assert client.post("/api/v1/auth/pin/verify", headers=headers2, json={"pin": "4321"}).status_code == 429
+
+    # 4. change-password increments token_version and invalidates access token
+    chg = client.post(
+        "/api/v1/auth/change-password",
+        headers=headers2,
+        json={"current_password": "StrongPass123", "new_password": "NewStrongPass123"},
+    )
+    assert chg.status_code == 204
+    assert client.get("/api/v1/auth/me", headers=headers2).status_code == 401
+
+
+def test_bug09_repeated_logout_logout_all_and_current_pin_reauth(client, db_session, monkeypatch):
+    token, refresh, headers, _, user_id = _register_and_create_store(client, "bug09extra@pasaley.np", "StrongPass123")
+    user = db_session.get(User, uuid.UUID(user_id))
+    user.is_verified = True
+    db_session.commit()
+
+    # Repeated logout with the same Bearer token must stay idempotent (204, never 500)
+    assert client.post("/api/v1/auth/logout", headers=headers, json={"refresh_token": refresh}).status_code == 204
+    assert client.post("/api/v1/auth/logout", headers=headers, json={"refresh_token": refresh}).status_code == 204
+
+    # logout-all invalidates all issued access tokens via token_version
+    login_res = client.post("/api/v1/auth/login", json={"email": "bug09extra@pasaley.np", "password": "StrongPass123"})
+    assert login_res.status_code == 200
+    headers_all = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+    assert client.post("/api/v1/auth/logout-all", headers=headers_all).status_code == 204
+    assert client.get("/api/v1/auth/me", headers=headers_all).status_code == 401
+
+    # Re-login, set PIN with current_password, then change PIN using current_pin and trigger lockout
+    login2 = client.post("/api/v1/auth/login", json={"email": "bug09extra@pasaley.np", "password": "StrongPass123"})
+    headers2 = {"Authorization": f"Bearer {login2.json()['access_token']}"}
+    assert client.post(
+        "/api/v1/auth/pin",
+        headers=headers2,
+        json={"pin": "1234", "app_lock_enabled": True, "current_password": "StrongPass123"},
+    ).status_code == 200
+
+    assert client.post(
+        "/api/v1/auth/pin",
+        headers=headers2,
+        json={"pin": "5678", "app_lock_enabled": True, "current_pin": "1234"},
+    ).status_code == 200
+
+    # Wrong current_pin 3 times triggers 429 lockout
+    assert client.post("/api/v1/auth/pin", headers=headers2, json={"pin": "9999", "current_pin": "0000"}).status_code == 401
+    assert client.post("/api/v1/auth/pin", headers=headers2, json={"pin": "9999", "current_pin": "0000"}).status_code == 401
+    assert client.post("/api/v1/auth/pin", headers=headers2, json={"pin": "9999", "current_pin": "0000"}).status_code == 429
+
+    # reset-password increments token_version and invalidates active access tokens
+    reset_tokens = []
+    monkeypatch.setattr("app.routes.auth.send_password_reset_email", lambda _e, t: reset_tokens.append(t))
+    assert client.post("/api/v1/auth/forgot-password", json={"email": "bug09extra@pasaley.np"}).status_code == 200
+    assert client.post(
+        "/api/v1/auth/reset-password",
+        json={"token": reset_tokens[0], "new_password": "ResetStrong123"},
+    ).status_code == 200
+    assert client.get("/api/v1/auth/me", headers=headers2).status_code == 401
+
+
+def test_bug08_route_guard_blocks_non_owner_even_with_staff_manage(client, monkeypatch):
+    _, _, owner_headers, store_id, _ = _register_and_create_store(client, "bug08guard@pasaley.np")
+    staff_reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "bug08guardstaff@pasaley.np", "full_name": "Guard Staff", "password": "StrongPass123"},
+    )
+    staff_headers = {"Authorization": f"Bearer {staff_reg.json()['access_token']}"}
+    inv = client.post(
+        f"/api/v1/stores/{store_id}/invites",
+        headers=owner_headers,
+        json={"email": "bug08guardstaff@pasaley.np", "role": "manager"},
+    )
+    client.post("/api/v1/stores/invites/accept", headers=staff_headers, json={"token": inv.json()["invite_token"]})
+
+    members = client.get(f"/api/v1/stores/{store_id}/members", headers=owner_headers).json()
+    staff_member = next(m for m in members if m["email"] == "bug08guardstaff@pasaley.np")
+
+    # Even if resolve_member_permissions were bypassed to grant staff:manage, route guard blocks self-promotion to owner
+    monkeypatch.setattr(
+        "app.dependencies.resolve_member_permissions",
+        lambda role, custom_json: {"staff:manage"},
+    )
+    res = client.patch(
+        f"/api/v1/stores/{store_id}/members/{staff_member['id']}",
+        headers=staff_headers,
+        json={"role": "owner", "is_active": True},
+    )
+    assert res.status_code == 403

@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import func
@@ -91,16 +91,45 @@ def get_store_summary(
     )
 
 
+def _parse_iso_datetime(raw: str, *, end_of_day: bool = False) -> datetime:
+    value = raw.strip()
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Invalid date format. Expected ISO date (YYYY-MM-DD).",
+        ) from exc
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    if end_of_day and "T" not in value and " " not in value:
+        dt = dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+    return dt
+
+
 def _resolve_range(
     period: Literal["daily", "weekly", "monthly", "yearly", "custom"],
     start_date: str | None,
     end_date: str | None,
 ) -> tuple[datetime, datetime]:
     now = datetime.now(timezone.utc)
-    if period == "custom" and start_date and end_date:
-        s = datetime.fromisoformat(start_date).replace(tzinfo=timezone.utc)
-        e = datetime.fromisoformat(end_date).replace(hour=23, minute=59, second=59, tzinfo=timezone.utc)
-        return s, e
+    if period == "custom":
+        if bool(start_date) != bool(end_date):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Both start_date and end_date are required for custom period.",
+            )
+        if start_date and end_date:
+            s = _parse_iso_datetime(start_date)
+            e = _parse_iso_datetime(end_date, end_of_day=True)
+            if s > e:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="start_date must be on or before end_date.",
+                )
+            return s, e
     if period == "daily":
         return now.replace(hour=0, minute=0, second=0, microsecond=0), now
     if period == "weekly":
@@ -131,8 +160,11 @@ def get_analytics_report(
         .all()
     )
 
-    products = db.query(Product).filter(Product.store_id == ctx.store.id, Product.is_active.is_(True)).all()
-    product_cost_map = {p.id: p.cost_price for p in products}
+    all_products = db.query(Product).filter(Product.store_id == ctx.store.id).all()
+    products = [p for p in all_products if p.is_active]
+    product_cost_map = {
+        p.id: (p.cost_price if p.cost_price is not None else Decimal("0.00")) for p in all_products
+    }
 
     paid_sales = [i for i in invoices if i.status == "paid" and i.order_type == "sale"]
     paid_purchases = [i for i in invoices if i.status == "paid" and i.order_type == "purchase"]
@@ -146,7 +178,7 @@ def get_analytics_report(
     cogs = 0.0
     for inv in paid_sales:
         for it in inv.items:
-            cogs += float(product_cost_map.get(it.product_id, Decimal("0.00"))) * it.qty
+            cogs += float(product_cost_map.get(it.product_id) or Decimal("0.00")) * it.qty
 
     entries = (
         db.query(FinancialEntry)
@@ -183,7 +215,7 @@ def get_analytics_report(
         if p.stock_qty <= p.low_stock_threshold
     ]
     out_of_stock_items = [p for p in low_stock_items if p["stock_qty"] == 0]
-    inventory_value = sum(float(p.cost_price) * p.stock_qty for p in products)
+    inventory_value = sum(float(p.cost_price or Decimal("0.00")) * p.stock_qty for p in products)
 
     return {
         "period": period,
@@ -235,6 +267,18 @@ def get_analytics_report(
     }
 
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe(value: str | None) -> str:
+    if not value:
+        return ""
+    stripped = value.lstrip(" \t\r\n")
+    if value.startswith(_CSV_FORMULA_PREFIXES) or stripped.startswith(("=", "+", "-", "@")):
+        return f"'{value}"
+    return value
+
+
 @router.get("/export/csv")
 def export_report_csv(
     period: Literal["daily", "weekly", "monthly", "yearly", "custom"] = Query(default="monthly"),
@@ -255,17 +299,17 @@ def export_report_csv(
     writer.writerow(["Invoice Number", "Type", "Customer", "Status", "Payment Method", "Subtotal", "Discount", "Tax Rate (%)", "Tax Amount", "Total", "Created At"])
     for inv in invoices:
         writer.writerow([
-            inv.invoice_number,
-            inv.order_type,
-            inv.customer_name or "Walk-in",
-            inv.status,
-            inv.payment_method,
-            str(inv.subtotal),
-            str(inv.discount),
-            str(inv.tax_rate),
-            str(inv.tax_amount),
-            str(inv.total),
-            inv.created_at.isoformat(),
+            _csv_safe(inv.invoice_number),
+            _csv_safe(inv.order_type),
+            _csv_safe(inv.customer_name or "Walk-in"),
+            _csv_safe(inv.status),
+            _csv_safe(inv.payment_method),
+            _csv_safe(str(inv.subtotal)),
+            _csv_safe(str(inv.discount)),
+            _csv_safe(str(inv.tax_rate)),
+            _csv_safe(str(inv.tax_amount)),
+            _csv_safe(str(inv.total)),
+            _csv_safe(inv.created_at.isoformat()),
         ])
     return Response(
         content=buf.getvalue(),

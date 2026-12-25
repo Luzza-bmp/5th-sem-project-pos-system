@@ -243,3 +243,32 @@ def test_per_cart_tax_override_and_purchase_default(client):
     assert float(purchase_res.json()["tax_rate"]) == 0.00
     assert float(purchase_res.json()["tax_amount"]) == 0.00
     assert float(purchase_res.json()["total"]) == 600.00
+
+
+def test_purchase_order_handles_none_cost_price(client, db_session):
+    import uuid
+    from app.models.product import Product
+
+    headers, store_id, product_id = _setup_store_and_product(
+        client,
+        unit_price="250.00",
+        cost_price="120.00",
+    )
+    prod = db_session.query(Product).filter(Product.id == uuid.UUID(product_id)).one()
+    prod.cost_price = None
+    db_session.commit()
+
+    purchase_res = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={
+            "order_type": "purchase",
+            "items": [{"product_id": product_id, "qty": 2}],
+        },
+        headers=headers,
+    )
+    assert purchase_res.status_code == 201
+    assert float(purchase_res.json()["total"]) == 500.00
+
+    list_res = client.get(f"/api/v1/stores/{store_id}/products", headers=headers)
+    assert list_res.status_code == 200
+    assert list_res.json()[0]["cost_price"] == "0.00"

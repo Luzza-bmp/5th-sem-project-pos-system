@@ -30,6 +30,7 @@ EXPECTED_RLS_TABLES = (
     "restock_batches",
     "restock_lines",
     "refresh_tokens",
+    "revoked_tokens",
     "action_tokens",
     "parties",
     "ledger_categories",
@@ -679,4 +680,45 @@ def test_get_postgres_database_url_falls_back_to_main_worktree_env(tmp_path, mon
     assert (
         _get_postgres_database_url()
         == "postgresql+psycopg://user:pass@localhost:5432/pasaley"
+    )
+
+
+def test_revoked_tokens_rls_user_isolation(pg_conn):
+    user_a, _, _, _ = _provision_tenant(pg_conn, "revoked-a")
+    user_b, _, _, _ = _provision_tenant(pg_conn, "revoked-b")
+    jti_a = f"jti-{uuid.uuid4()}"
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=2)
+
+    _set_rls_user(pg_conn, user_a)
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.revoked_tokens (jti, user_id, expires_at)
+            VALUES (:jti, :uid, :exp)
+            """
+        ),
+        {"jti": jti_a, "uid": user_a, "exp": expires_at},
+    )
+    assert (
+        pg_conn.execute(
+            text("SELECT count(*) FROM public.revoked_tokens WHERE jti = :jti"),
+            {"jti": jti_a},
+        ).scalar()
+        == 1
+    )
+
+    _set_rls_user(pg_conn, user_b)
+    assert (
+        pg_conn.execute(
+            text("SELECT count(*) FROM public.revoked_tokens WHERE jti = :jti"),
+            {"jti": jti_a},
+        ).scalar()
+        == 0
+    )
+    assert (
+        pg_conn.execute(
+            text("DELETE FROM public.revoked_tokens WHERE jti = :jti"),
+            {"jti": jti_a},
+        ).rowcount
+        == 0
     )

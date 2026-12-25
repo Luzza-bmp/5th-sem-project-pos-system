@@ -3,24 +3,32 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+from app.dependencies import ALL_PERMISSIONS, OWNER_ONLY_PERMISSIONS
+from app.security import validate_http_url
 
 
 class StoreCreateRequest(BaseModel):
     name: str = Field(min_length=2, max_length=150)
     theme_color: str = Field(default="#D81B60", pattern=r"^#[0-9A-Fa-f]{6}$")
-    currency_code: str = Field(default="NPR", min_length=3, max_length=8)
+    currency_code: str = Field(default="NPR", min_length=3, max_length=3, pattern=r"^[A-Za-z]{3}$")
     address: str | None = Field(default=None, max_length=255)
     phone: str | None = Field(default=None, max_length=30)
     business_category: str | None = Field(default=None, max_length=100)
     store_photo_url: str | None = None
     setup_completed: bool = True
 
+    @field_validator("store_photo_url")
+    @classmethod
+    def check_store_photo_url(cls, value: str | None) -> str | None:
+        return validate_http_url(value, "store_photo_url")
+
 
 class StoreUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=150)
     theme_color: str | None = Field(default=None, pattern=r"^#[0-9A-Fa-f]{6}$")
-    currency_code: str | None = Field(default=None, min_length=3, max_length=8)
+    currency_code: str | None = Field(default=None, min_length=3, max_length=3, pattern=r"^[A-Za-z]{3}$")
     address: str | None = Field(default=None, max_length=255)
     phone: str | None = Field(default=None, max_length=30)
     business_category: str | None = Field(default=None, max_length=100)
@@ -28,6 +36,11 @@ class StoreUpdateRequest(BaseModel):
     tax_rate: Decimal | None = Field(default=None, ge=0, le=100)
     is_tax_inclusive: bool | None = None
     setup_completed: bool | None = None
+
+    @field_validator("store_photo_url")
+    @classmethod
+    def check_store_photo_url(cls, value: str | None) -> str | None:
+        return validate_http_url(value, "store_photo_url")
 
 
 class StoreOut(BaseModel):
@@ -68,6 +81,22 @@ class MemberRoleUpdateRequest(BaseModel):
     custom_permissions: list[str] | None = None
     salary_amount: Decimal | None = Field(default=None, ge=0)
     salary_cycle: Literal["monthly", "weekly", "daily"] | None = None
+
+    @field_validator("custom_permissions")
+    @classmethod
+    def validate_custom_permissions(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        cleaned = sorted({p.strip() for p in value if p and p.strip()})
+        unknown = [p for p in cleaned if p not in ALL_PERMISSIONS]
+        if unknown:
+            raise ValueError(f"Unknown permission(s): {', '.join(unknown)}")
+        owner_only = [p for p in cleaned if p in OWNER_ONLY_PERMISSIONS]
+        if owner_only:
+            raise ValueError(
+                f"Owner-only permission(s) cannot be assigned via custom_permissions: {', '.join(owner_only)}"
+            )
+        return cleaned
 
 
 class InviteCreateRequest(BaseModel):

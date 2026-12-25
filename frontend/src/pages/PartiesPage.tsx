@@ -113,15 +113,33 @@ export function PartiesPage() {
 
       {error && <div className="badge badge-danger">{error}</div>}
 
-      <form className="card" style={{ padding: 16, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 10 }} onSubmit={handleCreate}>
-        <input className="input" placeholder={`${tab === "supplier" ? "Supplier" : "Customer"} Name`} value={name} onChange={(e) => setName(e.target.value)} required />
-        <input className="input" placeholder="Phone" value={phone} onChange={(e) => setPhone(e.target.value)} />
-        <input className="input" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} />
-        <input className="input" type="number" step="0.01" placeholder="Opening Balance" value={openingBalance} onChange={(e) => setOpeningBalance(e.target.value)} />
+      <form className="card" style={{ padding: 16, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 10, alignItems: "end" }} onSubmit={handleCreate}>
+        <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+          {tab === "supplier" ? "Supplier Name" : "Customer Name"}
+          <input className="input" placeholder={`${tab === "supplier" ? "Supplier" : "Customer"} Name`} value={name} onChange={(e) => setName(e.target.value)} required />
+        </label>
+        <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+          Phone
+          <input className="input" placeholder="Phone" value={phone} onChange={(e) => setPhone(e.target.value)} />
+        </label>
+        <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+          Email
+          <input className="input" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} />
+        </label>
+        <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+          Opening Balance
+          <input className="input" type="number" step="0.01" placeholder="Opening Balance" value={openingBalance} onChange={(e) => setOpeningBalance(e.target.value)} />
+        </label>
         {tab === "customer" ? (
-          <input className="input" type="number" step="0.01" placeholder="Receivable" value={receivable} onChange={(e) => setReceivable(e.target.value)} />
+          <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+            Receivable
+            <input className="input" type="number" step="0.01" min="0" placeholder="Receivable" value={receivable} onChange={(e) => setReceivable(e.target.value)} />
+          </label>
         ) : (
-          <input className="input" type="number" step="0.01" placeholder="Payable" value={payable} onChange={(e) => setPayable(e.target.value)} />
+          <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+            Payable
+            <input className="input" type="number" step="0.01" min="0" placeholder="Payable" value={payable} onChange={(e) => setPayable(e.target.value)} />
+          </label>
         )}
         <button className="btn btn-primary" type="submit">
           <Plus size={15} /> Add {tab === "supplier" ? "Supplier" : "Customer"}

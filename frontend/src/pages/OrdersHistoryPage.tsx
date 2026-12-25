@@ -135,9 +135,10 @@ export function OrdersHistoryPage() {
             <option value="sale">Sales</option>
             <option value="purchase">Purchases</option>
           </select>
-          <select className="select" value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
+          <select className="select" aria-label="Filter by status" value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
             <option value="all">All Statuses</option>
             <option value="paid">Paid</option>
+            <option value="pending_payment">Pending Payment</option>
             <option value="draft">Draft</option>
             <option value="cancelled">Voided / Cancelled</option>
             <option value="refunded">Returned / Refunded</option>
@@ -266,27 +267,37 @@ export function OrdersHistoryPage() {
               </div>
             )}
             <div style={{ display: "grid", gap: 10 }}>
-              <input
-                className="input"
-                placeholder="Customer / Supplier name"
-                value={editCustomer}
-                onChange={(e) => setEditCustomer(e.target.value)}
-              />
-              <input
-                className="input"
-                type="number"
-                step="0.01"
-                placeholder="Discount"
-                value={editDiscount}
-                onChange={(e) => setEditDiscount(e.target.value)}
-              />
-              <textarea
-                className="input"
-                rows={3}
-                placeholder="Order notes"
-                value={editNotes}
-                onChange={(e) => setEditNotes(e.target.value)}
-              />
+              <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+                Customer / Supplier Name
+                <input
+                  className="input"
+                  placeholder="Customer / Supplier name"
+                  value={editCustomer}
+                  onChange={(e) => setEditCustomer(e.target.value)}
+                />
+              </label>
+              <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+                Discount
+                <input
+                  className="input"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  placeholder="Discount"
+                  value={editDiscount}
+                  onChange={(e) => setEditDiscount(e.target.value)}
+                />
+              </label>
+              <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+                Order Notes
+                <textarea
+                  className="input"
+                  rows={3}
+                  placeholder="Order notes"
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                />
+              </label>
               <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
                 <button
                   type="button"

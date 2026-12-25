@@ -1,0 +1,100 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { InvoicesReportsPage } from "./InvoicesReportsPage";
+
+const mockApiFetch = vi.fn();
+const mockApiFetchBlob = vi.fn();
+
+vi.mock("../context/AuthContext", () => ({
+  useAuth: () => ({
+    activeStore: {
+      store_id: "store-1",
+      store_name: "Pasaley Mart",
+      currency_code: "NPR",
+      role: "owner" as const,
+      theme_color: "#D81B60",
+    },
+  }),
+}));
+
+vi.mock("../api/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../api/client")>();
+  return {
+    ...actual,
+    apiFetch: (...args: unknown[]) => mockApiFetch(...args),
+    apiFetchBlob: (...args: unknown[]) => mockApiFetchBlob(...args),
+  };
+});
+
+function renderReports() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <InvoicesReportsPage />
+    </QueryClientProvider>
+  );
+}
+
+describe("InvoicesReportsPage (BUG-19)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("renders error state with Retry button instead of hanging on Loading analytics", async () => {
+    mockApiFetch.mockRejectedValueOnce(new Error("Invalid date format"));
+
+    renderReports();
+
+    await screen.findByText("Invalid date format");
+    expect(screen.queryByText("Loading analytics...")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  it("displays CSV export error banner when apiFetchBlob fails", async () => {
+    mockApiFetch.mockResolvedValueOnce({
+      period: "monthly",
+      currency_code: "NPR",
+      kpis: {
+        total_sales: 0,
+        total_purchases: 0,
+        total_orders: 0,
+        paid_orders: 0,
+        cancelled_orders: 0,
+        returned_orders: 0,
+        total_discounts: 0,
+        average_order_value: 0,
+        inventory_value: 0,
+        low_stock_count: 0,
+        out_of_stock_count: 0,
+      },
+      profit_breakdown: {
+        gross_sales: 0,
+        cogs: 0,
+        gross_profit: 0,
+        other_income: 0,
+        operating_expenses: 0,
+        net_profit: 0,
+      },
+      trends: [],
+      payment_breakdown: [],
+      recent_orders: [],
+    });
+    mockApiFetchBlob.mockRejectedValueOnce(new Error("Session expired"));
+
+    renderReports();
+    await screen.findByText("Total Sales");
+
+    fireEvent.click(screen.getByRole("button", { name: /Export CSV/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Session expired")).toBeInTheDocument();
+    });
+  });
+});

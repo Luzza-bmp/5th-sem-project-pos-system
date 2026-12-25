@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   apiFetch,
+  apiFetchBlob,
   getStoredToken,
   hasPermission,
   monogramColors,
+  refreshAuthSession,
   setStoredToken,
   StoreSummary,
 } from "./client";
@@ -159,5 +161,58 @@ describe("apiFetch", () => {
     expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/auth/refresh");
     expect(fetchMock.mock.calls[1][1].credentials).toBe("include");
     expect(getStoredToken()).toBe("fresh-access");
+  });
+
+  it("deduplicates concurrent refreshAuthSession calls into a single /auth/refresh request (BUG-18)", async () => {
+    const authPayload = {
+      access_token: "deduped-access",
+      refresh_token: null,
+      token_type: "bearer",
+      user: { id: "u1", email: "a@b.com", full_name: "A", is_active: true, created_at: "" },
+      stores: [],
+    };
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(authPayload), { status: 200 })
+    );
+    globalThis.fetch = fetchMock;
+
+    const [first, second] = await Promise.all([refreshAuthSession(), refreshAuthSession()]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/auth/refresh");
+    expect(first.access_token).toBe("deduped-access");
+    expect(second.access_token).toBe("deduped-access");
+    expect(getStoredToken()).toBe("deduped-access");
+  });
+
+  it("apiFetchBlob attaches credentials, retries on 401, and throws on error responses (BUG-19)", async () => {
+    setStoredToken("expired-access");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ detail: "Expired" }), { status: 401 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            access_token: "fresh-access",
+            refresh_token: null,
+            token_type: "bearer",
+            user: { id: "u1", email: "a@b.com", full_name: "A", is_active: true, created_at: "" },
+            stores: [],
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(new Response("Invoice Number\n", { status: 200, headers: { "Content-Type": "text/csv" } }));
+    globalThis.fetch = fetchMock;
+
+    const blob = await apiFetchBlob("/stores/1/reports/export/csv");
+    expect(await blob.text()).toBe("Invoice Number\n");
+    expect(blob.type).toContain("text/csv");
+    expect(fetchMock.mock.calls[0][1].credentials).toBe("include");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    globalThis.fetch = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail: "Invalid date format" }), { status: 422 })
+    );
+    await expect(apiFetchBlob("/stores/1/reports/export/csv?period=custom")).rejects.toThrow("Invalid date format");
   });
 });
