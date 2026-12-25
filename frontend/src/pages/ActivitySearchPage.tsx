@@ -1,0 +1,157 @@
+import { Activity, ChevronLeft, ChevronRight, Monitor } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { apiFetch, AuditEventItem } from "../api/client";
+import { useAuth } from "../context/AuthContext";
+
+interface AuditPageResponse {
+  page: number;
+  limit: number;
+  total: number;
+  items: AuditEventItem[];
+}
+
+export function ActivitySearchPage() {
+  const { activeStore } = useAuth();
+  const [page, setPage] = useState(1);
+  const [deviceInput, setDeviceInput] = useState("");
+  const [appliedDevice, setAppliedDevice] = useState("");
+  const [data, setData] = useState<AuditPageResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const storeId = activeStore?.store_id;
+  const [prevStoreId, setPrevStoreId] = useState(storeId);
+  if (storeId !== prevStoreId) {
+    setPrevStoreId(storeId);
+    if (page !== 1) setPage(1);
+  }
+
+  const loadFeed = useCallback(async (targetPage: number, dev: string) => {
+    if (!storeId) return;
+    setError(null);
+    try {
+      const qs = new URLSearchParams({ page: String(targetPage), limit: "15" });
+      if (dev.trim()) qs.set("device", dev.trim());
+      const res = await apiFetch<AuditPageResponse>(`/stores/${storeId}/audit?${qs.toString()}`);
+      setData(res);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, [storeId]);
+
+  useEffect(() => {
+    const trimmed = deviceInput.trim();
+    if (trimmed === appliedDevice) return;
+    const t = setTimeout(() => {
+      setPage(1);
+      setAppliedDevice(trimmed);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [deviceInput, appliedDevice]);
+
+  useEffect(() => {
+    void loadFeed(page, appliedDevice);
+  }, [loadFeed, page, appliedDevice]);
+
+  if (!activeStore) return null;
+
+  const totalPages = data ? Math.max(1, Math.ceil(data.total / data.limit)) : 1;
+
+  const handleFilterSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = deviceInput.trim();
+    if (trimmed !== appliedDevice) {
+      setPage(1);
+      setAppliedDevice(trimmed);
+    } else if (page !== 1) {
+      setPage(1);
+    } else {
+      void loadFeed(1, appliedDevice);
+    }
+  };
+
+  return (
+    <div style={{ display: "grid", gap: 16 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+        <div>
+          <h2 style={{ margin: 0 }}>Activity Feed & Operational Audit</h2>
+          <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
+            Paginated cross-device activity feed and store-wide operational audit events.
+          </div>
+        </div>
+        <form onSubmit={handleFilterSubmit} style={{ display: "flex", gap: 8 }}>
+          <input
+            className="input"
+            style={{ width: 210 }}
+            placeholder="Filter by device name..."
+            value={deviceInput}
+            onChange={(e) => setDeviceInput(e.target.value)}
+          />
+          <button type="submit" className="btn btn-secondary">
+            Filter
+          </button>
+        </form>
+      </div>
+
+      {error && <div className="badge badge-danger">{error}</div>}
+
+      <div className="card" style={{ padding: 0, overflowX: "auto" }}>
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Actor</th>
+              <th>Device</th>
+              <th>Action</th>
+              <th>Summary</th>
+            </tr>
+          </thead>
+          <tbody>
+            {!data || data.items.length === 0 ? (
+              <tr>
+                <td colSpan={5} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
+                  No audit events recorded yet. Perform actions in POS, Inventory, or Settings to see events here.
+                </td>
+              </tr>
+            ) : (
+              data.items.map((ev) => (
+                <tr key={ev.id}>
+                  <td style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                    {new Date(ev.created_at).toLocaleString()}
+                  </td>
+                  <td style={{ fontWeight: 600 }}>{ev.actor_name}</td>
+                  <td>
+                    <span className="badge badge-neutral">
+                      <Monitor size={11} style={{ marginRight: 4 }} />
+                      {ev.device_name}
+                    </span>
+                  </td>
+                  <td>
+                    <span className="badge badge-info">
+                      <Activity size={11} style={{ marginRight: 4 }} />
+                      {ev.action}
+                    </span>
+                  </td>
+                  <td>{ev.summary}</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
+          Showing page {page} of {totalPages} ({data?.total ?? 0} total events)
+        </div>
+        <div style={{ display: "flex", gap: 8 }}>
+          <button className="btn btn-secondary" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
+            <ChevronLeft size={15} /> Prev
+          </button>
+          <button className="btn btn-secondary" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
+            Next <ChevronRight size={15} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

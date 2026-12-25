@@ -1,0 +1,417 @@
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from sqlalchemy.orm import Session
+
+from app.database import get_db, set_rls_creating_store_context
+from app.dependencies import ROLE_PERMISSIONS, StoreContext, get_current_user, require_permission
+from app.models.invite import Invite
+from app.models.member import StockMember
+from app.models.store import Store
+from app.models.user import User
+from app.schemas.auth import StoreMembershipSummary
+from app.schemas.store import (
+    InviteAcceptRequest,
+    InviteCreateRequest,
+    InviteCreateResponse,
+    MemberOut,
+    MemberRoleUpdateRequest,
+    StoreCreateRequest,
+    StoreOut,
+    StoreUpdateRequest,
+)
+from app.security import generate_invite_token, hash_token, normalize_email
+from app.services.audit_service import log_audit
+
+router = APIRouter(prefix="/stores", tags=["Stores & Staff"])
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _parse_custom_permissions(member: StockMember) -> list[str]:
+    if not member.custom_permissions_json:
+        return []
+    try:
+        custom = json.loads(member.custom_permissions_json)
+        if isinstance(custom, list):
+            return sorted({str(p) for p in custom})
+    except ValueError:
+        pass
+    return []
+
+
+def _resolve_permissions(member: StockMember) -> list[str]:
+    perms = set(ROLE_PERMISSIONS.get(member.role, set()))
+    perms.update(_parse_custom_permissions(member))
+    return sorted(perms)
+
+
+@router.get("", response_model=list[StoreMembershipSummary])
+def list_my_stores(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = (
+        db.query(StockMember, Store)
+        .join(Store, Store.id == StockMember.store_id)
+        .filter(StockMember.user_id == user.id, StockMember.is_active.is_(True))
+        .order_by(Store.created_at.asc())
+        .all()
+    )
+    return [
+        StoreMembershipSummary(
+            store_id=store.id,
+            store_name=store.name,
+            theme_color=store.theme_color,
+            currency_code=store.currency_code,
+            role=member.role,
+            workspace_type=store.workspace_type,
+            setup_completed=store.setup_completed,
+            store_photo_url=store.store_photo_url,
+            address=store.address,
+            phone=store.phone,
+            business_category=store.business_category,
+            tax_rate=store.tax_rate,
+            is_tax_inclusive=store.is_tax_inclusive,
+            permissions=_resolve_permissions(member),
+        )
+        for member, store in rows
+    ]
+
+
+@router.post("", response_model=StoreOut, status_code=status.HTTP_201_CREATED)
+def create_store(
+    payload: StoreCreateRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Store:
+    store_id = uuid.uuid4()
+    set_rls_creating_store_context(db, store_id)
+    try:
+        store = Store(
+            id=store_id,
+            name=payload.name.strip(),
+            theme_color=payload.theme_color.upper(),
+            currency_code=payload.currency_code.upper(),
+            address=payload.address,
+            phone=payload.phone,
+            business_category=payload.business_category,
+            store_photo_url=payload.store_photo_url,
+            setup_completed=payload.setup_completed,
+        )
+        db.add(store)
+        db.flush()
+
+        db.add(StockMember(user_id=user.id, store_id=store.id, role="owner", is_active=True))
+        log_audit(
+            db,
+            store_id=store.id,
+            actor_user_id=user.id,
+            actor_name=user.full_name or user.email,
+            action="store.create",
+            entity_type="store",
+            entity_id=str(store.id),
+            summary=f"Created workspace '{store.name}'",
+        )
+        db.commit()
+    finally:
+        set_rls_creating_store_context(db, None)
+
+    db.refresh(store)
+    return store
+
+
+@router.get("/{store_id}", response_model=StoreOut)
+def get_store(
+    ctx: StoreContext = Depends(require_permission("reports:read")),
+) -> Store:
+    return ctx.store
+
+
+@router.patch("/{store_id}", response_model=StoreOut)
+def update_store(
+    payload: StoreUpdateRequest,
+    ctx: StoreContext = Depends(require_permission("store:manage")),
+    db: Session = Depends(get_db),
+) -> Store:
+    store = ctx.store
+    fields_set = payload.model_fields_set
+    if payload.name is not None:
+        store.name = payload.name.strip()
+    if payload.theme_color is not None:
+        store.theme_color = payload.theme_color.upper()
+    if payload.currency_code is not None:
+        store.currency_code = payload.currency_code.upper()
+    for nullable_field in ("address", "phone", "business_category", "store_photo_url"):
+        if nullable_field in fields_set:
+            val = getattr(payload, nullable_field)
+            setattr(store, nullable_field, (val.strip() or None) if isinstance(val, str) else None)
+    if payload.tax_rate is not None:
+        store.tax_rate = payload.tax_rate
+    if payload.is_tax_inclusive is not None:
+        store.is_tax_inclusive = payload.is_tax_inclusive
+    if payload.setup_completed is not None:
+        store.setup_completed = payload.setup_completed
+
+    log_audit(
+        db,
+        store_id=store.id,
+        actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
+        action="store.update",
+        entity_type="store",
+        entity_id=str(store.id),
+        summary=f"Updated settings for '{store.name}'",
+    )
+    db.commit()
+    db.refresh(store)
+    return store
+
+
+@router.get("/{store_id}/members", response_model=list[MemberOut])
+def list_store_members(
+    ctx: StoreContext = Depends(require_permission("reports:read")),
+    db: Session = Depends(get_db),
+):
+    query = (
+        db.query(StockMember, User)
+        .join(User, User.id == StockMember.user_id)
+        .filter(StockMember.store_id == ctx.store.id)
+    )
+    if ctx.membership.role not in ("owner", "manager"):
+        query = query.filter(StockMember.is_active.is_(True))
+    rows = query.order_by(StockMember.created_at.asc()).all()
+    return [
+        MemberOut(
+            id=member.id,
+            user_id=user.id,
+            email=user.email,
+            full_name=user.full_name,
+            role=member.role,
+            is_active=member.is_active,
+            permissions=_resolve_permissions(member),
+            custom_permissions=_parse_custom_permissions(member),
+            salary_amount=member.salary_amount,
+            salary_cycle=member.salary_cycle,
+            created_at=member.created_at,
+        )
+        for member, user in rows
+    ]
+
+
+@router.patch("/{store_id}/members/{member_id}", response_model=MemberOut)
+def update_member_role(
+    member_id: uuid.UUID,
+    payload: MemberRoleUpdateRequest,
+    ctx: StoreContext = Depends(require_permission("staff:manage")),
+    db: Session = Depends(get_db),
+):
+    member = (
+        db.query(StockMember)
+        .filter(StockMember.id == member_id, StockMember.store_id == ctx.store.id)
+        .first()
+    )
+    if member is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")
+
+    user = db.get(User, member.user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+    if member.user_id == ctx.user.id and not payload.is_active:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Owner cannot deactivate self")
+
+    if member.role == "owner" and not payload.is_active:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Owner accounts cannot be disabled")
+
+    if member.role == "owner" and payload.role != "owner":
+        other_active_owners = (
+            db.query(StockMember)
+            .filter(
+                StockMember.store_id == ctx.store.id,
+                StockMember.role == "owner",
+                StockMember.is_active.is_(True),
+                StockMember.id != member.id,
+            )
+            .count()
+        )
+        if other_active_owners == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Store must have at least one active owner",
+            )
+
+    member.role = payload.role
+    member.is_active = payload.is_active
+    if payload.custom_permissions is not None:
+        base_perms = ROLE_PERMISSIONS.get(payload.role, set())
+        extra_perms = sorted({p for p in payload.custom_permissions if p not in base_perms})
+        member.custom_permissions_json = json.dumps(extra_perms)
+    if payload.salary_amount is not None:
+        member.salary_amount = payload.salary_amount
+    if payload.salary_cycle is not None:
+        member.salary_cycle = payload.salary_cycle
+
+    log_audit(
+        db,
+        store_id=ctx.store.id,
+        actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
+        action="staff.update",
+        entity_type="member",
+        entity_id=str(member.id),
+        summary=(
+            f"Updated staff member {user.full_name} ({user.email}) "
+            f"role={member.role}, active={member.is_active}, salary={member.salary_amount}"
+        ),
+    )
+    db.commit()
+    db.refresh(member)
+
+    return MemberOut(
+        id=member.id,
+        user_id=user.id,
+        email=user.email,
+        full_name=user.full_name,
+        role=member.role,
+        is_active=member.is_active,
+        permissions=_resolve_permissions(member),
+        custom_permissions=_parse_custom_permissions(member),
+        salary_amount=member.salary_amount,
+        salary_cycle=member.salary_cycle,
+        created_at=member.created_at,
+    )
+
+
+@router.delete("/{store_id}/members/{member_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_member(
+    member_id: uuid.UUID,
+    ctx: StoreContext = Depends(require_permission("staff:manage")),
+    db: Session = Depends(get_db),
+):
+    member = (
+        db.query(StockMember)
+        .filter(StockMember.id == member_id, StockMember.store_id == ctx.store.id)
+        .first()
+    )
+    if member is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")
+
+    if member.user_id == ctx.user.id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Owner cannot remove self")
+
+    if member.role == "owner":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Owner accounts cannot be removed")
+
+    user = db.get(User, member.user_id)
+    target_label = f"{user.full_name} ({user.email})" if user else str(member.user_id)
+    log_audit(
+        db,
+        store_id=ctx.store.id,
+        actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
+        action="staff.remove",
+        entity_type="member",
+        entity_id=str(member.id),
+        summary=f"Permanently removed staff member {target_label} (role={member.role})",
+    )
+    db.delete(member)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/{store_id}/invites", response_model=InviteCreateResponse, status_code=status.HTTP_201_CREATED)
+def create_invite(
+    payload: InviteCreateRequest,
+    ctx: StoreContext = Depends(require_permission("staff:invite")),
+    db: Session = Depends(get_db),
+):
+    raw_token = generate_invite_token()
+    invite = Invite(
+        store_id=ctx.store.id,
+        email=normalize_email(payload.email),
+        role=payload.role,
+        token_hash=hash_token(raw_token),
+        created_by_user_id=ctx.user.id,
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=payload.expires_hours),
+    )
+    db.add(invite)
+    db.commit()
+    db.refresh(invite)
+
+    return InviteCreateResponse(
+        id=invite.id,
+        store_id=invite.store_id,
+        email=invite.email,
+        role=invite.role,
+        invite_token=raw_token,
+        expires_at=invite.expires_at,
+    )
+
+
+@router.post("/invites/accept", response_model=StoreMembershipSummary)
+def accept_invite(
+    payload: InviteAcceptRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    token_digest = hash_token(payload.token)
+    invite = db.query(Invite).filter(Invite.token_hash == token_digest).first()
+    if invite is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid invitation token")
+
+    if invite.revoked_at is not None:
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail="Invitation has been revoked")
+
+    if invite.accepted_at is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Invitation already accepted")
+
+    if datetime.now(timezone.utc) > _ensure_utc(invite.expires_at):
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail="Invitation has expired")
+
+    if normalize_email(user.email) != normalize_email(invite.email):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This invitation was issued for a different email address",
+        )
+
+    existing_member = (
+        db.query(StockMember)
+        .filter(StockMember.user_id == user.id, StockMember.store_id == invite.store_id)
+        .first()
+    )
+    if existing_member is not None:
+        existing_member.role = invite.role
+        existing_member.is_active = True
+    else:
+        db.add(
+            StockMember(
+                user_id=user.id,
+                store_id=invite.store_id,
+                role=invite.role,
+                is_active=True,
+            )
+        )
+
+    db.flush()
+    invite.accepted_at = datetime.now(timezone.utc)
+    db.commit()
+
+    store = db.get(Store, invite.store_id)
+    assert store is not None
+    return StoreMembershipSummary(
+        store_id=store.id,
+        store_name=store.name,
+        theme_color=store.theme_color,
+        currency_code=store.currency_code,
+        role=invite.role,
+        workspace_type=store.workspace_type,
+        setup_completed=store.setup_completed,
+        store_photo_url=store.store_photo_url,
+        address=store.address,
+        phone=store.phone,
+        business_category=store.business_category,
+        tax_rate=store.tax_rate,
+        is_tax_inclusive=store.is_tax_inclusive,
+    )
