@@ -304,12 +304,12 @@ def export_report_csv(
             _csv_safe(inv.customer_name or "Walk-in"),
             _csv_safe(inv.status),
             _csv_safe(inv.payment_method),
-            str(inv.subtotal),
-            str(inv.discount),
-            str(inv.tax_rate),
-            str(inv.tax_amount),
-            str(inv.total),
-            inv.created_at.isoformat(),
+            _csv_safe(str(inv.subtotal)),
+            _csv_safe(str(inv.discount)),
+            _csv_safe(str(inv.tax_rate)),
+            _csv_safe(str(inv.tax_amount)),
+            _csv_safe(str(inv.total)),
+            _csv_safe(inv.created_at.isoformat()),
         ])
     return Response(
         content=buf.getvalue(),

@@ -211,10 +211,18 @@ def test_analytics_includes_archived_product_cogs_and_handles_none_cost_price(cl
 
 
 def test_csv_export_neutralizes_formula_injection(client):
-    from app.routes.reports import _csv_safe
+    from datetime import timezone
+    from app.routes.reports import _csv_safe, _parse_iso_datetime
 
     assert _csv_safe(" =1+1") == "' =1+1"
     assert _csv_safe("\t=1+1") == "'\t=1+1"
+    assert _csv_safe("\n=1+1") == "'\n=1+1"
+    assert _csv_safe(None) == ""
+    assert _csv_safe("") == ""
+
+    parsed_tz = _parse_iso_datetime("2026-12-01T10:00:00+05:45", end_of_day=True)
+    assert parsed_tz.tzinfo == timezone.utc
+    assert (parsed_tz.hour, parsed_tz.minute) == (4, 15)
 
     reg = client.post(
         "/api/v1/auth/register",

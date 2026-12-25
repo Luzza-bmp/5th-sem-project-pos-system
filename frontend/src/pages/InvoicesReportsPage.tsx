@@ -108,8 +108,20 @@ export function InvoicesReportsPage() {
           </select>
           {period === "custom" && (
             <>
-              <input className="input" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
-              <input className="input" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+              <input
+                className="input"
+                type="date"
+                max={endDate || undefined}
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+              />
+              <input
+                className="input"
+                type="date"
+                min={startDate || undefined}
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+              />
             </>
           )}
           <button className="btn btn-secondary" onClick={handleDownloadCsv} disabled={downloadingCsv}>

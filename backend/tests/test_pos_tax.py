@@ -268,3 +268,7 @@ def test_purchase_order_handles_none_cost_price(client, db_session):
     )
     assert purchase_res.status_code == 201
     assert float(purchase_res.json()["total"]) == 500.00
+
+    list_res = client.get(f"/api/v1/stores/{store_id}/products", headers=headers)
+    assert list_res.status_code == 200
+    assert list_res.json()[0]["cost_price"] == "0.00"

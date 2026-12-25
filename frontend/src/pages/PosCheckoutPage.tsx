@@ -163,6 +163,7 @@ export function PosCheckoutPage() {
         } catch (err) {
           await apiFetch(`/stores/${storeId}/invoices/${invoice.id}/void`, { method: "POST" }).catch(() => {});
           void queryClient.invalidateQueries({ queryKey: ["invoices", storeId] });
+          void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
           throw err;
         }
       }
@@ -705,6 +706,11 @@ export function PosCheckoutPage() {
                 <X size={16} />
               </button>
             </div>
+            {errorMsg && (
+              <div className="badge badge-danger" style={{ borderRadius: 10, padding: "8px 12px", marginBottom: 10 }}>
+                {errorMsg}
+              </div>
+            )}
             <div style={{ textAlign: "center", padding: "10px 0 14px" }}>
               <div style={{ fontSize: 13, color: "var(--text-muted)", marginBottom: 8 }}>
                 Bill #{activePayment.invoice.invoice_number} · {currency} {Number(activePayment.payment.amount).toFixed(2)}
@@ -716,10 +722,18 @@ export function PosCheckoutPage() {
               )}
             </div>
             <div style={{ display: "grid", gap: 8 }}>
-              <button className="btn btn-primary" disabled={verifyMutation.isPending} onClick={() => verifyMutation.mutate("success")}>
+              <button
+                className="btn btn-primary"
+                disabled={verifyMutation.isPending || cancelPaymentMutation.isPending}
+                onClick={() => verifyMutation.mutate("success")}
+              >
                 Confirm Payment & Finalize
               </button>
-              <button className="btn btn-secondary" disabled={verifyMutation.isPending} onClick={() => verifyMutation.mutate("failed")}>
+              <button
+                className="btn btn-secondary"
+                disabled={verifyMutation.isPending || cancelPaymentMutation.isPending}
+                onClick={() => verifyMutation.mutate("failed")}
+              >
                 Simulate Failure
               </button>
             </div>

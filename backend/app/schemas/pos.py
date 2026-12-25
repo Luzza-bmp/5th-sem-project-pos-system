@@ -64,11 +64,6 @@ class ProductOut(BaseModel):
     unit_price: Decimal
     cost_price: Decimal
     stock_qty: int
-
-    @field_validator("cost_price", mode="before")
-    @classmethod
-    def default_null_cost_price(cls, value: Decimal | None) -> Decimal:
-        return Decimal("0.00") if value is None else value
     low_stock_threshold: int
     is_active: bool
     mrp: Decimal | None = None
@@ -78,6 +73,11 @@ class ProductOut(BaseModel):
     is_downloadable: bool = False
     download_url: str | None = None
     created_at: datetime
+
+    @field_validator("cost_price", mode="before")
+    @classmethod
+    def default_null_cost_price(cls, value: Decimal | None) -> Decimal:
+        return Decimal("0.00") if value is None else value
 
 
 class CsvImportRequest(BaseModel):

@@ -115,7 +115,7 @@ export function InventoryPage() {
           cost_price: Number(costPrice || 0),
           mrp: mrp ? Number(mrp) : null,
           stock_qty: Number(stockQty || 0),
-          low_stock_threshold: Number(lowStockThreshold || 0),
+          low_stock_threshold: lowStockThreshold.trim() === "" ? 5 : Math.max(0, Number(lowStockThreshold)),
           photo_url: photoUrl || null,
           variants_json: serializeVariantsText(variantsText),
           metadata_json: metadataText || null,

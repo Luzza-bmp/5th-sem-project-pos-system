@@ -297,4 +297,78 @@ describe("PosCheckoutPage tax calculation", () => {
     expect(screen.getByText("NPR 130.00")).toBeInTheDocument();
     expect(screen.getAllByText("NPR 1130.00").length).toBeGreaterThanOrEqual(2);
   });
+
+  it("voids invoice and preserves cart when cash auto-verify fails", async () => {
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path.includes("/products")) {
+        return Promise.resolve([
+          {
+            id: "prod-1",
+            store_id: "store-1",
+            name: "Organic Tea",
+            sku: "TEA-01",
+            category: "Beverages",
+            unit_type: "pcs",
+            unit_price: "100.00",
+            cost_price: "60.00",
+            stock_qty: 10,
+            low_stock_threshold: 2,
+            is_active: true,
+            created_at: "2026-12-01T00:00:00Z",
+          },
+        ]);
+      }
+      if (path.endsWith("/invoices") && opts?.method === "POST") {
+        return Promise.resolve({
+          id: "inv-cash-fail",
+          store_id: "store-1",
+          invoice_number: "INV-00003",
+          customer_name: null,
+          status: "draft",
+          subtotal: "100.00",
+          discount: "0.00",
+          tax_rate: "0.00",
+          tax_amount: "0.00",
+          is_tax_inclusive: false,
+          total: "100.00",
+          finalized_at: null,
+          created_at: "2026-12-01T00:00:00Z",
+          items: [],
+          payments: [],
+        });
+      }
+      if (path.endsWith("/payments/initiate")) {
+        return Promise.resolve({
+          id: "pay-cash-fail",
+          store_id: "store-1",
+          invoice_id: "inv-cash-fail",
+          provider: "cash",
+          provider_ref: "CASH-FAIL",
+          amount: "100.00",
+          status: "initiated",
+          qr_payload: null,
+          expires_at: "2026-12-01T00:15:00Z",
+          verified_at: null,
+          created_at: "2026-12-01T00:00:00Z",
+        });
+      }
+      if (path.endsWith("/payments/verify")) {
+        return Promise.reject(new Error("Insufficient stock for 'Organic Tea' during checkout"));
+      }
+      if (path.endsWith("/invoices/inv-cash-fail/void") && opts?.method === "POST") {
+        return Promise.resolve({ id: "inv-cash-fail", status: "cancelled" });
+      }
+      return Promise.resolve({});
+    });
+
+    renderPage();
+    fireEvent.click(await screen.findByText("Organic Tea"));
+    fireEvent.click(screen.getByRole("button", { name: /Checkout & Pay/i }));
+
+    await screen.findByText(/Insufficient stock for 'Organic Tea'/i);
+    expect(mockApiFetch).toHaveBeenCalledWith("/stores/store-1/invoices/inv-cash-fail/void", {
+      method: "POST",
+    });
+    expect(screen.getByText(/Cart 1 \(1\)/)).toBeInTheDocument();
+  });
 });
