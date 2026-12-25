@@ -578,7 +578,7 @@ export function PosCheckoutPage() {
           />
 
           <div style={{ display: "grid", gap: 8 }}>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>
               <div>
                 <label style={{ fontSize: 12, color: "var(--text-muted)" }}>Discount ({currency})</label>
                 <input
@@ -672,7 +672,7 @@ export function PosCheckoutPage() {
             <h3 style={{ marginTop: 0 }}>Add Custom Item</h3>
             <div style={{ display: "grid", gap: 10 }}>
               <input className="input" placeholder="Item Name" value={customName} onChange={(e) => setCustomName(e.target.value)} required />
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 10 }}>
                 <input className="input" type="number" min="1" placeholder="Qty" value={customQty} onChange={(e) => setCustomQty(e.target.value)} required />
                 <input className="input" type="number" step="0.01" min="0" placeholder="Unit Price" value={customPrice} onChange={(e) => setCustomPrice(e.target.value)} required />
               </div>

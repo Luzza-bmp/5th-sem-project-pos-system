@@ -187,7 +187,7 @@ export function SettingsSecurityPage() {
       {error && <div className="badge badge-danger">{error}</div>}
       {message && <div className="badge badge-success">{message}</div>}
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 16 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(320px, 100%), 1fr))", gap: 16 }}>
         <form className="card" style={{ padding: 18, display: "grid", gap: 10 }} onSubmit={handleSaveStore}>
           <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
             <StoreIcon size={17} /> Store Settings & Photo

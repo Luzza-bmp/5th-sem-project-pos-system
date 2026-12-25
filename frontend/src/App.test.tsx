@@ -139,4 +139,32 @@ describe("AppShell popovers (BUG-20)", () => {
     expect(mockAuthState.logout).toHaveBeenCalledTimes(1);
     expect(window.location.pathname).toBe("/");
   });
+
+  it("toggles mobile navigation drawer open and closed (BUG-10)", () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>
+    );
+
+    const sidebar = container.querySelector("aside.sidebar")!;
+    expect(sidebar).not.toHaveClass("open");
+
+    fireEvent.click(screen.getByLabelText("Open navigation menu"));
+    expect(sidebar).toHaveClass("open");
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(sidebar).not.toHaveClass("open");
+
+    fireEvent.click(screen.getByLabelText("Open navigation menu"));
+    expect(sidebar).toHaveClass("open");
+    fireEvent.click(screen.getByLabelText("Close navigation menu"));
+    expect(sidebar).not.toHaveClass("open");
+
+    fireEvent.click(screen.getByLabelText("Open navigation menu"));
+    expect(sidebar).toHaveClass("open");
+    fireEvent.click(container.querySelector(".sidebar-backdrop")!);
+    expect(sidebar).not.toHaveClass("open");
+  });
 });

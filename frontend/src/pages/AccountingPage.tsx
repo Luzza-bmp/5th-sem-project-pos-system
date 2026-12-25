@@ -251,7 +251,7 @@ export function AccountingPage() {
               Add Category
             </button>
           </form>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+          <div className="grid-2">
             <div className="card" style={{ padding: 16 }}>
               <h4 style={{ marginTop: 0, color: "var(--success)" }}>Income Categories</h4>
               {categories.filter((c) => c.kind === "income").map((c) => (
@@ -269,7 +269,7 @@ export function AccountingPage() {
       )}
 
       {tab === "statement" && statement && (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 16 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(300px, 100%), 1fr))", gap: 16 }}>
           <div className="card" style={{ padding: 20 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, marginBottom: 14 }}>
               <Landmark size={18} /> Profit & Loss Statement
