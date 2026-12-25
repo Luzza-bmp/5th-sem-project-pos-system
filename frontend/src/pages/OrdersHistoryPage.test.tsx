@@ -110,4 +110,26 @@ describe("OrdersHistoryPage safety, wrapping, and modal errors", () => {
       expect(returnErr.closest(".modal-card")).not.toBeNull();
     });
   });
+
+  it("filters orders by pending_payment status (BUG-17)", async () => {
+    mockApiFetch.mockResolvedValueOnce([
+      ...sampleInvoices,
+      {
+        ...sampleInvoices[0],
+        id: "inv-2",
+        invoice_number: "INV-00002",
+        status: "pending_payment",
+      },
+    ]);
+
+    render(<OrdersHistoryPage />);
+    await screen.findByText("INV-00001");
+    expect(screen.getByText("INV-00002")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Filter by status"), {
+      target: { value: "pending_payment" },
+    });
+    expect(screen.queryByText("INV-00001")).not.toBeInTheDocument();
+    expect(screen.getByText("INV-00002")).toBeInTheDocument();
+  });
 });

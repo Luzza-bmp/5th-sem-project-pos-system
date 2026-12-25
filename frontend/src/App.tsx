@@ -344,7 +344,7 @@ function AppShell() {
                         onClick={() => {
                           setSearchQuery("");
                           setShowSearchDropdown(false);
-                          navigate("/inventory");
+                          navigate(`/inventory?q=${encodeURIComponent(p.name)}`);
                         }}
                       >
                         <strong>Product:</strong> {p.name} ({p.stock_qty} in stock)

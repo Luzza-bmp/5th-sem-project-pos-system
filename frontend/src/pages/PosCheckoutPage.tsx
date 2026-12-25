@@ -521,6 +521,7 @@ export function PosCheckoutPage() {
                         <input
                           type="number"
                           step="0.01"
+                          min="0"
                           className="input"
                           style={{ width: 95, padding: "4px 8px", fontSize: 12 }}
                           value={line.customPrice ?? Number(line.product.unit_price)}
