@@ -98,3 +98,85 @@ def test_ai_restock_store_scoped_matching_resolution_and_idempotent_approval(cli
     prods_after = client.get(f"/api/v1/stores/{store_a['id']}/products", headers=headers_a).json()
     assert next(p for p in prods_after if p["id"] == prod_a1["id"])["stock_qty"] == 30
     assert next(p for p in prods_after if p["id"] == prod_a2["id"])["stock_qty"] == 5
+
+
+def test_groq_extraction_validation_closest_note_and_final_quantity_override(client, monkeypatch):
+    from unittest.mock import MagicMock
+    from fastapi import HTTPException
+    from app.config import get_settings
+    from app.services.ai_restock_service import _extract_with_groq
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "groq@store.np", "full_name": "Groq Owner", "password": "Password123!"},
+    )
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    store = client.post("/api/v1/stores", json={"name": "Groq Mart"}, headers=headers).json()
+    prod = client.post(
+        f"/api/v1/stores/{store['id']}/products",
+        json={"name": "Sunflower Oil 1L", "unit_price": "250.00", "stock_qty": 4},
+        headers=headers,
+    ).json()
+
+    monkeypatch.setattr(get_settings(), "groq_api_key", "test-groq-key")
+
+    def _mock_groq_factory(content: str):
+        mock_completion = MagicMock()
+        mock_completion.choices = [MagicMock(message=MagicMock(content=content))]
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.return_value = mock_completion
+        return mock_client
+
+    # Rejects malformed JSON from Groq with 422
+    monkeypatch.setattr("app.services.ai_restock_service.Groq", lambda api_key: _mock_groq_factory("{not valid json"))
+    try:
+        _extract_with_groq("Add 10 Oil")
+        assert False, "Expected HTTPException for malformed JSON"
+    except HTTPException as exc:
+        assert exc.status_code == 422
+
+    # Rejects negative quantity from Groq with 422
+    monkeypatch.setattr(
+        "app.services.ai_restock_service.Groq",
+        lambda api_key: _mock_groq_factory('{"items": [{"item_name": "Oil", "quantity": -5}]}'),
+    )
+    try:
+        _extract_with_groq("Remove 5 Oil")
+        assert False, "Expected HTTPException for negative quantity"
+    except HTTPException as exc:
+        assert exc.status_code == 422
+
+    # Valid Groq extraction + closest-match note for unmatched line + final_quantity override
+    monkeypatch.setattr(
+        "app.services.ai_restock_service.Groq",
+        lambda api_key: _mock_groq_factory(
+            '{"items": ['
+            '{"item_name": "Sunflower Oil 1L", "quantity": 10, "unit_note": "bottles"},'
+            '{"item_name": "Dragon Fruit Juice", "quantity": 5, "unit_note": null}'
+            "]}"
+        ),
+    )
+    propose = client.post(
+        f"/api/v1/stores/{store['id']}/restock/propose",
+        json={"instruction_text": "Restock 10 bottles Sunflower Oil 1L and 5 Dragon Fruit Juice"},
+        headers=headers,
+    )
+    assert propose.status_code == 201
+    batch = propose.json()
+    assert batch["ai_provider"] == "groq"
+
+    matched_line = next(l for l in batch["lines"] if l["matched_product_id"] == prod["id"])
+    unmatched_line = next(l for l in batch["lines"] if l["matched_product_id"] is None)
+    assert unmatched_line["note"] and "Unmatched (closest:" in unmatched_line["note"]
+
+    review = client.post(
+        f"/api/v1/stores/{store['id']}/restock/batches/{batch['id']}/review",
+        json={"decisions": [{"line_id": matched_line["id"], "action": "approve", "final_quantity": 7}]},
+        headers=headers,
+    )
+    assert review.status_code == 200
+    updated_line = next(l for l in review.json()["lines"] if l["id"] == matched_line["id"])
+    assert updated_line["requested_qty"] == 7
+
+    prods = client.get(f"/api/v1/stores/{store['id']}/products", headers=headers).json()
+    assert next(p for p in prods if p["id"] == prod["id"])["stock_qty"] == 11

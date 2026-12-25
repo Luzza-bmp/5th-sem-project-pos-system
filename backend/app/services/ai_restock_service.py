@@ -75,15 +75,33 @@ def _extract_with_groq(instruction_text: str) -> tuple[ParsedRestockPayload, str
         "Never include negative or zero quantities."
     )
     try:
-        completion = client.chat.completions.create(
-            model=settings.groq_model,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": instruction_text},
-            ],
-            temperature=0.1,
-            response_format={"type": "json_object"},
-        )
+        try:
+            completion = client.chat.completions.create(
+                model=settings.groq_model,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": instruction_text},
+                ],
+                temperature=0.0,
+                response_format={
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "restock_extraction",
+                        "strict": True,
+                        "schema": ParsedRestockPayload.model_json_schema(),
+                    },
+                },
+            )
+        except Exception:
+            completion = client.chat.completions.create(
+                model=settings.groq_model,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": instruction_text},
+                ],
+                temperature=0.1,
+                response_format={"type": "json_object"},
+            )
         content = completion.choices[0].message.content or "{}"
         parsed = ParsedRestockPayload.model_validate(json.loads(content))
         return parsed, "groq"
@@ -118,6 +136,7 @@ def propose_restock_batch(
         matched_id: uuid.UUID | None = None
         confidence = 0.0
         line_status = "unmatched"
+        line_note = item.unit_note
 
         if product_choices:
             best = process.extractOne(
@@ -126,11 +145,14 @@ def propose_restock_batch(
                 scorer=fuzz.WRatio,
             )
             if best is not None:
-                _matched_name, score, prod_id = best
+                matched_name, score, prod_id = best
                 confidence = round(float(score), 2)
                 if confidence >= MATCH_CONFIDENCE_THRESHOLD:
                     matched_id = prod_id
                     line_status = "pending"
+                else:
+                    low_conf_msg = f"Unmatched (closest: {matched_name} at {confidence:.0f}%)"
+                    line_note = f"{item.unit_note} | {low_conf_msg}" if item.unit_note else low_conf_msg
 
         lines.append(
             RestockLine(
@@ -138,6 +160,7 @@ def propose_restock_batch(
                 raw_item_name=item.item_name,
                 requested_qty=item.quantity,
                 unit_note=item.unit_note,
+                note=line_note,
                 matched_product_id=matched_id,
                 match_confidence=confidence,
                 status=line_status,
@@ -245,10 +268,12 @@ def review_restock_batch(
                 detail=f"Cannot approve unmatched item '{line.raw_item_name}'; resolve it to a product first",
             )
 
+        qty_to_add = decision.final_quantity or line.requested_qty
+
         db.execute(
             update(Product)
             .where(Product.id == line.matched_product_id, Product.store_id == store_id)
-            .values(stock_qty=Product.stock_qty + line.requested_qty)
+            .values(stock_qty=Product.stock_qty + qty_to_add)
         )
         updated_product = db.get(Product, line.matched_product_id)
         assert updated_product is not None
@@ -259,13 +284,14 @@ def review_restock_batch(
                 product_id=line.matched_product_id,
                 actor_user_id=reviewer_user_id,
                 movement_type="restock",
-                delta_qty=line.requested_qty,
+                delta_qty=qty_to_add,
                 balance_after=updated_product.stock_qty,
                 reference_type="restock_batch",
                 reference_id=batch.id,
                 note=f"AI restock approved: {line.raw_item_name}",
             )
         )
+        line.requested_qty = qty_to_add
         line.status = "approved"
         line.approved_at = now
 

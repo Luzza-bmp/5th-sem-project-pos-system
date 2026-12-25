@@ -41,6 +41,7 @@ def _serialize_batch(db: Session, batch: RestockBatch) -> RestockBatchOut:
             raw_item_name=line.raw_item_name,
             requested_qty=line.requested_qty,
             unit_note=line.unit_note,
+            note=line.note,
             matched_product_id=line.matched_product_id,
             matched_product_name=product_names.get(line.matched_product_id) if line.matched_product_id else None,
             match_confidence=line.match_confidence,
