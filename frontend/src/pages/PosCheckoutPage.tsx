@@ -4,6 +4,7 @@ import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useState } from "react";
 import { apiFetch, Invoice, monogramColors, Payment, Product } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+import { safeImageUrl } from "../utils/url";
 
 interface CartLine {
   product: Product;
@@ -100,6 +101,24 @@ export function PosCheckoutPage() {
     enabled: Boolean(storeId),
   });
 
+  const handlePaymentFinalized = (invoice: Invoice) => {
+    setErrorMsg(null);
+    setActivePayment(null);
+    setPaidReceipt(invoice);
+    updateActiveSession((s) => ({
+      ...s,
+      cart: [],
+      customItems: [],
+      customerName: "",
+      discount: "0",
+      taxRateOverride: "",
+    }));
+    void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
+    void queryClient.invalidateQueries({ queryKey: ["invoices", storeId] });
+    void queryClient.invalidateQueries({ queryKey: ["summary", storeId] });
+    void queryClient.invalidateQueries({ queryKey: ["analytics", storeId] });
+  };
+
   const checkoutMutation = useMutation({
     mutationFn: async () => {
       const invoice = await apiFetch<Invoice>(`/stores/${storeId}/invoices`, {
@@ -128,11 +147,36 @@ export function PosCheckoutPage() {
         method: "POST",
         body: JSON.stringify({ invoice_id: invoice.id, provider }),
       });
-      return { payment, invoice };
+      if (provider === "cash") {
+        try {
+          const verified = await apiFetch<{ payment: Payment; invoice: Invoice }>(
+            `/stores/${storeId}/payments/verify`,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                provider_ref: payment.provider_ref,
+                paid_amount: payment.amount,
+                simulate_outcome: "success",
+              }),
+            }
+          );
+          return { finalizedInvoice: verified.invoice, pending: null };
+        } catch (err) {
+          await apiFetch(`/stores/${storeId}/invoices/${invoice.id}/void`, { method: "POST" }).catch(() => {});
+          void queryClient.invalidateQueries({ queryKey: ["invoices", storeId] });
+          void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
+          throw err;
+        }
+      }
+      return { finalizedInvoice: null, pending: { payment, invoice } };
     },
     onSuccess: (data) => {
+      if (data.finalizedInvoice) {
+        handlePaymentFinalized(data.finalizedInvoice);
+        return;
+      }
       setErrorMsg(null);
-      setActivePayment(data);
+      setActivePayment(data.pending);
     },
     onError: (err: Error) => {
       setErrorMsg(err.message);
@@ -152,21 +196,20 @@ export function PosCheckoutPage() {
       });
     },
     onSuccess: (data) => {
-      setErrorMsg(null);
+      handlePaymentFinalized(data.invoice);
+    },
+    onError: (err: Error) => {
+      setErrorMsg(err.message);
+    },
+  });
+
+  const cancelPaymentMutation = useMutation({
+    mutationFn: async (invoiceId: string) =>
+      apiFetch<Invoice>(`/stores/${storeId}/invoices/${invoiceId}/void`, { method: "POST" }),
+    onSuccess: () => {
       setActivePayment(null);
-      setPaidReceipt(data.invoice);
-      updateActiveSession((s) => ({
-        ...s,
-        cart: [],
-        customItems: [],
-        customerName: "",
-        discount: "0",
-        taxRateOverride: "",
-      }));
-      void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
+      setErrorMsg(null);
       void queryClient.invalidateQueries({ queryKey: ["invoices", storeId] });
-      void queryClient.invalidateQueries({ queryKey: ["summary", storeId] });
-      void queryClient.invalidateQueries({ queryKey: ["analytics", storeId] });
     },
     onError: (err: Error) => {
       setErrorMsg(err.message);
@@ -380,17 +423,18 @@ export function PosCheckoutPage() {
                 return (
                   <button
                     key={p.id}
+                    type="button"
                     className="product-tile"
                     onClick={() => addToCart(p)}
                     disabled={activeSession.orderType === "sale" && out}
                     style={{ opacity: activeSession.orderType === "sale" && out ? 0.55 : 1 }}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                      {p.photo_url ? (
+                      {safeImageUrl(p.photo_url) ? (
                         <img
-                          src={p.photo_url}
+                          src={safeImageUrl(p.photo_url)!}
                           alt={p.name}
-                          style={{ width: 38, height: 38, borderRadius: 10, objectFit: "cover" }}
+                          style={{ width: 38, height: 38, borderRadius: 10, objectFit: "cover", flexShrink: 0 }}
                         />
                       ) : (
                         <div className="monogram" style={{ background: mono.bg, color: mono.fg }}>
@@ -479,6 +523,7 @@ export function PosCheckoutPage() {
                         <input
                           type="number"
                           step="0.01"
+                          min="0"
                           className="input"
                           style={{ width: 95, padding: "4px 8px", fontSize: 12 }}
                           value={line.customPrice ?? Number(line.product.unit_price)}
@@ -533,7 +578,7 @@ export function PosCheckoutPage() {
           />
 
           <div style={{ display: "grid", gap: 8 }}>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>
               <div>
                 <label style={{ fontSize: 12, color: "var(--text-muted)" }}>Discount ({currency})</label>
                 <input
@@ -627,7 +672,7 @@ export function PosCheckoutPage() {
             <h3 style={{ marginTop: 0 }}>Add Custom Item</h3>
             <div style={{ display: "grid", gap: 10 }}>
               <input className="input" placeholder="Item Name" value={customName} onChange={(e) => setCustomName(e.target.value)} required />
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 10 }}>
                 <input className="input" type="number" min="1" placeholder="Qty" value={customQty} onChange={(e) => setCustomQty(e.target.value)} required />
                 <input className="input" type="number" step="0.01" min="0" placeholder="Unit Price" value={customPrice} onChange={(e) => setCustomPrice(e.target.value)} required />
               </div>
@@ -651,10 +696,22 @@ export function PosCheckoutPage() {
               <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 16 }}>
                 <QrCode size={18} /> Verify Payment
               </div>
-              <button className="btn btn-secondary" style={{ padding: 6 }} onClick={() => setActivePayment(null)}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ padding: 6 }}
+                aria-label="Cancel payment"
+                disabled={verifyMutation.isPending || cancelPaymentMutation.isPending}
+                onClick={() => cancelPaymentMutation.mutate(activePayment.invoice.id)}
+              >
                 <X size={16} />
               </button>
             </div>
+            {errorMsg && (
+              <div className="badge badge-danger" style={{ borderRadius: 10, padding: "8px 12px", marginBottom: 10 }}>
+                {errorMsg}
+              </div>
+            )}
             <div style={{ textAlign: "center", padding: "10px 0 14px" }}>
               <div style={{ fontSize: 13, color: "var(--text-muted)", marginBottom: 8 }}>
                 Bill #{activePayment.invoice.invoice_number} · {currency} {Number(activePayment.payment.amount).toFixed(2)}
@@ -666,10 +723,18 @@ export function PosCheckoutPage() {
               )}
             </div>
             <div style={{ display: "grid", gap: 8 }}>
-              <button className="btn btn-primary" disabled={verifyMutation.isPending} onClick={() => verifyMutation.mutate("success")}>
+              <button
+                className="btn btn-primary"
+                disabled={verifyMutation.isPending || cancelPaymentMutation.isPending}
+                onClick={() => verifyMutation.mutate("success")}
+              >
                 Confirm Payment & Finalize
               </button>
-              <button className="btn btn-secondary" disabled={verifyMutation.isPending} onClick={() => verifyMutation.mutate("failed")}>
+              <button
+                className="btn btn-secondary"
+                disabled={verifyMutation.isPending || cancelPaymentMutation.isPending}
+                onClick={() => verifyMutation.mutate("failed")}
+              >
                 Simulate Failure
               </button>
             </div>

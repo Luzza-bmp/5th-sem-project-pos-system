@@ -5,6 +5,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.security import validate_http_url, validate_photo_url
+
 
 class ProductCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=180)
@@ -22,6 +24,24 @@ class ProductCreateRequest(BaseModel):
     is_downloadable: bool = False
     download_url: str | None = None
 
+    @field_validator("sku")
+    @classmethod
+    def normalize_sku(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @field_validator("photo_url")
+    @classmethod
+    def check_photo_url(cls, value: str | None) -> str | None:
+        return validate_photo_url(value, "photo_url")
+
+    @field_validator("download_url")
+    @classmethod
+    def check_download_url(cls, value: str | None) -> str | None:
+        return validate_http_url(value, "download_url")
+
 
 class ProductUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=180)
@@ -38,6 +58,24 @@ class ProductUpdateRequest(BaseModel):
     metadata_json: str | None = None
     is_downloadable: bool | None = None
     download_url: str | None = None
+
+    @field_validator("sku")
+    @classmethod
+    def normalize_sku(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @field_validator("photo_url")
+    @classmethod
+    def check_photo_url(cls, value: str | None) -> str | None:
+        return validate_photo_url(value, "photo_url")
+
+    @field_validator("download_url")
+    @classmethod
+    def check_download_url(cls, value: str | None) -> str | None:
+        return validate_http_url(value, "download_url")
 
 
 class StockAdjustRequest(BaseModel):
@@ -73,6 +111,11 @@ class ProductOut(BaseModel):
     is_downloadable: bool = False
     download_url: str | None = None
     created_at: datetime
+
+    @field_validator("cost_price", mode="before")
+    @classmethod
+    def default_null_cost_price(cls, value: Decimal | None) -> Decimal:
+        return Decimal("0.00") if value is None else value
 
 
 class CsvImportRequest(BaseModel):

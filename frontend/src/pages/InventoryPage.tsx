@@ -1,8 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, Download, FileSpreadsheet, PackagePlus, Pencil, RotateCcw, Trash2, Upload, X } from "lucide-react";
-import { useState } from "react";
+import { Archive, Download, FileSpreadsheet, PackagePlus, Pencil, RotateCcw, Search, Trash2, Upload, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { apiFetch, hasPermission, Product } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+import { safeHttpUrl, safeImageUrl } from "../utils/url";
 
 const SAMPLE_CSV = `name,sku,category,unit_type,unit_price,cost_price,mrp,stock_qty
 Wai Wai Noodles,WW-01,Snacks,pkt,20,16,25,120
@@ -45,6 +47,13 @@ export function InventoryPage() {
   const storeId = activeStore?.store_id ?? "";
   const canEdit = hasPermission(activeStore, "product:write");
 
+  const [searchParams] = useSearchParams();
+  const urlSearch = searchParams.get("q") ?? "";
+  const [searchQuery, setSearchQuery] = useState(urlSearch);
+  useEffect(() => {
+    setSearchQuery(urlSearch);
+  }, [urlSearch]);
+
   const [tab, setTab] = useState<"catalog" | "downloadable" | "csv">("catalog");
   const [name, setName] = useState("");
   const [sku, setSku] = useState("");
@@ -54,6 +63,7 @@ export function InventoryPage() {
   const [costPrice, setCostPrice] = useState("");
   const [mrp, setMrp] = useState("");
   const [stockQty, setStockQty] = useState("0");
+  const [lowStockThreshold, setLowStockThreshold] = useState("5");
   const [photoUrl, setPhotoUrl] = useState("");
   const [variantsText, setVariantsText] = useState("");
   const [metadataText, setMetadataText] = useState("");
@@ -106,6 +116,7 @@ export function InventoryPage() {
           cost_price: Number(costPrice || 0),
           mrp: mrp ? Number(mrp) : null,
           stock_qty: Number(stockQty || 0),
+          low_stock_threshold: lowStockThreshold.trim() === "" ? 5 : Math.max(0, Number(lowStockThreshold)),
           photo_url: photoUrl || null,
           variants_json: serializeVariantsText(variantsText),
           metadata_json: metadataText || null,
@@ -120,6 +131,7 @@ export function InventoryPage() {
       setCostPrice("");
       setMrp("");
       setStockQty("0");
+      setLowStockThreshold("5");
       setPhotoUrl("");
       setVariantsText("");
       setMetadataText("");
@@ -260,6 +272,15 @@ export function InventoryPage() {
     }
   };
 
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const filteredProducts = normalizedSearch
+    ? products.filter(
+        (p) =>
+          p.name.toLowerCase().includes(normalizedSearch) ||
+          (p.sku ?? "").toLowerCase().includes(normalizedSearch) ||
+          p.category.toLowerCase().includes(normalizedSearch)
+      )
+    : products;
   const downloadableProducts = products.filter((p) => p.is_downloadable && p.is_active);
 
   return (
@@ -304,14 +325,42 @@ export function InventoryPage() {
                 <PackagePlus size={17} /> Add Product with Variants, Photo & MRP
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }}>
-                <input className="input" placeholder="Product Name" value={name} onChange={(e) => setName(e.target.value)} required />
-                <input className="input" placeholder="SKU" value={sku} onChange={(e) => setSku(e.target.value)} />
-                <input className="input" placeholder="Category" value={category} onChange={(e) => setCategory(e.target.value)} />
-                <input className="input" placeholder="Unit (pcs, kg)" value={unitType} onChange={(e) => setUnitType(e.target.value)} />
-                <input className="input" type="number" step="0.01" placeholder="Selling Price" value={unitPrice} onChange={(e) => setUnitPrice(e.target.value)} required />
-                <input className="input" type="number" step="0.01" placeholder="Cost Price" value={costPrice} onChange={(e) => setCostPrice(e.target.value)} />
-                <input className="input" type="number" step="0.01" placeholder="MRP (Optional)" value={mrp} onChange={(e) => setMrp(e.target.value)} />
-                <input className="input" type="number" placeholder="Opening Stock" value={stockQty} onChange={(e) => setStockQty(e.target.value)} />
+                <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+                  Product Name
+                  <input className="input" placeholder="Product Name" value={name} onChange={(e) => setName(e.target.value)} required />
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+                  SKU
+                  <input className="input" placeholder="SKU" value={sku} onChange={(e) => setSku(e.target.value)} />
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+                  Category
+                  <input className="input" placeholder="Category" value={category} onChange={(e) => setCategory(e.target.value)} />
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+                  Unit Type
+                  <input className="input" placeholder="Unit (pcs, kg)" value={unitType} onChange={(e) => setUnitType(e.target.value)} />
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+                  Selling Price
+                  <input className="input" type="number" step="0.01" min="0" placeholder="Selling Price" value={unitPrice} onChange={(e) => setUnitPrice(e.target.value)} required />
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+                  Cost Price
+                  <input className="input" type="number" step="0.01" min="0" placeholder="Cost Price" value={costPrice} onChange={(e) => setCostPrice(e.target.value)} />
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+                  MRP (Optional)
+                  <input className="input" type="number" step="0.01" min="0" placeholder="MRP (Optional)" value={mrp} onChange={(e) => setMrp(e.target.value)} />
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+                  Opening Stock
+                  <input className="input" type="number" min="0" placeholder="Opening Stock" value={stockQty} onChange={(e) => setStockQty(e.target.value)} />
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+                  Low Stock Threshold
+                  <input className="input" type="number" min="0" placeholder="Low Stock Threshold" value={lowStockThreshold} onChange={(e) => setLowStockThreshold(e.target.value)} />
+                </label>
               </div>
 
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10 }}>
@@ -341,7 +390,37 @@ export function InventoryPage() {
             </form>
           )}
 
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+            <div style={{ position: "relative", flex: "1 1 260px", maxWidth: 360 }}>
+              <Search size={15} style={{ position: "absolute", left: 11, top: 11, color: "var(--text-muted)" }} />
+              <input
+                className="input"
+                style={{ paddingLeft: 34, paddingRight: searchQuery ? 32 : 12 }}
+                aria-label="Search inventory"
+                placeholder="Search name, SKU, category..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setSearchQuery("")}
+                  style={{
+                    position: "absolute",
+                    right: 8,
+                    top: 8,
+                    border: "none",
+                    background: "transparent",
+                    color: "var(--text-muted)",
+                    cursor: "pointer",
+                    padding: 2,
+                  }}
+                >
+                  <X size={15} />
+                </button>
+              )}
+            </div>
             <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
               <input
                 type="checkbox"
@@ -365,12 +444,19 @@ export function InventoryPage() {
                 </tr>
               </thead>
               <tbody>
-                {products.map((p) => (
+                {filteredProducts.length === 0 ? (
+                  <tr>
+                    <td colSpan={canEdit ? 6 : 5} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
+                      {normalizedSearch ? "No products match your search." : "No products yet."}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredProducts.map((p) => (
                   <tr key={p.id} style={p.is_active ? undefined : { opacity: 0.65 }}>
                     <td>
                       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                        {p.photo_url && (
-                          <img src={p.photo_url} alt={p.name} style={{ width: 32, height: 32, borderRadius: 6, objectFit: "cover" }} />
+                        {safeImageUrl(p.photo_url) && (
+                          <img src={safeImageUrl(p.photo_url)!} alt={p.name} style={{ width: 32, height: 32, borderRadius: 6, objectFit: "cover" }} />
                         )}
                         <div>
                           <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 6 }}>
@@ -446,7 +532,8 @@ export function InventoryPage() {
                       </td>
                     )}
                   </tr>
-                ))}
+                  ))
+                )}
               </tbody>
             </table>
           </div>
@@ -470,8 +557,8 @@ export function InventoryPage() {
                       {p.category} · {activeStore?.currency_code} {Number(p.unit_price).toFixed(2)}
                     </div>
                   </div>
-                  {p.download_url ? (
-                    <a href={p.download_url} target="_blank" rel="noreferrer" className="btn btn-primary" style={{ textDecoration: "none", fontSize: 13 }}>
+                  {safeHttpUrl(p.download_url) ? (
+                    <a href={safeHttpUrl(p.download_url)!} target="_blank" rel="noopener noreferrer" className="btn btn-primary" style={{ textDecoration: "none", fontSize: 13 }}>
                       <Download size={14} /> Download
                     </a>
                   ) : (

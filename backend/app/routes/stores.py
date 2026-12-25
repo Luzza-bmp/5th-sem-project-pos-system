@@ -6,11 +6,20 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db, set_rls_creating_store_context
-from app.dependencies import ROLE_PERMISSIONS, StoreContext, get_current_user, require_permission
+from app.dependencies import (
+    ROLE_PERMISSIONS,
+    STAFF_GRANTABLE_PERMISSIONS,
+    StoreContext,
+    get_current_user,
+    parse_custom_permissions_json,
+    require_permission,
+    resolve_member_permissions,
+)
 from app.models.invite import Invite
 from app.models.member import StockMember
 from app.models.store import Store
 from app.models.user import User
+from app.routes.accounting import seed_store_accounting_defaults
 from app.schemas.auth import StoreMembershipSummary
 from app.schemas.store import (
     InviteAcceptRequest,
@@ -33,21 +42,17 @@ def _ensure_utc(dt: datetime) -> datetime:
 
 
 def _parse_custom_permissions(member: StockMember) -> list[str]:
-    if not member.custom_permissions_json:
+    if member.role == "owner":
         return []
-    try:
-        custom = json.loads(member.custom_permissions_json)
-        if isinstance(custom, list):
-            return sorted({str(p) for p in custom})
-    except ValueError:
-        pass
-    return []
+    return [
+        p
+        for p in parse_custom_permissions_json(member.custom_permissions_json)
+        if p in STAFF_GRANTABLE_PERMISSIONS
+    ]
 
 
 def _resolve_permissions(member: StockMember) -> list[str]:
-    perms = set(ROLE_PERMISSIONS.get(member.role, set()))
-    perms.update(_parse_custom_permissions(member))
-    return sorted(perms)
+    return sorted(resolve_member_permissions(member.role, member.custom_permissions_json))
 
 
 @router.get("", response_model=list[StoreMembershipSummary])
@@ -104,6 +109,7 @@ def create_store(
         db.flush()
 
         db.add(StockMember(user_id=user.id, store_id=store.id, role="owner", is_active=True))
+        seed_store_accounting_defaults(db, store.id)
         log_audit(
             db,
             store_id=store.id,
@@ -219,8 +225,20 @@ def update_member_role(
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
+    if ctx.membership.role != "owner":
+        if member.role == "owner" or payload.role == "owner":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only a store owner can assign the owner role or modify owner accounts",
+            )
+        if member.user_id == ctx.user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You cannot modify your own role or permissions",
+            )
+
     if member.user_id == ctx.user.id and not payload.is_active:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Owner cannot deactivate self")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You cannot deactivate your own account")
 
     if member.role == "owner" and not payload.is_active:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Owner accounts cannot be disabled")
@@ -244,7 +262,9 @@ def update_member_role(
 
     member.role = payload.role
     member.is_active = payload.is_active
-    if payload.custom_permissions is not None:
+    if payload.role == "owner":
+        member.custom_permissions_json = json.dumps([])
+    elif payload.custom_permissions is not None:
         base_perms = ROLE_PERMISSIONS.get(payload.role, set())
         extra_perms = sorted({p for p in payload.custom_permissions if p not in base_perms})
         member.custom_permissions_json = json.dumps(extra_perms)

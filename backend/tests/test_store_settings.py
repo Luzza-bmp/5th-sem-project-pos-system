@@ -106,3 +106,12 @@ def test_patch_store_validation_errors(client):
         ).status_code
         == 422
     )
+    for bad_currency in ("USDT", "RUPEES", "NP", "12!"):
+        assert (
+            client.post("/api/v1/stores", json={"name": "Bad Currency", "currency_code": bad_currency}, headers=headers).status_code
+            == 422
+        )
+        assert (
+            client.patch(f"/api/v1/stores/{store_id}", json={"currency_code": bad_currency}, headers=headers).status_code
+            == 422
+        )

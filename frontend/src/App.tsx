@@ -9,6 +9,7 @@ import {
   LayoutDashboard,
   Lock,
   LogOut,
+  Menu,
   Search,
   Settings,
   ShoppingBag,
@@ -17,11 +18,13 @@ import {
   Users,
   Wifi,
   WifiOff,
+  X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { apiFetch, hasPermission, NotificationItem } from "./api/client";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import { safeHttpUrl } from "./utils/url";
 import { AccountingPage } from "./pages/AccountingPage";
 import { ActivitySearchPage } from "./pages/ActivitySearchPage";
 import { AiRestockPage } from "./pages/AiRestockPage";
@@ -68,6 +71,7 @@ function AppShell() {
   const [showSearchDropdown, setShowSearchDropdown] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [showNotifDrawer, setShowNotifDrawer] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const activeStoreId = activeStore?.store_id;
 
@@ -92,10 +96,11 @@ function AppShell() {
   useEffect(() => {
     setShowNotifDrawer(false);
     setShowSearchDropdown(false);
+    setMobileMenuOpen(false);
   }, [location.pathname]);
 
   useEffect(() => {
-    if (!showNotifDrawer && !showSearchDropdown) return;
+    if (!showNotifDrawer && !showSearchDropdown && !mobileMenuOpen) return;
 
     const handleMouseDown = (e: MouseEvent) => {
       const target = e.target as Node;
@@ -113,6 +118,7 @@ function AppShell() {
       if (e.key === "Escape") {
         setShowNotifDrawer(false);
         setShowSearchDropdown(false);
+        setMobileMenuOpen(false);
       }
     };
 
@@ -122,7 +128,7 @@ function AppShell() {
       document.removeEventListener("mousedown", handleMouseDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [showNotifDrawer, showSearchDropdown]);
+  }, [showNotifDrawer, showSearchDropdown, mobileMenuOpen]);
 
   useEffect(() => {
     if (!activeStoreId || searchQuery.trim().length < 2) {
@@ -167,6 +173,11 @@ function AppShell() {
     }
   };
 
+  const handleLogout = async () => {
+    await logout();
+    navigate("/", { replace: true });
+  };
+
   if (loading) {
     return (
       <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", color: "var(--text-muted)" }}>
@@ -205,7 +216,7 @@ function AppShell() {
               <button className="btn btn-primary" type="submit" style={{ flex: 1 }}>
                 Unlock
               </button>
-              <button className="btn btn-secondary" type="button" onClick={logout}>
+              <button className="btn btn-secondary" type="button" onClick={() => void handleLogout()}>
                 Sign Out
               </button>
             </div>
@@ -213,23 +224,42 @@ function AppShell() {
         </div>
       )}
 
-      <aside className="sidebar">
-        <div className="brand">
-          {activeStore.store_photo_url ? (
-            <img
-              src={activeStore.store_photo_url}
-              alt={activeStore.store_name}
-              style={{ width: 36, height: 36, borderRadius: 10, objectFit: "cover" }}
-            />
-          ) : (
-            <div className="brand-mark" style={{ background: activeStore.theme_color || "var(--primary)" }}>
-              P
+      {mobileMenuOpen && (
+        <div
+          className="sidebar-backdrop"
+          aria-hidden="true"
+          onClick={() => setMobileMenuOpen(false)}
+        />
+      )}
+
+      <aside className={`sidebar ${mobileMenuOpen ? "open" : ""}`}>
+        <div className="brand" style={{ justifyContent: "space-between" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            {safeHttpUrl(activeStore.store_photo_url) ? (
+              <img
+                src={safeHttpUrl(activeStore.store_photo_url)!}
+                alt={activeStore.store_name}
+                style={{ width: 36, height: 36, borderRadius: 10, objectFit: "cover" }}
+              />
+            ) : (
+              <div className="brand-mark" style={{ background: activeStore.theme_color || "var(--primary)" }}>
+                P
+              </div>
+            )}
+            <div>
+              <div style={{ fontWeight: 800, fontSize: 16 }}>Pasaley</div>
+              <div style={{ fontSize: 11, color: "var(--text-muted)" }}>Cloud POS</div>
             </div>
-          )}
-          <div>
-            <div style={{ fontWeight: 800, fontSize: 16 }}>Pasaley</div>
-            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>Cloud POS</div>
           </div>
+          <button
+            type="button"
+            className="btn btn-secondary sidebar-close"
+            aria-label="Close navigation menu"
+            onClick={() => setMobileMenuOpen(false)}
+            style={{ padding: "6px 8px" }}
+          >
+            <X size={16} />
+          </button>
         </div>
 
         <nav className="nav-list">
@@ -294,22 +324,36 @@ function AppShell() {
           <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 10 }}>
             {user.email} · {activeStore.role}
           </div>
-          <button className="btn btn-secondary" style={{ width: "100%" }} onClick={logout}>
+          <button className="btn btn-secondary" style={{ width: "100%" }} onClick={() => void handleLogout()}>
             <LogOut size={15} /> Sign Out
           </button>
         </div>
       </aside>
 
       <div className="main-area">
-        <header className="topbar" style={{ gap: 14 }}>
-          <div>
-            <div style={{ fontWeight: 700, fontSize: 16 }}>{activeStore.store_name}</div>
-            <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-              Role: {activeStore.role.toUpperCase()} · {activeStore.currency_code}
+        <header className="topbar">
+          <div className="topbar-left">
+            <button
+              type="button"
+              className="btn btn-secondary menu-toggle"
+              aria-label="Open navigation menu"
+              aria-expanded={mobileMenuOpen}
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              style={{ padding: "8px 10px" }}
+            >
+              <Menu size={18} />
+            </button>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 700, fontSize: 16, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {activeStore.store_name}
+              </div>
+              <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                Role: {activeStore.role.toUpperCase()} · {activeStore.currency_code}
+              </div>
             </div>
           </div>
 
-          <div ref={searchContainerRef} style={{ position: "relative", flex: "1 1 260px", maxWidth: 380 }}>
+          <div ref={searchContainerRef} className="topbar-search" style={{ position: "relative" }}>
             <div style={{ display: "flex", alignItems: "center", position: "relative" }}>
               <Search size={15} style={{ position: "absolute", left: 10, color: "var(--text-muted)" }} />
               <input
@@ -344,7 +388,7 @@ function AppShell() {
                         onClick={() => {
                           setSearchQuery("");
                           setShowSearchDropdown(false);
-                          navigate("/inventory");
+                          navigate(`/inventory?q=${encodeURIComponent(p.name)}`);
                         }}
                       >
                         <strong>Product:</strong> {p.name} ({p.stock_qty} in stock)
@@ -382,7 +426,7 @@ function AppShell() {
             )}
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div className="topbar-actions">
             <span className={`badge ${isOnline ? "badge-success" : "badge-danger"}`} title="Connection Status">
               {isOnline ? <Wifi size={12} /> : <WifiOff size={12} />} {isOnline ? "Online" : "Offline"}
             </span>
@@ -420,7 +464,7 @@ function AppShell() {
               </button>
 
               {showNotifDrawer && (
-                <div className="search-dropdown" style={{ right: 0, left: "auto", width: 320 }}>
+                <div className="search-dropdown notif-dropdown" style={{ right: 0, left: "auto", width: 320 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "4px 6px 8px" }}>
                     <strong style={{ fontSize: 13 }}>Notifications</strong>
                     <button className="btn btn-secondary" style={{ padding: "3px 8px", fontSize: 11 }} onClick={markAllRead}>
@@ -457,8 +501,7 @@ function AppShell() {
             )}
 
             <select
-              className="select"
-              style={{ width: 185 }}
+              className="select store-select"
               value={activeStore.store_id}
               onChange={(e) => setActiveStoreId(e.target.value)}
             >

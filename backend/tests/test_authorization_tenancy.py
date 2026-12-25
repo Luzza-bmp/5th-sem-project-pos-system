@@ -243,19 +243,19 @@ def test_role_promotion_demotion_custom_perms_and_last_owner_guard(client):
         == 403
     )
 
-    # Promote cashier -> manager (passing a base perm + an extra perm strips the base perm)
+    # Promote cashier -> manager (passing a base perm + an extra grantable perm strips the base perm)
     promo_res = client.patch(
         f"/api/v1/stores/{store['id']}/members/{staff_member['id']}",
         json={
             "role": "manager",
             "is_active": True,
-            "custom_permissions": ["product:write", "devices:manage"],
+            "custom_permissions": ["product:write", "audit:read"],
         },
         headers={"Authorization": f"Bearer {owner_token}"},
     )
     assert promo_res.status_code == 200
     assert promo_res.json()["role"] == "manager"
-    assert promo_res.json()["custom_permissions"] == ["devices:manage"]
+    assert promo_res.json()["custom_permissions"] == []
 
     # Promoted manager can now create products
     assert (

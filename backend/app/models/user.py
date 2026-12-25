@@ -2,7 +2,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, String, DateTime, Uuid as UUID
+from sqlalchemy import Boolean, DateTime, Integer, String, Uuid as UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
@@ -36,6 +36,9 @@ class User(Base):
     phone: Mapped[str | None] = mapped_column(String(30), nullable=True)
     pin_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     app_lock_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    pin_failed_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    pin_locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     created_at: Mapped[DateTime] = mapped_column(

@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
@@ -118,5 +119,52 @@ describe("AppShell popovers (BUG-20)", () => {
     expect(screen.getByText("Notifications")).toBeInTheDocument();
     fireEvent.mouseDown(document.body);
     expect(screen.queryByText("Notifications")).not.toBeInTheDocument();
+  });
+
+  it("awaits logout and resets the URL path to / on Sign Out (BUG-18)", async () => {
+    window.history.pushState({}, "", "/inventory");
+    mockAuthState.logout.mockResolvedValueOnce(undefined);
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Sign Out/i }));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockAuthState.logout).toHaveBeenCalledTimes(1);
+    expect(window.location.pathname).toBe("/");
+  });
+
+  it("toggles mobile navigation drawer open and closed (BUG-10)", () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>
+    );
+
+    const sidebar = container.querySelector("aside.sidebar")!;
+    expect(sidebar).not.toHaveClass("open");
+
+    fireEvent.click(screen.getByLabelText("Open navigation menu"));
+    expect(sidebar).toHaveClass("open");
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(sidebar).not.toHaveClass("open");
+
+    fireEvent.click(screen.getByLabelText("Open navigation menu"));
+    expect(sidebar).toHaveClass("open");
+    fireEvent.click(screen.getByLabelText("Close navigation menu"));
+    expect(sidebar).not.toHaveClass("open");
+
+    fireEvent.click(screen.getByLabelText("Open navigation menu"));
+    expect(sidebar).toHaveClass("open");
+    fireEvent.click(container.querySelector(".sidebar-backdrop")!);
+    expect(sidebar).not.toHaveClass("open");
   });
 });

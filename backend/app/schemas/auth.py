@@ -102,6 +102,8 @@ class StoreMembershipSummary(BaseModel):
 class PinSetupRequest(BaseModel):
     pin: str | None = Field(default=None, min_length=4, max_length=8)
     app_lock_enabled: bool = True
+    current_password: str | None = Field(default=None, min_length=1, max_length=72)
+    current_pin: str | None = Field(default=None, min_length=4, max_length=8)
 
 
 class PinVerifyRequest(BaseModel):

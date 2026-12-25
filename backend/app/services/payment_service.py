@@ -41,15 +41,18 @@ def initiate_payment(
     provider_ref = f"{payload.provider.upper()}-{uuid.uuid4().hex[:12].upper()}"
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=15)
 
-    qr_data = {
-        "provider": payload.provider,
-        "merchant": "PASALEY_TEST",
-        "invoice_number": invoice.invoice_number,
-        "provider_ref": provider_ref,
-        "amount": str(invoice.total),
-        "currency": "NPR",
-        "expires_at": expires_at.isoformat(),
-    }
+    qr_payload: str | None = None
+    if payload.provider != "cash":
+        qr_data = {
+            "provider": payload.provider,
+            "merchant": "PASALEY_TEST",
+            "invoice_number": invoice.invoice_number,
+            "provider_ref": provider_ref,
+            "amount": str(invoice.total),
+            "currency": "NPR",
+            "expires_at": expires_at.isoformat(),
+        }
+        qr_payload = json.dumps(qr_data)
 
     payment = Payment(
         store_id=store_id,
@@ -58,7 +61,7 @@ def initiate_payment(
         provider_ref=provider_ref,
         amount=invoice.total,
         status="initiated",
-        qr_payload=json.dumps(qr_data),
+        qr_payload=qr_payload,
         expires_at=expires_at,
     )
     invoice.status = "pending_payment"
@@ -189,6 +192,16 @@ def verify_payment(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Amount mismatch: expected {payment.amount}, got {payload.paid_amount}",
         )
+
+    invoice = (
+        db.query(Invoice)
+        .filter(Invoice.id == payment.invoice_id, Invoice.store_id == store_id)
+        .first()
+    )
+    if invoice is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
+    if invoice.status == "cancelled":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cancelled invoice cannot be paid")
 
     verified, raw_response = _verify_with_provider(payment, payload)
     payment.raw_response = raw_response

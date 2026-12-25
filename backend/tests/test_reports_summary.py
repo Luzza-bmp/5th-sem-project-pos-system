@@ -123,3 +123,129 @@ def test_store_summary_excludes_purchases_drafts_refunds_and_archived_products(c
     assert summary["paid_invoices_count"] == 1
     assert float(summary["total_revenue"]) == 400.0
     assert summary["pending_restock_batches"] == 1
+
+
+def test_analytics_and_csv_reject_invalid_custom_dates(client):
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "dates_owner@pasaley.np", "full_name": "Dates Owner", "password": "StrongPassword123"},
+    )
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    store_id = client.post("/api/v1/stores", headers=headers, json={"name": "Dates Mart"}).json()["id"]
+
+    for endpoint in ("analytics", "export/csv"):
+        bad = client.get(
+            f"/api/v1/stores/{store_id}/reports/{endpoint}?period=custom&start_date=not-a-date&end_date=not-a-date",
+            headers=headers,
+        )
+        assert bad.status_code == 422
+
+        partial = client.get(
+            f"/api/v1/stores/{store_id}/reports/{endpoint}?period=custom&start_date=2026-12-01",
+            headers=headers,
+        )
+        assert partial.status_code == 422
+
+        reversed_range = client.get(
+            f"/api/v1/stores/{store_id}/reports/{endpoint}?period=custom&start_date=2026-12-10&end_date=2026-12-01",
+            headers=headers,
+        )
+        assert reversed_range.status_code == 422
+
+    # Custom period with neither date falls back to last 30 days without error
+    ok_empty = client.get(f"/api/v1/stores/{store_id}/reports/analytics?period=custom", headers=headers)
+    assert ok_empty.status_code == 200
+
+
+def test_analytics_includes_archived_product_cogs_and_handles_none_cost_price(client, db_session):
+    import uuid
+    from app.models.product import Product
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "cogs_owner@pasaley.np", "full_name": "COGS Owner", "password": "StrongPassword123"},
+    )
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    store_id = client.post("/api/v1/stores", headers=headers, json={"name": "COGS Mart"}).json()["id"]
+
+    p_archived = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Seasonal Tea", "unit_price": "100.00", "cost_price": "60.00", "stock_qty": 10},
+    ).json()
+    p_null_cost = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Legacy Item", "unit_price": "50.00", "cost_price": "10.00", "stock_qty": 4},
+    ).json()
+    null_prod = db_session.query(Product).filter(Product.id == uuid.UUID(p_null_cost["id"])).one()
+    null_prod.cost_price = None
+    db_session.commit()
+
+    # Sell 2 units of Seasonal Tea, then archive it
+    inv = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        headers=headers,
+        json={"order_type": "sale", "payment_method": "cash", "items": [{"product_id": p_archived["id"], "qty": 2}]},
+    ).json()
+    pay = client.post(
+        f"/api/v1/stores/{store_id}/payments/initiate",
+        headers=headers,
+        json={"invoice_id": inv["id"], "provider": "cash"},
+    ).json()
+    verify = client.post(
+        f"/api/v1/stores/{store_id}/payments/verify",
+        headers=headers,
+        json={"provider_ref": pay["provider_ref"], "paid_amount": pay["amount"]},
+    )
+    assert verify.status_code == 200
+
+    assert client.delete(f"/api/v1/stores/{store_id}/products/{p_archived['id']}", headers=headers).status_code == 200
+
+    analytics = client.get(f"/api/v1/stores/{store_id}/reports/analytics", headers=headers)
+    assert analytics.status_code == 200
+    data = analytics.json()
+    assert data["profit_breakdown"]["cogs"] == 120.0
+    assert data["profit_breakdown"]["gross_profit"] == 80.0
+    assert data["kpis"]["inventory_value"] == 0.0
+
+
+def test_csv_export_neutralizes_formula_injection(client):
+    from datetime import timezone
+    from app.routes.reports import _csv_safe, _parse_iso_datetime
+
+    assert _csv_safe(" =1+1") == "' =1+1"
+    assert _csv_safe("\t=1+1") == "'\t=1+1"
+    assert _csv_safe("\n=1+1") == "'\n=1+1"
+    assert _csv_safe(None) == ""
+    assert _csv_safe("") == ""
+
+    parsed_tz = _parse_iso_datetime("2026-12-01T10:00:00+05:45", end_of_day=True)
+    assert parsed_tz.tzinfo == timezone.utc
+    assert (parsed_tz.hour, parsed_tz.minute) == (4, 15)
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "csv_owner@pasaley.np", "full_name": "CSV Owner", "password": "StrongPassword123"},
+    )
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    store_id = client.post("/api/v1/stores", headers=headers, json={"name": "CSV Mart"}).json()["id"]
+    prod = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Notebook", "unit_price": "100.00", "stock_qty": 20},
+    ).json()
+
+    payloads = ["=CMD|' /C calc'!A0", "+SUM(A1:A2)", "-1+1", "@SUM(1,1)", " =1+1"]
+    for cname in payloads:
+        res = client.post(
+            f"/api/v1/stores/{store_id}/invoices",
+            headers=headers,
+            json={"customer_name": cname, "items": [{"product_id": prod["id"], "qty": 1}]},
+        )
+        assert res.status_code == 201
+
+    csv_res = client.get(f"/api/v1/stores/{store_id}/reports/export/csv", headers=headers)
+    assert csv_res.status_code == 200
+    for cname in payloads:
+        assert f"'{cname.strip()}" in csv_res.text

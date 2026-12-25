@@ -1,8 +1,10 @@
+import { useQueryClient } from "@tanstack/react-query";
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import {
   apiFetch,
   AuthResponse,
   getStoredToken,
+  refreshAuthSession,
   setStoredToken,
   StoreSummary,
   User,
@@ -21,13 +23,14 @@ interface AuthContextValue {
   refreshSession: () => Promise<void>;
   lockApp: () => void;
   unlockApp: (pin: string) => Promise<void>;
-  logout: () => void;
+  logout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 const ACTIVE_STORE_KEY = "pasaley_active_store_id";
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const queryClient = useQueryClient();
   const [user, setUser] = useState<User | null>(null);
   const [stores, setStores] = useState<StoreSummary[]>([]);
   const [activeStoreId, setActiveStoreIdState] = useState<string | null>(
@@ -63,7 +66,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const auth = token
         ? await apiFetch<AuthResponse>("/auth/me")
-        : await apiFetch<AuthResponse>("/auth/refresh", { method: "POST" });
+        : await refreshAuthSession();
       applyAuth(auth);
     } catch {
       setStoredToken(null);
@@ -74,15 +77,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [applyAuth]);
 
-  const logout = () => {
-    void apiFetch("/auth/logout", { method: "POST" }).catch(() => {});
-    setStoredToken(null);
-    localStorage.removeItem(ACTIVE_STORE_KEY);
-    setUser(null);
-    setStores([]);
-    setActiveStoreIdState(null);
-    setIsLocked(false);
-  };
+  const logout = useCallback(async () => {
+    try {
+      await apiFetch("/auth/logout", { method: "POST", keepalive: true });
+    } catch {
+      // Clear local session even if server is unreachable
+    } finally {
+      setStoredToken(null);
+      localStorage.removeItem(ACTIVE_STORE_KEY);
+      setUser(null);
+      setStores([]);
+      setActiveStoreIdState(null);
+      setIsLocked(false);
+      queryClient.clear();
+    }
+  }, [queryClient]);
 
   const lockApp = () => {
     if (user?.app_lock_enabled) {

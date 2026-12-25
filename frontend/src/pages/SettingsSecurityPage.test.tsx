@@ -5,6 +5,7 @@ import { SettingsSecurityPage } from "./SettingsSecurityPage";
 const mockApiFetch = vi.fn();
 const mockRefreshSession = vi.fn();
 const mockLockApp = vi.fn();
+const mockLogout = vi.fn();
 
 const mockActiveStore = {
   store_id: "store-1",
@@ -38,6 +39,7 @@ vi.mock("../context/AuthContext", () => ({
     activeStore: mockActiveStore,
     refreshSession: mockRefreshSession,
     lockApp: mockLockApp,
+    logout: mockLogout,
   }),
 }));
 
@@ -153,5 +155,31 @@ describe("SettingsSecurityPage store profile fields", () => {
 
     expect((screen.getByPlaceholderText("Full Name") as HTMLInputElement).value).toBe("Updated Owner");
     expect((screen.getByPlaceholderText("Phone Number") as HTMLInputElement).value).toBe("9811111111");
+  });
+
+  it("submits current_password when saving PIN settings (BUG-09)", async () => {
+    render(<SettingsSecurityPage />);
+
+    fireEvent.change(screen.getByLabelText("Current Password for PIN"), {
+      target: { value: "StrongPass123" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Set new 4-6 digit PIN"), {
+      target: { value: "4321" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Save PIN Settings/i }));
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        "/auth/pin",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({
+            pin: "4321",
+            app_lock_enabled: false,
+            current_password: "StrongPass123",
+          }),
+        })
+      );
+    });
   });
 });

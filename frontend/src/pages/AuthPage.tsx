@@ -32,7 +32,7 @@ const registerSchema = z.object({
 const storeSchema = z.object({
   name: z.string().min(2, "Store name must be at least 2 characters"),
   business_category: z.string().optional(),
-  currency_code: z.string().min(3).max(8),
+  currency_code: z.string().regex(/^[A-Za-z]{3}$/, "Currency code must be a 3-letter ISO code"),
   address: z.string().optional(),
   phone: z.string().optional(),
   theme_color: z.string().regex(/^#[0-9A-Fa-f]{6}$/),

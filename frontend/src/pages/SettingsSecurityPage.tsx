@@ -3,11 +3,12 @@ import { useEffect, useState } from "react";
 import { apiFetch } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { THEME_PRESETS, applyThemeColor } from "../utils/theme";
+import { safeHttpUrl } from "../utils/url";
 
 const COLOR_PRESETS = THEME_PRESETS.map((p) => p.value);
 
 export function SettingsSecurityPage() {
-  const { user, activeStore, refreshSession, lockApp } = useAuth();
+  const { user, activeStore, refreshSession, lockApp, logout } = useAuth();
   const [storeName, setStoreName] = useState(activeStore?.store_name || "");
   const [themeColor, setThemeColor] = useState(activeStore?.theme_color || "#D81B60");
   const [storePhotoUrl, setStorePhotoUrl] = useState(activeStore?.store_photo_url || "");
@@ -22,6 +23,7 @@ export function SettingsSecurityPage() {
   const [phone, setPhone] = useState(user?.phone || "");
 
   const [pin, setPin] = useState("");
+  const [pinCurrentPassword, setPinCurrentPassword] = useState("");
   const [appLockEnabled, setAppLockEnabled] = useState(Boolean(user?.app_lock_enabled));
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -74,6 +76,11 @@ export function SettingsSecurityPage() {
       setError("Tax rate must be a number between 0 and 100.");
       return;
     }
+    const trimmedStorePhoto = storePhotoUrl.trim();
+    if (trimmedStorePhoto && !safeHttpUrl(trimmedStorePhoto)) {
+      setError("Store Photo URL must be a valid http:// or https:// URL.");
+      return;
+    }
     try {
       await apiFetch(`/stores/${activeStore.store_id}`, {
         method: "PATCH",
@@ -119,9 +126,14 @@ export function SettingsSecurityPage() {
     try {
       await apiFetch("/auth/pin", {
         method: "POST",
-        body: JSON.stringify({ pin: pin || undefined, app_lock_enabled: appLockEnabled }),
+        body: JSON.stringify({
+          pin: pin || undefined,
+          app_lock_enabled: appLockEnabled,
+          current_password: pinCurrentPassword,
+        }),
       });
       setPin("");
+      setPinCurrentPassword("");
       await refreshSession();
       setMessage("PIN & App Lock preferences updated.");
     } catch (err) {
@@ -156,7 +168,8 @@ export function SettingsSecurityPage() {
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      setMessage("Password changed. Other sessions have been signed out.");
+      setMessage("Password changed. Signing you out so you can log in with your new password.");
+      await logout();
     } catch (err) {
       setError((err as Error).message);
     }
@@ -174,7 +187,7 @@ export function SettingsSecurityPage() {
       {error && <div className="badge badge-danger">{error}</div>}
       {message && <div className="badge badge-success">{message}</div>}
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 16 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(320px, 100%), 1fr))", gap: 16 }}>
         <form className="card" style={{ padding: 18, display: "grid", gap: 10 }} onSubmit={handleSaveStore}>
           <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
             <StoreIcon size={17} /> Store Settings & Photo
@@ -261,6 +274,15 @@ export function SettingsSecurityPage() {
             <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
               <Lock size={16} /> Application Lock & PIN Security
             </div>
+            <input
+              className="input"
+              type="password"
+              placeholder="Current Password (required to update PIN)"
+              aria-label="Current Password for PIN"
+              value={pinCurrentPassword}
+              onChange={(e) => setPinCurrentPassword(e.target.value)}
+              required
+            />
             <input
               className="input"
               type="password"

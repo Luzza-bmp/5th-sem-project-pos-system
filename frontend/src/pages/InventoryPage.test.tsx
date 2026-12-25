@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InventoryPage } from "./InventoryPage";
 
@@ -29,7 +30,7 @@ vi.mock("../api/client", async (importOriginal) => {
   };
 });
 
-function renderInventory() {
+function renderInventory(initialEntries: string[] = ["/inventory"]) {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
@@ -37,9 +38,11 @@ function renderInventory() {
     },
   });
   return render(
-    <QueryClientProvider client={queryClient}>
-      <InventoryPage />
-    </QueryClientProvider>
+    <MemoryRouter initialEntries={initialEntries}>
+      <QueryClientProvider client={queryClient}>
+        <InventoryPage />
+      </QueryClientProvider>
+    </MemoryRouter>
   );
 }
 
@@ -105,10 +108,12 @@ describe("InventoryPage", () => {
     const editBtn = await screen.findByRole("button", { name: /Edit/i });
     fireEvent.click(editBtn);
 
-    expect(screen.getByText("Edit Product")).toBeInTheDocument();
-    const nameInput = screen.getByLabelText("Product Name") as HTMLInputElement;
-    const priceInput = screen.getByLabelText("Selling Price") as HTMLInputElement;
-    const variantsInput = screen.getByLabelText("Variants (comma-separated)") as HTMLInputElement;
+    const editHeading = screen.getByText("Edit Product");
+    expect(editHeading).toBeInTheDocument();
+    const editModal = within(editHeading.closest("form")!);
+    const nameInput = editModal.getByLabelText("Product Name") as HTMLInputElement;
+    const priceInput = editModal.getByLabelText("Selling Price") as HTMLInputElement;
+    const variantsInput = editModal.getByLabelText("Variants (comma-separated)") as HTMLInputElement;
 
     expect(nameInput.value).toBe("E2E Coffee");
     expect(priceInput.value).toBe("150.00");
@@ -291,5 +296,50 @@ describe("InventoryPage", () => {
       );
     });
     await screen.findByText(/Cannot permanently delete product because it is referenced by stock movements/i);
+  });
+
+  it("filters catalog via search input and ?q= query param, and sends low_stock_threshold on create (BUG-17)", async () => {
+    const secondProduct = {
+      ...sampleProducts[0],
+      id: "prod-2",
+      name: "Basmati Rice",
+      sku: "RICE-01",
+      category: "Grains",
+    };
+
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/stores/store-1/products" && !options?.method) {
+        return Promise.resolve([sampleProducts[0], secondProduct]);
+      }
+      if (path === "/stores/store-1/products" && options?.method === "POST") {
+        return Promise.resolve({ ...sampleProducts[0], id: "prod-3", name: "Green Tea", low_stock_threshold: 12 });
+      }
+      return Promise.resolve([]);
+    });
+
+    renderInventory(["/inventory?q=Rice"]);
+    await screen.findByText("Basmati Rice");
+    expect(screen.queryByText("E2E Coffee")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("Clear search"));
+    expect(screen.getByText("E2E Coffee")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Search inventory"), { target: { value: "COF-001" } });
+    expect(screen.getByText("E2E Coffee")).toBeInTheDocument();
+    expect(screen.queryByText("Basmati Rice")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Product Name"), { target: { value: "Green Tea" } });
+    fireEvent.change(screen.getByLabelText("Selling Price"), { target: { value: "80" } });
+    fireEvent.change(screen.getByLabelText("Low Stock Threshold"), { target: { value: "12" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Product" }));
+
+    await waitFor(() => {
+      const postCall = mockApiFetch.mock.calls.find(
+        ([path, opts]) => path === "/stores/store-1/products" && opts?.method === "POST"
+      );
+      expect(postCall).toBeDefined();
+      const body = JSON.parse((postCall![1] as RequestInit).body as string);
+      expect(body.low_stock_threshold).toBe(12);
+    });
   });
 });
