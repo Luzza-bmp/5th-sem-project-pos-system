@@ -68,6 +68,8 @@ def _raise_product_integrity_error(db: Session, exc: IntegrityError) -> NoReturn
 def list_products(
     q: str | None = Query(default=None, description="Search by product name, SKU, or category"),
     include_inactive: bool = Query(default=False),
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     ctx: StoreContext = Depends(require_permission("product:read")),
     db: Session = Depends(get_db),
 ):
@@ -83,7 +85,12 @@ def list_products(
                 Product.category.ilike(pattern),
             )
         )
-    return query.order_by(Product.name.asc()).all()
+    return (
+        query.order_by(Product.name.asc(), Product.id.asc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
 
 
 @router.post("", response_model=ProductOut, status_code=status.HTTP_201_CREATED)
@@ -279,9 +286,12 @@ def adjust_stock(
     conditions = [
         Product.id == product_id,
         Product.store_id == ctx.store.id,
+        Product.is_active.is_(True),
     ]
     if payload.delta_qty < 0:
         conditions.append(Product.stock_qty >= abs(payload.delta_qty))
+    else:
+        conditions.append(Product.stock_qty <= PG_INT32_MAX - payload.delta_qty)
 
     stmt = (
         update(Product)
@@ -291,13 +301,24 @@ def adjust_stock(
     )
     new_qty = db.execute(stmt).scalar_one_or_none()
     if new_qty is None:
-        existing_qty = (
-            db.query(Product.stock_qty)
+        existing = (
+            db.query(Product.stock_qty, Product.deleted_at)
             .filter(Product.id == product_id, Product.store_id == ctx.store.id)
-            .scalar()
+            .first()
         )
-        if existing_qty is None:
+        if existing is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
+        existing_qty, deleted_at = existing
+        if deleted_at is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot adjust stock for an archived product. Restore it first.",
+            )
+        if payload.delta_qty > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Adjustment would exceed maximum allowed stock quantity",
+            )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Adjustment would result in negative stock ({existing_qty + payload.delta_qty})",

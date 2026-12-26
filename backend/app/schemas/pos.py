@@ -121,7 +121,7 @@ class ProductUpdateRequest(BaseModel):
 
 
 class StockAdjustRequest(BaseModel):
-    delta_qty: int
+    delta_qty: int = Field(ge=-PG_INT32_MAX, le=PG_INT32_MAX)
     note: str = Field(min_length=2, max_length=240)
 
     @field_validator("delta_qty")
@@ -130,6 +130,14 @@ class StockAdjustRequest(BaseModel):
         if value == 0:
             raise ValueError("delta_qty must be non-zero")
         return value
+
+    @field_validator("note")
+    @classmethod
+    def validate_non_blank_note(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("note must contain at least 2 non-whitespace characters")
+        return cleaned
 
 
 class ProductOut(BaseModel):
