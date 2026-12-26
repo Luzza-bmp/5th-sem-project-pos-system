@@ -15,7 +15,6 @@ export function SyncDevicesPage() {
   });
   const [deviceName, setDeviceName] = useState("");
   const [deviceType, setDeviceType] = useState<"desktop" | "tablet" | "mobile" | "pos_terminal">("pos_terminal");
-  const [syncMode, setSyncMode] = useState<"cloud" | "lan" | "offline">("cloud");
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -46,25 +45,26 @@ export function SyncDevicesPage() {
   const handleAddDevice = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setMessage(null);
     try {
       await apiFetch(`/stores/${activeStore.store_id}/devices`, {
         method: "POST",
-        body: JSON.stringify({ device_name: deviceName, device_type: deviceType, sync_mode: syncMode }),
+        body: JSON.stringify({ device_name: deviceName, device_type: deviceType, sync_mode: "cloud" }),
       });
       setDeviceName("");
+      setMessage("Device registered.");
       await loadAll();
     } catch (err) {
       setError((err as Error).message);
     }
   };
 
-  const handleSync = async (deviceId: string, mode?: "cloud" | "lan" | "offline") => {
+  const handleCheckIn = async (deviceId: string) => {
     setError(null);
     setMessage(null);
     try {
-      const qs = mode ? `?sync_mode=${mode}` : "";
-      await apiFetch(`/stores/${activeStore.store_id}/devices/${deviceId}/sync${qs}`, { method: "POST" });
-      setMessage(`Device synced${mode ? ` via ${mode.toUpperCase()}` : ""}.`);
+      await apiFetch(`/stores/${activeStore.store_id}/devices/${deviceId}/sync?sync_mode=cloud`, { method: "POST" });
+      setMessage("Device check-in recorded.");
       await loadAll();
     } catch (err) {
       setError((err as Error).message);
@@ -79,6 +79,7 @@ export function SyncDevicesPage() {
         method: "PUT",
         body: JSON.stringify(prefs),
       });
+      window.dispatchEvent(new CustomEvent("pasaley:notifications-refresh"));
       setMessage("Notification channel settings saved.");
     } catch (err) {
       setError((err as Error).message);
@@ -88,9 +89,9 @@ export function SyncDevicesPage() {
   return (
     <div style={{ display: "grid", gap: 18 }}>
       <div>
-        <h2 style={{ margin: 0 }}>Sync, Devices & Notification Channels</h2>
+        <h2 style={{ margin: 0 }}>Cloud Devices & Notification Channels</h2>
         <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
-          Offline-first local operation status, Cloud/LAN sync modes, registered devices, and alert channels.
+          Cloud connection status, registered store devices, and in-app alert preferences.
         </div>
       </div>
 
@@ -101,14 +102,14 @@ export function SyncDevicesPage() {
         <div>
           <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
             <Wifi size={18} color={isOnline ? "var(--success)" : "var(--danger)"} />
-            Local Operation Mode: {isOnline ? "Online (Cloud & LAN Ready)" : "Offline-First Local Mode"}
+            Cloud Connection Status: {isOnline ? "Online (Cloud Connected)" : "Offline (Connection Required)"}
           </div>
           <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
-            Draft carts and preferences are cached locally in your browser so POS keeps working even if connectivity drops.
+            Pasaley is cloud-connected. An active internet connection is required to finalize POS checkouts, update inventory, and sync data across devices (draft carts remain saved in your browser while you reconnect).
           </div>
         </div>
-        <span className={`badge ${isOnline ? "badge-success" : "badge-warning"}`}>
-          {isOnline ? "Connected" : "Local Cache Active"}
+        <span className={`badge ${isOnline ? "badge-success" : "badge-danger"}`}>
+          {isOnline ? "Connected" : "Offline"}
         </span>
       </div>
 
@@ -130,18 +131,13 @@ export function SyncDevicesPage() {
               <option value="tablet">Tablet</option>
               <option value="mobile">Mobile</option>
             </select>
-            <select className="select" style={{ width: 140 }} value={syncMode} onChange={(e) => setSyncMode(e.target.value as typeof syncMode)}>
-              <option value="cloud">Cloud Sync</option>
-              <option value="lan">LAN Sync</option>
-              <option value="offline">Offline Local</option>
-            </select>
             <button className="btn btn-primary" type="submit">
               <Plus size={15} /> Register Device
             </button>
           </form>
         ) : (
           <div style={{ fontSize: 13, color: "var(--text-muted)", marginBottom: 12 }}>
-            Only store owners can register or sync devices.
+            Only store owners can register or check in devices.
           </div>
         )}
 
@@ -166,20 +162,14 @@ export function SyncDevicesPage() {
                 <div>
                   <div style={{ fontWeight: 700 }}>{d.device_name}</div>
                   <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                    {d.device_type} · Mode: {d.sync_mode.toUpperCase()} · Last sync: {new Date(d.last_synced_at).toLocaleString()}
+                    {d.device_type.replace("_", " ")} · Cloud-connected · Last check-in: {new Date(d.last_synced_at).toLocaleString()}
                   </div>
                 </div>
               </div>
               {canManageDevices && (
                 <div style={{ display: "flex", gap: 6 }}>
-                  <button className="btn btn-secondary" style={{ fontSize: 12, padding: "6px 10px" }} onClick={() => handleSync(d.id, "cloud")}>
-                    Cloud Sync
-                  </button>
-                  <button className="btn btn-secondary" style={{ fontSize: 12, padding: "6px 10px" }} onClick={() => handleSync(d.id, "lan")}>
-                    LAN Sync
-                  </button>
-                  <button className="btn btn-primary" style={{ fontSize: 12, padding: "6px 10px" }} onClick={() => handleSync(d.id)}>
-                    <RefreshCw size={13} /> Sync Now
+                  <button className="btn btn-primary" style={{ fontSize: 12, padding: "6px 10px" }} onClick={() => handleCheckIn(d.id)}>
+                    <RefreshCw size={13} /> Check In
                   </button>
                 </div>
               )}
@@ -189,17 +179,20 @@ export function SyncDevicesPage() {
       </div>
 
       <div className="card" style={{ padding: 18 }}>
-        <h3 style={{ marginTop: 0, display: "flex", alignItems: "center", gap: 8 }}>
+        <h3 style={{ marginTop: 0, marginBottom: 6, display: "flex", alignItems: "center", gap: 8 }}>
           <Bell size={18} /> Notification Channel Settings
         </h3>
+        <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 12 }}>
+          Transaction, stock, and in-app toggles control live alerts in the notification bell.
+        </div>
         <div style={{ display: "grid", gap: 10, maxWidth: 420 }}>
           {(
             [
               ["transaction_alerts", "Transaction Notifications (sales, returns, voids)"],
               ["stock_alerts", "Stock Notifications (low stock & out-of-stock alerts)"],
               ["in_app_enabled", "In-App Notification Bell"],
-              ["email_enabled", "Email Digest Notifications"],
-              ["sound_enabled", "POS Sound Alerts"],
+              ["email_enabled", "Email Digest Notifications (Coming soon)"],
+              ["sound_enabled", "POS Sound Alerts (Coming soon)"],
             ] as const
           ).map(([key, label]) => (
             <label key={key} style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 14, cursor: "pointer" }}>

@@ -1,8 +1,9 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SyncDevicesPage } from "./SyncDevicesPage";
 
 const mockApiFetch = vi.fn();
+let mockIsOnline = true;
 let mockActiveStore: {
   store_id: string;
   store_name: string;
@@ -21,7 +22,7 @@ let mockActiveStore: {
 vi.mock("../context/AuthContext", () => ({
   useAuth: () => ({
     activeStore: mockActiveStore,
-    isOnline: true,
+    isOnline: mockIsOnline,
   }),
 }));
 
@@ -33,9 +34,18 @@ vi.mock("../api/client", async (importOriginal) => {
   };
 });
 
-describe("SyncDevicesPage devices:manage gating", () => {
+describe("SyncDevicesPage devices:manage gating and cloud copy", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockIsOnline = true;
+    mockActiveStore = {
+      store_id: "store-1",
+      store_name: "Pasaley Mart",
+      role: "owner",
+      currency_code: "NPR",
+      theme_color: "#D81B60",
+      permissions: ["devices:manage", "reports:read"],
+    };
     mockApiFetch.mockImplementation((path: string) => {
       if (path.endsWith("/devices")) {
         return Promise.resolve([
@@ -66,7 +76,7 @@ describe("SyncDevicesPage devices:manage gating", () => {
     cleanup();
   });
 
-  it("hides register and sync controls for managers without devices:manage", async () => {
+  it("hides register and check-in controls for managers without devices:manage", async () => {
     mockActiveStore = {
       ...mockActiveStore,
       role: "manager",
@@ -76,23 +86,117 @@ describe("SyncDevicesPage devices:manage gating", () => {
     render(<SyncDevicesPage />);
     await screen.findByText("Counter 1");
 
-    expect(screen.getByText(/Only store owners can register or sync devices/i)).toBeInTheDocument();
+    expect(screen.getByText(/Only store owners can register or check in devices/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Register Device/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Sync Now/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Check In/i })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Save Channel Settings/i })).toBeInTheDocument();
   });
 
-  it("shows register and sync controls for store owners", async () => {
-    mockActiveStore = {
-      ...mockActiveStore,
-      role: "owner",
-      permissions: ["devices:manage", "reports:read"],
-    };
+  it("shows register and check-in controls for store owners without misleading offline/LAN claims", async () => {
+    render(<SyncDevicesPage />);
+    await screen.findByText("Counter 1");
+
+    expect(screen.getByText(/Cloud Devices & Notification Channels/i)).toBeInTheDocument();
+    expect(screen.getByText(/Online \(Cloud Connected\)/i)).toBeInTheDocument();
+    expect(screen.getByText("Connected")).toBeInTheDocument();
+    expect(screen.getByText(/Cloud-connected · Last check-in:/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Register Device/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Check In/i })).toBeInTheDocument();
+
+    expect(screen.queryByText(/Offline-First/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/LAN Sync/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Local Cache Active/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Email Digest Notifications \(Coming soon\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/POS Sound Alerts \(Coming soon\)/i)).toBeInTheDocument();
+  });
+
+  it("displays offline connection-required status when disconnected", async () => {
+    mockIsOnline = false;
 
     render(<SyncDevicesPage />);
     await screen.findByText("Counter 1");
 
-    expect(screen.getByRole("button", { name: /Register Device/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Sync Now/i })).toBeInTheDocument();
+    expect(screen.getByText(/Offline \(Connection Required\)/i)).toBeInTheDocument();
+    expect(screen.getByText("Offline")).toBeInTheDocument();
+  });
+
+  it("registers devices with sync_mode cloud and checks in via cloud sync", async () => {
+    render(<SyncDevicesPage />);
+    await screen.findByText("Counter 1");
+
+    fireEvent.change(screen.getByPlaceholderText(/Device Name/i), {
+      target: { value: "Front Counter" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Register Device/i }));
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        "/stores/store-1/devices",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({
+            device_name: "Front Counter",
+            device_type: "pos_terminal",
+            sync_mode: "cloud",
+          }),
+        })
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Check In/i }));
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        "/stores/store-1/devices/dev-1/sync?sync_mode=cloud",
+        { method: "POST" }
+      );
+    });
+    expect(await screen.findByText("Device check-in recorded.")).toBeInTheDocument();
+  });
+
+  it("saves updated notification channel preferences", async () => {
+    const refreshListener = vi.fn();
+    window.addEventListener("pasaley:notifications-refresh", refreshListener);
+
+    try {
+      render(<SyncDevicesPage />);
+      await screen.findByText("Counter 1");
+
+      const txCheckbox = screen.getByLabelText(/Transaction Notifications/i) as HTMLInputElement;
+      expect(txCheckbox.checked).toBe(true);
+      fireEvent.click(txCheckbox);
+      expect(txCheckbox.checked).toBe(false);
+
+      fireEvent.click(screen.getByRole("button", { name: /Save Channel Settings/i }));
+
+      await waitFor(() => {
+        expect(mockApiFetch).toHaveBeenCalledWith(
+          "/stores/store-1/notifications/preferences",
+          expect.objectContaining({
+            method: "PUT",
+            body: JSON.stringify({
+              transaction_alerts: false,
+              stock_alerts: true,
+              in_app_enabled: true,
+              email_enabled: false,
+              sound_enabled: true,
+            }),
+          })
+        );
+      });
+      expect(await screen.findByText("Notification channel settings saved.")).toBeInTheDocument();
+      expect(refreshListener).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("pasaley:notifications-refresh", refreshListener);
+    }
+  });
+
+  it("renders an error banner when saving notification preferences fails", async () => {
+    render(<SyncDevicesPage />);
+    await screen.findByText("Counter 1");
+
+    mockApiFetch.mockRejectedValueOnce(new Error("Network error"));
+    fireEvent.click(screen.getByRole("button", { name: /Save Channel Settings/i }));
+
+    expect(await screen.findByText("Network error")).toBeInTheDocument();
   });
 });
