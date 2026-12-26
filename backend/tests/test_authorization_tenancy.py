@@ -1,3 +1,6 @@
+from app.dependencies import ALL_PERMISSIONS, ROLE_PERMISSIONS
+
+
 def _register_and_token(client, email: str, name: str) -> str:
     res = client.post(
         "/api/v1/auth/register",
@@ -450,3 +453,636 @@ def test_owner_disable_and_permanent_remove_rules(client):
         ).status_code
         == 403
     )
+
+
+def test_accept_invite_last_owner_guard(client):
+    owner_token = _register_and_token(client, "invite-sole-owner@shop.np", "Sole Owner")
+    second_token = _register_and_token(client, "invite-second-owner@shop.np", "Second Owner")
+
+    store = client.post(
+        "/api/v1/stores",
+        json={"name": "Invite Last Owner Store"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+
+    # Sole owner invites their own email as cashier and tries to accept it
+    self_invite = client.post(
+        f"/api/v1/stores/{store['id']}/invites",
+        json={"email": "invite-sole-owner@shop.np", "role": "cashier"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert self_invite.status_code == 201
+    self_token = self_invite.json()["invite_token"]
+
+    demote_attempt = client.post(
+        "/api/v1/stores/invites/accept",
+        json={"token": self_token},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert demote_attempt.status_code == 400
+    assert demote_attempt.json()["detail"] == "Store must have at least one active owner"
+
+    # Owner retains owner role and remains active
+    members_after_reject = client.get(
+        f"/api/v1/stores/{store['id']}/members",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+    owner_member = next(m for m in members_after_reject if m["email"] == "invite-sole-owner@shop.np")
+    assert owner_member["role"] == "owner"
+    assert owner_member["is_active"] is True
+
+    # Invite second user and promote them to owner
+    second_invite = client.post(
+        f"/api/v1/stores/{store['id']}/invites",
+        json={"email": "invite-second-owner@shop.np", "role": "manager"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert second_invite.status_code == 201
+    assert (
+        client.post(
+            "/api/v1/stores/invites/accept",
+            json={"token": second_invite.json()["invite_token"]},
+            headers={"Authorization": f"Bearer {second_token}"},
+        ).status_code
+        == 200
+    )
+
+    members = client.get(
+        f"/api/v1/stores/{store['id']}/members",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+    second_member = next(m for m in members if m["email"] == "invite-second-owner@shop.np")
+    assert (
+        client.patch(
+            f"/api/v1/stores/{store['id']}/members/{second_member['id']}",
+            json={"role": "owner", "is_active": True},
+            headers={"Authorization": f"Bearer {owner_token}"},
+        ).status_code
+        == 200
+    )
+
+    # With another active owner present, the same earlier self-invite can now be accepted
+    accepted = client.post(
+        "/api/v1/stores/invites/accept",
+        json={"token": self_token},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert accepted.status_code == 200
+    assert accepted.json()["role"] == "cashier"
+
+    final_members = client.get(
+        f"/api/v1/stores/{store['id']}/members",
+        headers={"Authorization": f"Bearer {second_token}"},
+    ).json()
+    orig_final = next(m for m in final_members if m["email"] == "invite-sole-owner@shop.np")
+    second_final = next(m for m in final_members if m["email"] == "invite-second-owner@shop.np")
+    assert orig_final["role"] == "cashier"
+    assert second_final["role"] == "owner"
+
+    # Re-accepting the now-consumed invite returns 409
+    re_accept = client.post(
+        "/api/v1/stores/invites/accept",
+        json={"token": self_token},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert re_accept.status_code == 409
+
+
+def test_member_salary_masked_without_staff_manage_permission(client):
+    owner_token = _register_and_token(client, "salary-owner@shop.np", "Salary Owner")
+    manager_token = _register_and_token(client, "salary-mgr@shop.np", "Salary Manager")
+    cashier_token = _register_and_token(client, "salary-cashier@shop.np", "Salary Cashier")
+
+    store = client.post(
+        "/api/v1/stores",
+        json={"name": "Salary Store"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+
+    for email, role, user_token in (
+        ("salary-mgr@shop.np", "manager", manager_token),
+        ("salary-cashier@shop.np", "cashier", cashier_token),
+    ):
+        inv = client.post(
+            f"/api/v1/stores/{store['id']}/invites",
+            json={"email": email, "role": role},
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+        assert inv.status_code == 201
+        acc = client.post(
+            "/api/v1/stores/invites/accept",
+            json={"token": inv.json()["invite_token"]},
+            headers={"Authorization": f"Bearer {user_token}"},
+        )
+        assert acc.status_code == 200
+
+    members = client.get(
+        f"/api/v1/stores/{store['id']}/members",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+    by_email = {m["email"]: m for m in members}
+
+    for email, role, amount, cycle in (
+        ("salary-owner@shop.np", "owner", "50000.00", "monthly"),
+        ("salary-mgr@shop.np", "manager", "25000.00", "weekly"),
+        ("salary-cashier@shop.np", "cashier", "12000.00", "daily"),
+    ):
+        patch_res = client.patch(
+            f"/api/v1/stores/{store['id']}/members/{by_email[email]['id']}",
+            json={
+                "role": role,
+                "is_active": True,
+                "salary_amount": amount,
+                "salary_cycle": cycle,
+            },
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+        assert patch_res.status_code == 200
+
+    owner_view = client.get(
+        f"/api/v1/stores/{store['id']}/members",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert owner_view.status_code == 200
+    owner_by_email = {m["email"]: m for m in owner_view.json()}
+    assert float(owner_by_email["salary-owner@shop.np"]["salary_amount"]) == 50000.0
+    assert owner_by_email["salary-owner@shop.np"]["salary_cycle"] == "monthly"
+    assert float(owner_by_email["salary-mgr@shop.np"]["salary_amount"]) == 25000.0
+    assert owner_by_email["salary-mgr@shop.np"]["salary_cycle"] == "weekly"
+    assert float(owner_by_email["salary-cashier@shop.np"]["salary_amount"]) == 12000.0
+    assert owner_by_email["salary-cashier@shop.np"]["salary_cycle"] == "daily"
+
+    for token in (manager_token, cashier_token):
+        res = client.get(
+            f"/api/v1/stores/{store['id']}/members",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert res.status_code == 200
+        rows = res.json()
+        assert len(rows) == 3
+        for row in rows:
+            assert row["salary_amount"] is None
+            assert row["salary_cycle"] is None
+
+
+def test_accept_invite_returns_resolved_permissions(client):
+    owner_token = _register_and_token(client, "perm-owner@shop.np", "Perm Owner")
+    cashier_token = _register_and_token(client, "perm-cashier@shop.np", "Perm Cashier")
+    manager_token = _register_and_token(client, "perm-mgr@shop.np", "Perm Manager")
+
+    store = client.post(
+        "/api/v1/stores",
+        json={"name": "Invite Perms Store"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+
+    cashier_inv = client.post(
+        f"/api/v1/stores/{store['id']}/invites",
+        json={"email": "perm-cashier@shop.np", "role": "cashier"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+    cashier_accept = client.post(
+        "/api/v1/stores/invites/accept",
+        json={"token": cashier_inv["invite_token"]},
+        headers={"Authorization": f"Bearer {cashier_token}"},
+    )
+    assert cashier_accept.status_code == 200
+    assert cashier_accept.json()["role"] == "cashier"
+    assert cashier_accept.json()["permissions"] == sorted(ROLE_PERMISSIONS["cashier"])
+
+    cashier_stores = client.get(
+        "/api/v1/stores",
+        headers={"Authorization": f"Bearer {cashier_token}"},
+    ).json()
+    assert cashier_accept.json()["permissions"] == cashier_stores[0]["permissions"]
+
+    mgr_inv = client.post(
+        f"/api/v1/stores/{store['id']}/invites",
+        json={"email": "perm-mgr@shop.np", "role": "manager"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+    mgr_accept = client.post(
+        "/api/v1/stores/invites/accept",
+        json={"token": mgr_inv["invite_token"]},
+        headers={"Authorization": f"Bearer {manager_token}"},
+    )
+    assert mgr_accept.status_code == 200
+    assert mgr_accept.json()["role"] == "manager"
+    assert mgr_accept.json()["permissions"] == sorted(ROLE_PERMISSIONS["manager"])
+
+    mgr_stores = client.get(
+        "/api/v1/stores",
+        headers={"Authorization": f"Bearer {manager_token}"},
+    ).json()
+    assert mgr_accept.json()["permissions"] == mgr_stores[0]["permissions"]
+
+    # Grant custom permission to existing cashier, then re-invite as cashier
+    members = client.get(
+        f"/api/v1/stores/{store['id']}/members",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+    cashier_member = next(m for m in members if m["email"] == "perm-cashier@shop.np")
+    patch_res = client.patch(
+        f"/api/v1/stores/{store['id']}/members/{cashier_member['id']}",
+        json={"role": "cashier", "is_active": True, "custom_permissions": ["product:write"]},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert patch_res.status_code == 200
+
+    re_inv = client.post(
+        f"/api/v1/stores/{store['id']}/invites",
+        json={"email": "perm-cashier@shop.np", "role": "cashier"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+    re_accept = client.post(
+        "/api/v1/stores/invites/accept",
+        json={"token": re_inv["invite_token"]},
+        headers={"Authorization": f"Bearer {cashier_token}"},
+    )
+    assert re_accept.status_code == 200
+    expected_custom = sorted(ROLE_PERMISSIONS["cashier"] | {"product:write"})
+    assert re_accept.json()["permissions"] == expected_custom
+    cashier_stores_after = client.get(
+        "/api/v1/stores",
+        headers={"Authorization": f"Bearer {cashier_token}"},
+    ).json()
+    assert re_accept.json()["permissions"] == cashier_stores_after[0]["permissions"]
+
+
+def _setup_roles_store(client, prefix: str):
+    owner_token = _register_and_token(client, f"{prefix}-owner@shop.np", "Owner")
+    manager_token = _register_and_token(client, f"{prefix}-mgr@shop.np", "Manager")
+    cashier_token = _register_and_token(client, f"{prefix}-cashier@shop.np", "Cashier")
+
+    store = client.post(
+        "/api/v1/stores",
+        json={"name": f"{prefix} Store"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+
+    for email, role, token in [
+        (f"{prefix}-mgr@shop.np", "manager", manager_token),
+        (f"{prefix}-cashier@shop.np", "cashier", cashier_token),
+    ]:
+        inv = client.post(
+            f"/api/v1/stores/{store['id']}/invites",
+            json={"email": email, "role": role},
+            headers={"Authorization": f"Bearer {owner_token}"},
+        ).json()
+        acc = client.post(
+            "/api/v1/stores/invites/accept",
+            json={"token": inv["invite_token"]},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert acc.status_code == 200
+
+    members = client.get(
+        f"/api/v1/stores/{store['id']}/members",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+    cashier_member = next(m for m in members if m["email"] == f"{prefix}-cashier@shop.np")
+    manager_member = next(m for m in members if m["email"] == f"{prefix}-mgr@shop.np")
+    return store, owner_token, manager_token, cashier_token, manager_member, cashier_member
+
+
+def _create_paid_invoice(client, store_id: str, product_id: str, token: str) -> str:
+    inv = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"items": [{"product_id": product_id, "qty": 1}]},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert inv.status_code == 201
+    inv_id = inv.json()["id"]
+    pay = client.post(
+        f"/api/v1/stores/{store_id}/payments/initiate",
+        json={"invoice_id": inv_id, "provider": "cash"},
+        headers={"Authorization": f"Bearer {token}"},
+    ).json()
+    ver = client.post(
+        f"/api/v1/stores/{store_id}/payments/verify",
+        json={"provider_ref": pay["provider_ref"], "paid_amount": pay["amount"], "simulate_outcome": "success"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert ver.status_code == 200
+    return inv_id
+
+
+def test_orders_manage_permission_and_cashier_cancel_draft(client):
+    store, owner_token, manager_token, cashier_token, _mgr_m, cashier_member = _setup_roles_store(client, "h02")
+    store_id = store["id"]
+    prod = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        json={"name": "Masala Tea", "unit_price": "50.00", "stock_qty": 30},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+
+    paid_inv_id = _create_paid_invoice(client, store_id, prod["id"], cashier_token)
+
+    # Cashier without orders:manage is blocked from edit, void, and return
+    assert (
+        client.patch(
+            f"/api/v1/stores/{store_id}/invoices/{paid_inv_id}",
+            json={"customer_name": "Denied"},
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{paid_inv_id}/void",
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{paid_inv_id}/return",
+            json={"reason": "Test"},
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 403
+    )
+
+    # Cashier CAN cancel their own unpaid draft via /cancel-draft, but NOT a paid invoice or another user's draft
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{paid_inv_id}/cancel-draft",
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 409
+    )
+
+    cashier_draft = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"items": [{"product_id": prod["id"], "qty": 1}]},
+        headers={"Authorization": f"Bearer {cashier_token}"},
+    ).json()
+    init_pay = client.post(
+        f"/api/v1/stores/{store_id}/payments/initiate",
+        json={"invoice_id": cashier_draft["id"], "provider": "esewa_test"},
+        headers={"Authorization": f"Bearer {cashier_token}"},
+    )
+    assert init_pay.status_code == 201
+    owner_draft = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"items": [{"product_id": prod["id"], "qty": 1}]},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+
+    # Cross-store cancel-draft is blocked with 403
+    other_store = client.post(
+        "/api/v1/stores",
+        json={"name": "Other Tenant Store"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+    assert (
+        client.post(
+            f"/api/v1/stores/{other_store['id']}/invoices/{cashier_draft['id']}/cancel-draft",
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 403
+    )
+
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{owner_draft['id']}/cancel-draft",
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 403
+    )
+    cancel_own = client.post(
+        f"/api/v1/stores/{store_id}/invoices/{cashier_draft['id']}/cancel-draft",
+        headers={"Authorization": f"Bearer {cashier_token}"},
+    )
+    assert cancel_own.status_code == 200
+    assert cancel_own.json()["status"] == "cancelled"
+    assert all(p["status"] == "failed" for p in cancel_own.json()["payments"])
+    # Idempotent repeat
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{cashier_draft['id']}/cancel-draft",
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 200
+    )
+
+    # Verified payment blocks /cancel-draft even if invoice status were still draft/pending_payment
+    ver_draft = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"items": [{"product_id": prod["id"], "qty": 1}]},
+        headers={"Authorization": f"Bearer {cashier_token}"},
+    ).json()
+    ver_pay = client.post(
+        f"/api/v1/stores/{store_id}/payments/initiate",
+        json={"invoice_id": ver_draft["id"], "provider": "cash"},
+        headers={"Authorization": f"Bearer {cashier_token}"},
+    ).json()
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/payments/verify",
+            json={"provider_ref": ver_pay["provider_ref"], "paid_amount": ver_pay["amount"], "simulate_outcome": "success"},
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{ver_draft['id']}/cancel-draft",
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 409
+    )
+
+    # Manager and Owner succeed on edit, void, and return
+    mgr_inv = _create_paid_invoice(client, store_id, prod["id"], cashier_token)
+    assert (
+        client.patch(
+            f"/api/v1/stores/{store_id}/invoices/{mgr_inv}",
+            json={"customer_name": "Mgr Edited"},
+            headers={"Authorization": f"Bearer {manager_token}"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{mgr_inv}/void",
+            headers={"Authorization": f"Bearer {manager_token}"},
+        ).status_code
+        == 200
+    )
+    owner_inv = _create_paid_invoice(client, store_id, prod["id"], cashier_token)
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{owner_inv}/return",
+            json={"reason": "Owner return"},
+            headers={"Authorization": f"Bearer {owner_token}"},
+        ).status_code
+        == 200
+    )
+
+    # Granting custom_permissions=["orders:manage"] to cashier enables edit/void/return; revoking restores 403
+    grant = client.patch(
+        f"/api/v1/stores/{store_id}/members/{cashier_member['id']}",
+        json={"role": "cashier", "is_active": True, "custom_permissions": ["orders:manage"]},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert grant.status_code == 200
+
+    assert (
+        client.patch(
+            f"/api/v1/stores/{store_id}/invoices/{paid_inv_id}",
+            json={"customer_name": "Cashier Edited"},
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{paid_inv_id}/return",
+            json={"reason": "Cashier custom return"},
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 200
+    )
+    cashier_void_inv = _create_paid_invoice(client, store_id, prod["id"], cashier_token)
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{cashier_void_inv}/void",
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 200
+    )
+
+    revoke = client.patch(
+        f"/api/v1/stores/{store_id}/members/{cashier_member['id']}",
+        json={"role": "cashier", "is_active": True, "custom_permissions": []},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert revoke.status_code == 200
+    after_revoke_inv = _create_paid_invoice(client, store_id, prod["id"], cashier_token)
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{after_revoke_inv}/void",
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 403
+    )
+
+
+def test_audit_read_permission_roles_and_custom_grant(client):
+    store, owner_token, manager_token, cashier_token, _mgr_m, cashier_member = _setup_roles_store(client, "h03")
+    store_id = store["id"]
+
+    assert client.get(f"/api/v1/stores/{store_id}/audit", headers={"Authorization": f"Bearer {cashier_token}"}).status_code == 403
+    assert client.get(f"/api/v1/stores/{store_id}/audit", headers={"Authorization": f"Bearer {manager_token}"}).status_code == 200
+    assert client.get(f"/api/v1/stores/{store_id}/audit", headers={"Authorization": f"Bearer {owner_token}"}).status_code == 200
+
+    grant = client.patch(
+        f"/api/v1/stores/{store_id}/members/{cashier_member['id']}",
+        json={"role": "cashier", "is_active": True, "custom_permissions": ["audit:read"]},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert grant.status_code == 200
+    assert client.get(f"/api/v1/stores/{store_id}/audit", headers={"Authorization": f"Bearer {cashier_token}"}).status_code == 200
+
+    revoke = client.patch(
+        f"/api/v1/stores/{store_id}/members/{cashier_member['id']}",
+        json={"role": "cashier", "is_active": True, "custom_permissions": []},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert revoke.status_code == 200
+    assert client.get(f"/api/v1/stores/{store_id}/audit", headers={"Authorization": f"Bearer {cashier_token}"}).status_code == 403
+
+
+def test_devices_manage_is_owner_only(client):
+    store, owner_token, manager_token, cashier_token, manager_member, cashier_member = _setup_roles_store(client, "h04")
+    store_id = store["id"]
+
+    # Owner registers and syncs a device
+    created = client.post(
+        f"/api/v1/stores/{store_id}/devices",
+        json={"device_name": "Main Counter", "device_type": "pos_terminal", "sync_mode": "cloud"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert created.status_code == 201
+    device_id = created.json()["id"]
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/devices/{device_id}/sync",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        ).status_code
+        == 200
+    )
+
+    # Manager and Cashier can list devices (reports:read), but cannot register or sync
+    for token in (manager_token, cashier_token):
+        assert client.get(f"/api/v1/stores/{store_id}/devices", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+        assert (
+            client.post(
+                f"/api/v1/stores/{store_id}/devices",
+                json={"device_name": "Rogue POS", "device_type": "pos_terminal", "sync_mode": "cloud"},
+                headers={"Authorization": f"Bearer {token}"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                f"/api/v1/stores/{store_id}/devices/{device_id}/sync",
+                headers={"Authorization": f"Bearer {token}"},
+            ).status_code
+            == 403
+        )
+
+    # Attempting to grant owner-only devices:manage to manager or cashier is rejected/stripped
+    for member, role in [(manager_member, "manager"), (cashier_member, "cashier")]:
+        res = client.patch(
+            f"/api/v1/stores/{store_id}/members/{member['id']}",
+            json={"role": role, "is_active": True, "custom_permissions": ["devices:manage"]},
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+        assert res.status_code in (200, 400, 422)
+        if res.status_code == 200:
+            assert "devices:manage" not in res.json()["custom_permissions"]
+
+    for token in (manager_token, cashier_token):
+        assert (
+            client.post(
+                f"/api/v1/stores/{store_id}/devices",
+                json={"device_name": "Escalated POS", "device_type": "pos_terminal", "sync_mode": "cloud"},
+                headers={"Authorization": f"Bearer {token}"},
+            ).status_code
+            == 403
+        )
+
+
+def test_all_role_permissions_are_enforced_on_routes():
+    from app.main import app
+
+    enforced: set[str] = set()
+
+    def _walk_routes(routes):
+        for r in routes:
+            if hasattr(r, "original_router"):
+                yield from _walk_routes(r.original_router.routes)
+            elif hasattr(r, "routes"):
+                yield from _walk_routes(r.routes)
+            elif hasattr(r, "dependant"):
+                yield r
+
+    def _collect(dependant):
+        call = getattr(dependant, "call", None)
+        if call is not None and getattr(call, "__closure__", None):
+            for cell in call.__closure__:
+                val = cell.cell_contents
+                if isinstance(val, str) and val in ALL_PERMISSIONS:
+                    enforced.add(val)
+        for sub in getattr(dependant, "dependencies", []) or []:
+            _collect(sub)
+
+    for route in _walk_routes(app.routes):
+        dependant = getattr(route, "dependant", None)
+        if dependant is not None:
+            _collect(dependant)
+
+    missing = ALL_PERMISSIONS - enforced
+    assert missing == set(), f"Unenforced permissions in ROLE_PERMISSIONS: {sorted(missing)}"

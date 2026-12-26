@@ -13,6 +13,7 @@ from app.schemas.pos import (
     InvoiceUpdateRequest,
 )
 from app.services.pos_service import (
+    cancel_draft_invoice,
     create_invoice,
     finalize_invoice,
     update_invoice,
@@ -88,7 +89,7 @@ def finalize_pos_invoice(
 def edit_pos_invoice(
     invoice_id: uuid.UUID,
     payload: InvoiceUpdateRequest,
-    ctx: StoreContext = Depends(require_permission("pos:checkout")),
+    ctx: StoreContext = Depends(require_permission("orders:manage")),
     db: Session = Depends(get_db),
 ):
     return update_invoice(
@@ -100,10 +101,24 @@ def edit_pos_invoice(
     )
 
 
+@router.post("/{invoice_id}/cancel-draft", response_model=InvoiceOut)
+def cancel_pos_draft_invoice(
+    invoice_id: uuid.UUID,
+    ctx: StoreContext = Depends(require_permission("pos:checkout")),
+    db: Session = Depends(get_db),
+):
+    return cancel_draft_invoice(
+        db,
+        store_id=ctx.store.id,
+        invoice_id=invoice_id,
+        actor_user_id=ctx.user.id,
+    )
+
+
 @router.post("/{invoice_id}/void", response_model=InvoiceOut)
 def void_pos_invoice(
     invoice_id: uuid.UUID,
-    ctx: StoreContext = Depends(require_permission("pos:checkout")),
+    ctx: StoreContext = Depends(require_permission("orders:manage")),
     db: Session = Depends(get_db),
 ):
     return void_or_return_invoice(
@@ -120,7 +135,7 @@ def void_pos_invoice(
 def return_pos_invoice(
     invoice_id: uuid.UUID,
     payload: InvoiceReturnRequest,
-    ctx: StoreContext = Depends(require_permission("pos:checkout")),
+    ctx: StoreContext = Depends(require_permission("orders:manage")),
     db: Session = Depends(get_db),
 ):
     return void_or_return_invoice(

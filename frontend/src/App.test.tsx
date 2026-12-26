@@ -16,7 +16,7 @@ const mockAuthState = {
     {
       store_id: "store-1",
       store_name: "Pasaley Mart",
-      role: "owner" as const,
+      role: "owner" as "owner" | "manager" | "cashier",
       currency_code: "NPR",
       theme_color: "#D81B60",
       permissions: ["product:read", "reports:read"],
@@ -25,7 +25,7 @@ const mockAuthState = {
   activeStore: {
     store_id: "store-1",
     store_name: "Pasaley Mart",
-    role: "owner" as const,
+    role: "owner" as "owner" | "manager" | "cashier",
     currency_code: "NPR",
     theme_color: "#D81B60",
     permissions: ["product:read", "reports:read"],
@@ -59,6 +59,14 @@ vi.mock("./pages/PosCheckoutPage", () => ({
 describe("AppShell popovers (BUG-20)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockAuthState.activeStore = {
+      store_id: "store-1",
+      store_name: "Pasaley Mart",
+      role: "owner",
+      currency_code: "NPR",
+      theme_color: "#D81B60",
+      permissions: ["product:read", "reports:read"],
+    };
     vi.useFakeTimers();
     mockApiFetch.mockImplementation((path: string) => {
       if (path.includes("/notifications")) {
@@ -166,5 +174,32 @@ describe("AppShell popovers (BUG-20)", () => {
     expect(sidebar).toHaveClass("open");
     fireEvent.click(container.querySelector(".sidebar-backdrop")!);
     expect(sidebar).not.toHaveClass("open");
+  });
+
+  it("hides Activity & Audit nav link without audit:read and shows it when granted", () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    mockAuthState.activeStore = {
+      ...mockAuthState.activeStore,
+      role: "cashier",
+      permissions: ["product:read", "reports:read"],
+    };
+    const { rerender } = render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>
+    );
+    expect(screen.queryByRole("link", { name: /Activity & Audit/i })).not.toBeInTheDocument();
+
+    mockAuthState.activeStore = {
+      ...mockAuthState.activeStore,
+      role: "cashier",
+      permissions: ["product:read", "reports:read", "audit:read"],
+    };
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>
+    );
+    expect(screen.getByRole("link", { name: /Activity & Audit/i })).toBeInTheDocument();
   });
 });

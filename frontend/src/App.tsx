@@ -308,9 +308,11 @@ function AppShell() {
           )}
 
           <div className="nav-group-label">System & Settings</div>
-          <NavLink to="/activity" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
-            <Activity size={17} /> Activity & Audit
-          </NavLink>
+          {hasPermission(activeStore, "audit:read") && (
+            <NavLink to="/activity" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
+              <Activity size={17} /> Activity & Audit
+            </NavLink>
+          )}
           <NavLink to="/sync" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
             <Wifi size={17} /> Sync & Devices
           </NavLink>

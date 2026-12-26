@@ -55,6 +55,35 @@ def _resolve_permissions(member: StockMember) -> list[str]:
     return sorted(resolve_member_permissions(member.role, member.custom_permissions_json))
 
 
+def _ensure_other_active_owner(
+    db: Session,
+    store_id: uuid.UUID,
+    exclude_member_id: uuid.UUID,
+) -> None:
+    """Ensure at least one other active owner remains before demoting an owner.
+
+    Locks all active owner rows in deterministic id order (FOR UPDATE on PostgreSQL,
+    ignored on SQLite) so concurrent co-owner demotions serialize cleanly without
+    deadlocking across PATCH /members and POST /invites/accept.
+    """
+    active_owners = (
+        db.query(StockMember)
+        .filter(
+            StockMember.store_id == store_id,
+            StockMember.role == "owner",
+            StockMember.is_active.is_(True),
+        )
+        .order_by(StockMember.id.asc())
+        .with_for_update()
+        .all()
+    )
+    if not any(m.id != exclude_member_id for m in active_owners):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Store must have at least one active owner",
+        )
+
+
 @router.get("", response_model=list[StoreMembershipSummary])
 def list_my_stores(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     rows = (
@@ -188,6 +217,9 @@ def list_store_members(
     if ctx.membership.role not in ("owner", "manager"):
         query = query.filter(StockMember.is_active.is_(True))
     rows = query.order_by(StockMember.created_at.asc()).all()
+    can_view_salary = "staff:manage" in resolve_member_permissions(
+        ctx.membership.role, ctx.membership.custom_permissions_json
+    )
     return [
         MemberOut(
             id=member.id,
@@ -198,8 +230,8 @@ def list_store_members(
             is_active=member.is_active,
             permissions=_resolve_permissions(member),
             custom_permissions=_parse_custom_permissions(member),
-            salary_amount=member.salary_amount,
-            salary_cycle=member.salary_cycle,
+            salary_amount=member.salary_amount if can_view_salary else None,
+            salary_cycle=member.salary_cycle if can_view_salary else None,
             created_at=member.created_at,
         )
         for member, user in rows
@@ -244,21 +276,7 @@ def update_member_role(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Owner accounts cannot be disabled")
 
     if member.role == "owner" and payload.role != "owner":
-        other_active_owners = (
-            db.query(StockMember)
-            .filter(
-                StockMember.store_id == ctx.store.id,
-                StockMember.role == "owner",
-                StockMember.is_active.is_(True),
-                StockMember.id != member.id,
-            )
-            .count()
-        )
-        if other_active_owners == 0:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Store must have at least one active owner",
-            )
+        _ensure_other_active_owner(db, ctx.store.id, member.id)
 
     member.role = payload.role
     member.is_active = payload.is_active
@@ -402,21 +420,24 @@ def accept_invite(
         .first()
     )
     if existing_member is not None:
+        if existing_member.role == "owner" and invite.role != "owner":
+            _ensure_other_active_owner(db, invite.store_id, existing_member.id)
         existing_member.role = invite.role
         existing_member.is_active = True
+        member = existing_member
     else:
-        db.add(
-            StockMember(
-                user_id=user.id,
-                store_id=invite.store_id,
-                role=invite.role,
-                is_active=True,
-            )
+        member = StockMember(
+            user_id=user.id,
+            store_id=invite.store_id,
+            role=invite.role,
+            is_active=True,
         )
+        db.add(member)
 
     db.flush()
     invite.accepted_at = datetime.now(timezone.utc)
     db.commit()
+    db.refresh(member)
 
     store = db.get(Store, invite.store_id)
     assert store is not None
@@ -425,7 +446,7 @@ def accept_invite(
         store_name=store.name,
         theme_color=store.theme_color,
         currency_code=store.currency_code,
-        role=invite.role,
+        role=member.role,
         workspace_type=store.workspace_type,
         setup_completed=store.setup_completed,
         store_photo_url=store.store_photo_url,
@@ -434,4 +455,5 @@ def accept_invite(
         business_category=store.business_category,
         tax_rate=store.tax_rate,
         is_tax_inclusive=store.is_tax_inclusive,
+        permissions=_resolve_permissions(member),
     )

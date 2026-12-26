@@ -182,7 +182,7 @@ describe("PosCheckoutPage tax calculation", () => {
     expect(screen.queryByText("Verify Payment")).not.toBeInTheDocument();
   });
 
-  it("voids unpaid invoice and preserves cart when closing QR modal", async () => {
+  it("cancels unpaid draft invoice and preserves cart when closing QR modal", async () => {
     mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
       if (path.includes("/products")) {
         return Promise.resolve([
@@ -236,7 +236,7 @@ describe("PosCheckoutPage tax calculation", () => {
           created_at: "2026-12-01T00:00:00Z",
         });
       }
-      if (path.endsWith("/invoices/inv-qr-1/void") && opts?.method === "POST") {
+      if (path.endsWith("/invoices/inv-qr-1/cancel-draft") && opts?.method === "POST") {
         return Promise.resolve({ id: "inv-qr-1", status: "cancelled" });
       }
       return Promise.resolve({});
@@ -251,7 +251,7 @@ describe("PosCheckoutPage tax calculation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel payment" }));
 
     await waitFor(() => {
-      expect(mockApiFetch).toHaveBeenCalledWith("/stores/store-1/invoices/inv-qr-1/void", {
+      expect(mockApiFetch).toHaveBeenCalledWith("/stores/store-1/invoices/inv-qr-1/cancel-draft", {
         method: "POST",
       });
       expect(screen.queryByText("Verify Payment")).not.toBeInTheDocument();
@@ -298,7 +298,7 @@ describe("PosCheckoutPage tax calculation", () => {
     expect(screen.getAllByText("NPR 1130.00").length).toBeGreaterThanOrEqual(2);
   });
 
-  it("voids invoice and preserves cart when cash auto-verify fails", async () => {
+  it("cancels draft invoice and preserves cart when cash auto-verify fails", async () => {
     mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
       if (path.includes("/products")) {
         return Promise.resolve([
@@ -355,7 +355,7 @@ describe("PosCheckoutPage tax calculation", () => {
       if (path.endsWith("/payments/verify")) {
         return Promise.reject(new Error("Insufficient stock for 'Organic Tea' during checkout"));
       }
-      if (path.endsWith("/invoices/inv-cash-fail/void") && opts?.method === "POST") {
+      if (path.endsWith("/invoices/inv-cash-fail/cancel-draft") && opts?.method === "POST") {
         return Promise.resolve({ id: "inv-cash-fail", status: "cancelled" });
       }
       return Promise.resolve({});
@@ -366,7 +366,7 @@ describe("PosCheckoutPage tax calculation", () => {
     fireEvent.click(screen.getByRole("button", { name: /Checkout & Pay/i }));
 
     await screen.findByText(/Insufficient stock for 'Organic Tea'/i);
-    expect(mockApiFetch).toHaveBeenCalledWith("/stores/store-1/invoices/inv-cash-fail/void", {
+    expect(mockApiFetch).toHaveBeenCalledWith("/stores/store-1/invoices/inv-cash-fail/cancel-draft", {
       method: "POST",
     });
     expect(screen.getByText(/Cart 1 \(1\)/)).toBeInTheDocument();

@@ -1,6 +1,6 @@
 import { Ban, Edit3, Printer, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { apiFetch, Invoice } from "../api/client";
+import { apiFetch, hasPermission, Invoice } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
 interface ParsedCustomItem {
@@ -63,6 +63,8 @@ export function OrdersHistoryPage() {
   }, [loadOrders]);
 
   if (!activeStore) return null;
+
+  const canManageOrders = hasPermission(activeStore, "orders:manage");
 
   const filtered = invoices.filter((inv) => {
     if (filterStatus !== "all" && inv.status !== filterStatus) return false;
@@ -209,7 +211,7 @@ export function OrdersHistoryPage() {
                       >
                         <Printer size={13} />
                       </button>
-                      {inv.status !== "cancelled" && inv.status !== "refunded" && (
+                      {canManageOrders && inv.status !== "cancelled" && inv.status !== "refunded" && (
                         <>
                           <button
                             className="btn btn-secondary"

@@ -162,7 +162,7 @@ export function PosCheckoutPage() {
           );
           return { finalizedInvoice: verified.invoice, pending: null };
         } catch (err) {
-          await apiFetch(`/stores/${storeId}/invoices/${invoice.id}/void`, { method: "POST" }).catch(() => {});
+          await apiFetch(`/stores/${storeId}/invoices/${invoice.id}/cancel-draft`, { method: "POST" }).catch(() => {});
           void queryClient.invalidateQueries({ queryKey: ["invoices", storeId] });
           void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
           throw err;
@@ -205,7 +205,7 @@ export function PosCheckoutPage() {
 
   const cancelPaymentMutation = useMutation({
     mutationFn: async (invoiceId: string) =>
-      apiFetch<Invoice>(`/stores/${storeId}/invoices/${invoiceId}/void`, { method: "POST" }),
+      apiFetch<Invoice>(`/stores/${storeId}/invoices/${invoiceId}/cancel-draft`, { method: "POST" }),
     onSuccess: () => {
       setActivePayment(null);
       setErrorMsg(null);

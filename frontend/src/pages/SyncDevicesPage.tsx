@@ -1,6 +1,6 @@
 import { Bell, Laptop, Plus, RefreshCw, Smartphone, Wifi } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { apiFetch, NotificationPreferences, RegisteredDevice } from "../api/client";
+import { apiFetch, hasPermission, NotificationPreferences, RegisteredDevice } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
 export function SyncDevicesPage() {
@@ -40,6 +40,8 @@ export function SyncDevicesPage() {
   }, [loadAll]);
 
   if (!activeStore) return null;
+
+  const canManageDevices = hasPermission(activeStore, "devices:manage");
 
   const handleAddDevice = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -112,30 +114,36 @@ export function SyncDevicesPage() {
 
       <div className="card" style={{ padding: 18 }}>
         <h3 style={{ marginTop: 0 }}>Device Management</h3>
-        <form style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 16 }} onSubmit={handleAddDevice}>
-          <input
-            className="input"
-            style={{ flex: "1 1 200px" }}
-            placeholder="Device Name (e.g., Counter Terminal 1)"
-            value={deviceName}
-            onChange={(e) => setDeviceName(e.target.value)}
-            required
-          />
-          <select className="select" style={{ width: 150 }} value={deviceType} onChange={(e) => setDeviceType(e.target.value as typeof deviceType)}>
-            <option value="pos_terminal">POS Terminal</option>
-            <option value="desktop">Desktop</option>
-            <option value="tablet">Tablet</option>
-            <option value="mobile">Mobile</option>
-          </select>
-          <select className="select" style={{ width: 140 }} value={syncMode} onChange={(e) => setSyncMode(e.target.value as typeof syncMode)}>
-            <option value="cloud">Cloud Sync</option>
-            <option value="lan">LAN Sync</option>
-            <option value="offline">Offline Local</option>
-          </select>
-          <button className="btn btn-primary" type="submit">
-            <Plus size={15} /> Register Device
-          </button>
-        </form>
+        {canManageDevices ? (
+          <form style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 16 }} onSubmit={handleAddDevice}>
+            <input
+              className="input"
+              style={{ flex: "1 1 200px" }}
+              placeholder="Device Name (e.g., Counter Terminal 1)"
+              value={deviceName}
+              onChange={(e) => setDeviceName(e.target.value)}
+              required
+            />
+            <select className="select" style={{ width: 150 }} value={deviceType} onChange={(e) => setDeviceType(e.target.value as typeof deviceType)}>
+              <option value="pos_terminal">POS Terminal</option>
+              <option value="desktop">Desktop</option>
+              <option value="tablet">Tablet</option>
+              <option value="mobile">Mobile</option>
+            </select>
+            <select className="select" style={{ width: 140 }} value={syncMode} onChange={(e) => setSyncMode(e.target.value as typeof syncMode)}>
+              <option value="cloud">Cloud Sync</option>
+              <option value="lan">LAN Sync</option>
+              <option value="offline">Offline Local</option>
+            </select>
+            <button className="btn btn-primary" type="submit">
+              <Plus size={15} /> Register Device
+            </button>
+          </form>
+        ) : (
+          <div style={{ fontSize: 13, color: "var(--text-muted)", marginBottom: 12 }}>
+            Only store owners can register or sync devices.
+          </div>
+        )}
 
         {devices.length === 0 ? (
           <div style={{ fontSize: 13, color: "var(--text-muted)" }}>No devices registered yet.</div>
@@ -162,17 +170,19 @@ export function SyncDevicesPage() {
                   </div>
                 </div>
               </div>
-              <div style={{ display: "flex", gap: 6 }}>
-                <button className="btn btn-secondary" style={{ fontSize: 12, padding: "6px 10px" }} onClick={() => handleSync(d.id, "cloud")}>
-                  Cloud Sync
-                </button>
-                <button className="btn btn-secondary" style={{ fontSize: 12, padding: "6px 10px" }} onClick={() => handleSync(d.id, "lan")}>
-                  LAN Sync
-                </button>
-                <button className="btn btn-primary" style={{ fontSize: 12, padding: "6px 10px" }} onClick={() => handleSync(d.id)}>
-                  <RefreshCw size={13} /> Sync Now
-                </button>
-              </div>
+              {canManageDevices && (
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button className="btn btn-secondary" style={{ fontSize: 12, padding: "6px 10px" }} onClick={() => handleSync(d.id, "cloud")}>
+                    Cloud Sync
+                  </button>
+                  <button className="btn btn-secondary" style={{ fontSize: 12, padding: "6px 10px" }} onClick={() => handleSync(d.id, "lan")}>
+                    LAN Sync
+                  </button>
+                  <button className="btn btn-primary" style={{ fontSize: 12, padding: "6px 10px" }} onClick={() => handleSync(d.id)}>
+                    <RefreshCw size={13} /> Sync Now
+                  </button>
+                </div>
+              )}
             </div>
           ))
         )}

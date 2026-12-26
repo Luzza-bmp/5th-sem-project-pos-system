@@ -115,3 +115,57 @@ def test_patch_store_validation_errors(client):
             client.patch(f"/api/v1/stores/{store_id}", json={"currency_code": bad_currency}, headers=headers).status_code
             == 422
         )
+
+
+def test_members_salary_visibility_and_invite_accept_permissions_summary(client):
+    owner_headers, store = _setup_owner_store(client)
+    store_id = store["id"]
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "cashier@store.np", "full_name": "Store Cashier", "password": "Password123!"},
+    )
+    assert reg.status_code == 201
+    cashier_headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    invite_res = client.post(
+        f"/api/v1/stores/{store_id}/invites",
+        json={"email": "cashier@store.np", "role": "cashier"},
+        headers=owner_headers,
+    )
+    assert invite_res.status_code == 201
+
+    accept_res = client.post(
+        "/api/v1/stores/invites/accept",
+        json={"token": invite_res.json()["invite_token"]},
+        headers=cashier_headers,
+    )
+    assert accept_res.status_code == 200
+    accepted_summary = accept_res.json()
+    assert accepted_summary["role"] == "cashier"
+    assert len(accepted_summary["permissions"]) > 0
+
+    stores_res = client.get("/api/v1/stores", headers=cashier_headers)
+    assert stores_res.status_code == 200
+    assert accepted_summary["permissions"] == stores_res.json()[0]["permissions"]
+
+    owner_members = client.get(f"/api/v1/stores/{store_id}/members", headers=owner_headers)
+    assert owner_members.status_code == 200
+    cashier_member = next(m for m in owner_members.json() if m["email"] == "cashier@store.np")
+    patch_res = client.patch(
+        f"/api/v1/stores/{store_id}/members/{cashier_member['id']}",
+        json={"role": "cashier", "is_active": True, "salary_amount": "18500.00", "salary_cycle": "monthly"},
+        headers=owner_headers,
+    )
+    assert patch_res.status_code == 200
+
+    owner_after = client.get(f"/api/v1/stores/{store_id}/members", headers=owner_headers).json()
+    owner_cashier_row = next(m for m in owner_after if m["email"] == "cashier@store.np")
+    assert float(owner_cashier_row["salary_amount"]) == 18500.0
+    assert owner_cashier_row["salary_cycle"] == "monthly"
+
+    cashier_view = client.get(f"/api/v1/stores/{store_id}/members", headers=cashier_headers)
+    assert cashier_view.status_code == 200
+    for row in cashier_view.json():
+        assert row["salary_amount"] is None
+        assert row["salary_cycle"] is None
