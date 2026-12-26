@@ -132,7 +132,7 @@ def list_devices(
 @router.post("/devices", response_model=DeviceOut, status_code=status.HTTP_201_CREATED)
 def register_device(
     payload: DeviceCreateRequest,
-    ctx: StoreContext = Depends(require_permission("pos:checkout")),
+    ctx: StoreContext = Depends(require_permission("devices:manage")),
     db: Session = Depends(get_db),
 ):
     device = RegisteredDevice(
@@ -153,7 +153,7 @@ def register_device(
 def sync_device(
     device_id: uuid.UUID,
     sync_mode: Literal["cloud", "lan", "offline"] | None = Query(default=None),
-    ctx: StoreContext = Depends(require_permission("pos:checkout")),
+    ctx: StoreContext = Depends(require_permission("devices:manage")),
     db: Session = Depends(get_db),
 ):
     device = db.query(RegisteredDevice).filter(RegisteredDevice.id == device_id, RegisteredDevice.store_id == ctx.store.id).first()

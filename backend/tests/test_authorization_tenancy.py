@@ -1,4 +1,4 @@
-from app.dependencies import ROLE_PERMISSIONS
+from app.dependencies import ALL_PERMISSIONS, ROLE_PERMISSIONS
 
 
 def _register_and_token(client, email: str, name: str) -> str:
@@ -994,3 +994,95 @@ def test_audit_read_permission_roles_and_custom_grant(client):
     assert client.get(f"/api/v1/stores/{store_id}/audit", headers={"Authorization": f"Bearer {cashier_token}"}).status_code == 403
 
 
+def test_devices_manage_is_owner_only(client):
+    store, owner_token, manager_token, cashier_token, manager_member, cashier_member = _setup_roles_store(client, "h04")
+    store_id = store["id"]
+
+    # Owner registers and syncs a device
+    created = client.post(
+        f"/api/v1/stores/{store_id}/devices",
+        json={"device_name": "Main Counter", "device_type": "pos_terminal", "sync_mode": "cloud"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert created.status_code == 201
+    device_id = created.json()["id"]
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/devices/{device_id}/sync",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        ).status_code
+        == 200
+    )
+
+    # Manager and Cashier can list devices (reports:read), but cannot register or sync
+    for token in (manager_token, cashier_token):
+        assert client.get(f"/api/v1/stores/{store_id}/devices", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+        assert (
+            client.post(
+                f"/api/v1/stores/{store_id}/devices",
+                json={"device_name": "Rogue POS", "device_type": "pos_terminal", "sync_mode": "cloud"},
+                headers={"Authorization": f"Bearer {token}"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                f"/api/v1/stores/{store_id}/devices/{device_id}/sync",
+                headers={"Authorization": f"Bearer {token}"},
+            ).status_code
+            == 403
+        )
+
+    # Attempting to grant owner-only devices:manage to manager or cashier is rejected/stripped
+    for member, role in [(manager_member, "manager"), (cashier_member, "cashier")]:
+        res = client.patch(
+            f"/api/v1/stores/{store_id}/members/{member['id']}",
+            json={"role": role, "is_active": True, "custom_permissions": ["devices:manage"]},
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+        assert res.status_code in (200, 400, 422)
+        if res.status_code == 200:
+            assert "devices:manage" not in res.json()["custom_permissions"]
+
+    for token in (manager_token, cashier_token):
+        assert (
+            client.post(
+                f"/api/v1/stores/{store_id}/devices",
+                json={"device_name": "Escalated POS", "device_type": "pos_terminal", "sync_mode": "cloud"},
+                headers={"Authorization": f"Bearer {token}"},
+            ).status_code
+            == 403
+        )
+
+
+def test_all_role_permissions_are_enforced_on_routes():
+    from app.main import app
+
+    enforced: set[str] = set()
+
+    def _walk_routes(routes):
+        for r in routes:
+            if hasattr(r, "original_router"):
+                yield from _walk_routes(r.original_router.routes)
+            elif hasattr(r, "routes"):
+                yield from _walk_routes(r.routes)
+            elif hasattr(r, "dependant"):
+                yield r
+
+    def _collect(dependant):
+        call = getattr(dependant, "call", None)
+        if call is not None and getattr(call, "__closure__", None):
+            for cell in call.__closure__:
+                val = cell.cell_contents
+                if isinstance(val, str) and val in ALL_PERMISSIONS:
+                    enforced.add(val)
+        for sub in getattr(dependant, "dependencies", []) or []:
+            _collect(sub)
+
+    for route in _walk_routes(app.routes):
+        dependant = getattr(route, "dependant", None)
+        if dependant is not None:
+            _collect(dependant)
+
+    missing = ALL_PERMISSIONS - enforced
+    assert missing == set(), f"Unenforced permissions in ROLE_PERMISSIONS: {sorted(missing)}"
