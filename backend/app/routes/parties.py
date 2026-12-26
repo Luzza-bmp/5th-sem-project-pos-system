@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -14,6 +14,13 @@ from app.schemas.common import require_non_blank, require_non_blank_optional
 from app.services.audit_service import log_audit
 
 router = APIRouter(prefix="/stores/{store_id}/parties", tags=["Customers & Suppliers"])
+
+NON_NULLABLE_PARTY_UPDATE_FIELDS = (
+    "name",
+    "opening_balance",
+    "receivable_balance",
+    "payable_balance",
+)
 
 
 class PartyCreateRequest(BaseModel):
@@ -47,6 +54,17 @@ class PartyUpdateRequest(BaseModel):
     @classmethod
     def validate_name(cls, value: str | None) -> str | None:
         return require_non_blank_optional(value, min_length=1, field_label="name")
+
+    @model_validator(mode="after")
+    def reject_explicit_nulls(self) -> "PartyUpdateRequest":
+        null_fields = [
+            field
+            for field in NON_NULLABLE_PARTY_UPDATE_FIELDS
+            if field in self.model_fields_set and getattr(self, field) is None
+        ]
+        if null_fields:
+            raise ValueError(f"Fields cannot be null: {', '.join(null_fields)}")
+        return self
 
 
 class PartyOut(BaseModel):

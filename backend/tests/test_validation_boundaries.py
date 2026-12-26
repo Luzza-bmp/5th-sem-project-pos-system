@@ -13,6 +13,58 @@ def _register_and_create_store(client, email: str = "boundary@pasaley.np", store
     return headers, store.json()["id"]
 
 
+def test_h06_patch_party_rejects_explicit_null_for_non_nullable_fields_and_allows_nullable(client):
+    headers, store_id = _register_and_create_store(client, email="h06@pasaley.np")
+    create_res = client.post(
+        f"/api/v1/stores/{store_id}/parties",
+        headers=headers,
+        json={
+            "party_type": "customer",
+            "name": "Himalayan Traders",
+            "phone": "9800000001",
+            "email": "himalayan@example.com",
+            "address": "Kathmandu",
+            "notes": "VIP",
+            "opening_balance": "100.00",
+            "receivable_balance": "250.00",
+            "payable_balance": "0.00",
+        },
+    )
+    assert create_res.status_code == 201
+    party_id = create_res.json()["id"]
+
+    # Non-nullable fields must return 422 on explicit null
+    for field in ("name", "opening_balance", "receivable_balance", "payable_balance"):
+        res = client.patch(
+            f"/api/v1/stores/{store_id}/parties/{party_id}",
+            headers=headers,
+            json={field: None},
+        )
+        assert res.status_code == 422, f"Expected 422 when {field}=null, got {res.status_code}"
+
+    # Nullable fields can be cleared via explicit null, and name is stripped
+    clear_res = client.patch(
+        f"/api/v1/stores/{store_id}/parties/{party_id}",
+        headers=headers,
+        json={
+            "name": "  Updated Traders  ",
+            "phone": None,
+            "email": None,
+            "address": None,
+            "notes": None,
+        },
+    )
+    assert clear_res.status_code == 200
+    body = clear_res.json()
+    assert body["name"] == "Updated Traders"
+    assert body["phone"] is None
+    assert body["email"] is None
+    assert body["address"] is None
+    assert body["notes"] is None
+    assert Decimal(body["opening_balance"]) == Decimal("100.00")
+    assert Decimal(body["receivable_balance"]) == Decimal("250.00")
+
+
 def test_m07_store_and_member_validation_boundaries(client):
     headers, store_id = _register_and_create_store(client, email="m07store@pasaley.np")
 
