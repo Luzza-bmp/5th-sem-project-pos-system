@@ -6,14 +6,23 @@ import { StaffSettingsPage } from "./StaffSettingsPage";
 const mockApiFetch = vi.fn();
 const mockRefreshSession = vi.fn();
 
-const mockActiveStore = {
+const defaultActiveStore: {
+  store_id: string;
+  store_name: string;
+  role: "owner" | "manager" | "cashier";
+  currency_code: string;
+  theme_color: string;
+  permissions: string[];
+} = {
   store_id: "store-1",
   store_name: "Test Store",
-  role: "owner" as const,
+  role: "owner",
   currency_code: "NPR",
   theme_color: "#D81B60",
   permissions: ["staff:manage", "staff:invite", "reports:read"],
 };
+
+let mockActiveStore = { ...defaultActiveStore };
 
 const mockUser = {
   id: "user-owner",
@@ -98,6 +107,7 @@ describe("StaffSettingsPage", () => {
   beforeEach(() => {
     mockApiFetch.mockReset();
     mockRefreshSession.mockReset();
+    mockActiveStore = { ...defaultActiveStore };
   });
 
   afterEach(() => {
@@ -370,5 +380,29 @@ describe("StaffSettingsPage", () => {
 
     const errBanner = await screen.findByText("Role update rejected");
     expect(errBanner.closest(".modal-card")).not.toBeNull();
+  });
+
+  it("hides Salary column for non-owners without staff:manage even when salary fields are null", async () => {
+    mockActiveStore = {
+      ...defaultActiveStore,
+      role: "cashier",
+      permissions: ["reports:read"],
+    };
+
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/stores/store-1/members" && !options?.method) {
+        return Promise.resolve([
+          { ...sampleMembers[0], salary_amount: null, salary_cycle: null },
+          { ...sampleMembers[1], salary_amount: null, salary_cycle: null },
+        ]);
+      }
+      return Promise.resolve([]);
+    });
+
+    renderStaffSettings();
+
+    await screen.findByText("Store Manager");
+    expect(screen.queryByRole("columnheader", { name: "Salary" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/0\.00 \/ monthly/)).not.toBeInTheDocument();
   });
 });

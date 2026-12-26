@@ -101,6 +101,7 @@ export function StaffSettingsPage() {
   const queryClient = useQueryClient();
   const storeId = activeStore?.store_id ?? "";
   const isOwner = activeStore?.role === "owner";
+  const canManageStaff = Boolean(isOwner || activeStore?.permissions?.includes("staff:manage"));
 
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<"cashier" | "manager">("cashier");
@@ -272,7 +273,7 @@ export function StaffSettingsPage() {
             <tr>
               <th>Staff Member</th>
               <th>Role</th>
-              <th>Salary</th>
+              {canManageStaff && <th>Salary</th>}
               <th>Permissions</th>
               <th>Status</th>
               {isOwner && <th>Action</th>}
@@ -288,9 +289,13 @@ export function StaffSettingsPage() {
                 <td>
                   <span className="badge badge-neutral">{m.role}</span>
                 </td>
-                <td style={{ fontWeight: 600 }}>
-                  {activeStore?.currency_code} {Number(m.salary_amount || 0).toFixed(2)} / {m.salary_cycle || "monthly"}
-                </td>
+                {canManageStaff && (
+                  <td style={{ fontWeight: 600 }}>
+                    {m.salary_amount != null
+                      ? `${activeStore?.currency_code} ${Number(m.salary_amount).toFixed(2)} / ${m.salary_cycle || "monthly"}`
+                      : "—"}
+                  </td>
+                )}
                 <td style={{ fontSize: 12, color: "var(--text-muted)" }}>
                   {m.permissions?.length ?? 0} granted
                 </td>

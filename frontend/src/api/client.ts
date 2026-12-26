@@ -165,8 +165,8 @@ export interface StoreMember {
   is_active: boolean;
   permissions?: string[];
   custom_permissions?: string[];
-  salary_amount?: string;
-  salary_cycle?: string;
+  salary_amount?: string | null;
+  salary_cycle?: string | null;
   created_at: string;
 }
 

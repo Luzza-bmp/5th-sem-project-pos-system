@@ -217,6 +217,9 @@ def list_store_members(
     if ctx.membership.role not in ("owner", "manager"):
         query = query.filter(StockMember.is_active.is_(True))
     rows = query.order_by(StockMember.created_at.asc()).all()
+    can_view_salary = "staff:manage" in resolve_member_permissions(
+        ctx.membership.role, ctx.membership.custom_permissions_json
+    )
     return [
         MemberOut(
             id=member.id,
@@ -227,8 +230,8 @@ def list_store_members(
             is_active=member.is_active,
             permissions=_resolve_permissions(member),
             custom_permissions=_parse_custom_permissions(member),
-            salary_amount=member.salary_amount,
-            salary_cycle=member.salary_cycle,
+            salary_amount=member.salary_amount if can_view_salary else None,
+            salary_cycle=member.salary_cycle if can_view_salary else None,
             created_at=member.created_at,
         )
         for member, user in rows
@@ -421,19 +424,20 @@ def accept_invite(
             _ensure_other_active_owner(db, invite.store_id, existing_member.id)
         existing_member.role = invite.role
         existing_member.is_active = True
+        member = existing_member
     else:
-        db.add(
-            StockMember(
-                user_id=user.id,
-                store_id=invite.store_id,
-                role=invite.role,
-                is_active=True,
-            )
+        member = StockMember(
+            user_id=user.id,
+            store_id=invite.store_id,
+            role=invite.role,
+            is_active=True,
         )
+        db.add(member)
 
     db.flush()
     invite.accepted_at = datetime.now(timezone.utc)
     db.commit()
+    db.refresh(member)
 
     store = db.get(Store, invite.store_id)
     assert store is not None
@@ -442,7 +446,7 @@ def accept_invite(
         store_name=store.name,
         theme_color=store.theme_color,
         currency_code=store.currency_code,
-        role=invite.role,
+        role=member.role,
         workspace_type=store.workspace_type,
         setup_completed=store.setup_completed,
         store_photo_url=store.store_photo_url,
@@ -451,4 +455,5 @@ def accept_invite(
         business_category=store.business_category,
         tax_rate=store.tax_rate,
         is_tax_inclusive=store.is_tax_inclusive,
+        permissions=_resolve_permissions(member),
     )
