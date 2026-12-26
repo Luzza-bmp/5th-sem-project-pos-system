@@ -7,6 +7,8 @@ from decimal import Decimal
 
 import httpx
 from fastapi import HTTPException, status
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -37,6 +39,11 @@ def initiate_payment(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Invoice is already paid")
     if invoice.status == "cancelled":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Invoice is cancelled")
+    if invoice.status not in {"draft", "pending", "pending_payment"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Invoice in status '{invoice.status}' cannot initiate payment",
+        )
 
     provider_ref = f"{payload.provider.upper()}-{uuid.uuid4().hex[:12].upper()}"
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=15)
@@ -64,9 +71,34 @@ def initiate_payment(
         qr_payload=qr_payload,
         expires_at=expires_at,
     )
-    invoice.status = "pending_payment"
-    db.add(payment)
-    db.commit()
+    is_postgres = db.bind is not None and db.bind.dialect.name == "postgresql"
+    try:
+        db.add(payment)
+        db.flush()
+        if is_postgres:
+            # Transition invoice status via SECURITY DEFINER so cashiers do not need broad UPDATE RLS on invoices.
+            db.execute(
+                text("SELECT public.mark_invoice_pending_payment(:store_id, :invoice_id)"),
+                {"store_id": store_id, "invoice_id": invoice.id},
+            )
+            db.expire(invoice, ["status", "updated_at"])
+        else:
+            invoice.status = "pending_payment"
+        db.commit()
+    except DBAPIError as exc:
+        db.rollback()
+        sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+        if sqlstate == "42501":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for invoice payment initiation") from exc
+        if sqlstate == "P0002":
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found") from exc
+        if sqlstate == "P0001":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Invoice cannot transition to pending_payment") from exc
+        raise
+    except Exception:
+        db.rollback()
+        raise
+
     db.refresh(payment)
     return payment
 

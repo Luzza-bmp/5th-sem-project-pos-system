@@ -722,3 +722,207 @@ def test_revoked_tokens_rls_user_isolation(pg_conn):
         ).rowcount
         == 0
     )
+
+
+def test_rls_mark_invoice_pending_payment_cashier_and_restrictions(pg_conn):
+    from app.security import hash_token
+
+    owner_a, store_a, _, _ = _provision_tenant(pg_conn, "pay-init-owner-a")
+    owner_b, store_b, _, _ = _provision_tenant(pg_conn, "pay-init-owner-b")
+    cashier_id, _, _, cashier_email = _provision_tenant(pg_conn, "pay-init-cashier")
+    manager_id, _, _, manager_email = _provision_tenant(pg_conn, "pay-init-mgr")
+    inactive_id, _, _, inactive_email = _provision_tenant(pg_conn, "pay-init-inactive")
+
+    for uid, email, role, member_status in (
+        (cashier_id, cashier_email, "cashier", "active"),
+        (manager_id, manager_email, "manager", "active"),
+        (inactive_id, inactive_email, "cashier", "inactive"),
+    ):
+        _set_rls_user(pg_conn, owner_a)
+        pg_conn.execute(
+            text(
+                """
+                INSERT INTO public.invites (id, store_id, email, role, token_hash, created_by_user_id, expires_at)
+                VALUES (:id, :store_id, :email, :role, :token_hash, :created_by, :expires_at)
+                """
+            ),
+            {
+                "id": uuid.uuid4(),
+                "store_id": store_a,
+                "email": email,
+                "role": role,
+                "token_hash": hash_token(uuid.uuid4().hex),
+                "created_by": owner_a,
+                "expires_at": datetime.now(timezone.utc) + timedelta(days=1),
+            },
+        )
+        _set_rls_user(pg_conn, uid)
+        pg_conn.execute(
+            text(
+                """
+                INSERT INTO public.members (id, user_id, store_id, role, status)
+                VALUES (:id, :user_id, :store_id, :role, :status)
+                """
+            ),
+            {
+                "id": uuid.uuid4(),
+                "user_id": uid,
+                "store_id": store_a,
+                "role": role,
+                "status": member_status,
+            },
+        )
+
+    # Seed draft invoices in Store A and Store B
+    _set_rls_user(pg_conn, owner_a)
+    inv_a = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.invoices (
+                id, store_id, cashier_user_id, invoice_number,
+                subtotal, discount, tax_rate, tax_amount, is_tax_inclusive, total, status
+            )
+            VALUES (
+                :id, :store_id, :uid, :num,
+                100.00, 10.00, 0.00, 0.00, false, 90.00, 'draft'
+            )
+            """
+        ),
+        {"id": inv_a, "store_id": store_a, "uid": cashier_id, "num": f"INV-{uuid.uuid4().hex[:6]}"},
+    )
+
+    _set_rls_user(pg_conn, owner_b)
+    inv_b = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.invoices (
+                id, store_id, cashier_user_id, invoice_number,
+                subtotal, discount, tax_rate, tax_amount, is_tax_inclusive, total, status
+            )
+            VALUES (
+                :id, :store_id, :uid, :num,
+                200.00, 0.00, 0.00, 0.00, false, 200.00, 'draft'
+            )
+            """
+        ),
+        {"id": inv_b, "store_id": store_b, "uid": owner_b, "num": f"INV-{uuid.uuid4().hex[:6]}"},
+    )
+
+    # 1. Unauthenticated context cannot call mark_invoice_pending_payment
+    _set_rls_user(pg_conn, None)
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text("SELECT public.mark_invoice_pending_payment(:sid, :iid)"),
+                {"sid": store_a, "iid": inv_a},
+            )
+
+    # 2. Inactive store member cannot call mark_invoice_pending_payment
+    _set_rls_user(pg_conn, inactive_id)
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text("SELECT public.mark_invoice_pending_payment(:sid, :iid)"),
+                {"sid": store_a, "iid": inv_a},
+            )
+
+    # 3. Cross-store owner (Store B) cannot transition Store A invoice
+    _set_rls_user(pg_conn, owner_b)
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text("SELECT public.mark_invoice_pending_payment(:sid, :iid)"),
+                {"sid": store_a, "iid": inv_a},
+            )
+
+    # 4. Cashier in Store A cannot update another store's invoice or directly alter totals/discounts
+    _set_rls_user(pg_conn, cashier_id)
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text("SELECT public.mark_invoice_pending_payment(:sid, :iid)"),
+                {"sid": store_a, "iid": inv_b},
+            )
+
+    direct_upd = pg_conn.execute(
+        text("UPDATE public.invoices SET discount = 50.00, total = 50.00 WHERE id = :iid"),
+        {"iid": inv_a},
+    )
+    assert direct_upd.rowcount == 0
+
+    # 5. Failed initiation inside a transaction rolls back invoice status cleanly
+    with pytest.raises(Exception):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text("SELECT public.mark_invoice_pending_payment(:sid, :iid)"),
+                {"sid": store_a, "iid": inv_a},
+            )
+            # Trigger check constraint violation on payments (negative amount)
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.payments (id, store_id, invoice_id, amount, payment_method, status)
+                    VALUES (:id, :sid, :iid, -10.00, 'khalti_test', 'initiated')
+                    """
+                ),
+                {"id": uuid.uuid4(), "sid": store_a, "iid": inv_a},
+            )
+    assert (
+        pg_conn.execute(text("SELECT status FROM public.invoices WHERE id = :iid"), {"iid": inv_a}).scalar()
+        == "draft"
+    )
+
+    # 6. Active cashier can legitimately initiate payment & mark invoice pending_payment without altering amounts
+    pg_conn.execute(
+        text("SELECT public.mark_invoice_pending_payment(:sid, :iid)"),
+        {"sid": store_a, "iid": inv_a},
+    )
+    row = pg_conn.execute(
+        text("SELECT status, subtotal, discount, tax_amount, total FROM public.invoices WHERE id = :iid"),
+        {"iid": inv_a},
+    ).one()
+    assert row.status == "pending_payment"
+    assert float(row.subtotal) == 100.00
+    assert float(row.discount) == 10.00
+    assert float(row.tax_amount) == 0.00
+    assert float(row.total) == 90.00
+
+    # 7. Manager & owner retain direct UPDATE rights via invoices_update_managers and can use the function
+    _set_rls_user(pg_conn, manager_id)
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.invoices SET status = 'pending' WHERE id = :iid"),
+            {"iid": inv_a},
+        ).rowcount
+        == 1
+    )
+    pg_conn.execute(
+        text("SELECT public.mark_invoice_pending_payment(:sid, :iid)"),
+        {"sid": store_a, "iid": inv_a},
+    )
+    assert (
+        pg_conn.execute(text("SELECT status FROM public.invoices WHERE id = :iid"), {"iid": inv_a}).scalar()
+        == "pending_payment"
+    )
+
+    # 8. Invalid status transitions (paid, cancelled, refunded) are rejected
+    _set_rls_user(pg_conn, owner_a)
+    for terminal_status in ("paid", "cancelled", "refunded"):
+        pg_conn.execute(
+            text("UPDATE public.invoices SET status = :st WHERE id = :iid"),
+            {"st": terminal_status, "iid": inv_a},
+        )
+        _set_rls_user(pg_conn, cashier_id)
+        with pytest.raises(ProgrammingError):
+            with pg_conn.begin_nested():
+                pg_conn.execute(
+                    text("SELECT public.mark_invoice_pending_payment(:sid, :iid)"),
+                    {"sid": store_a, "iid": inv_a},
+                )
+        _set_rls_user(pg_conn, owner_a)
+        assert (
+            pg_conn.execute(text("SELECT status FROM public.invoices WHERE id = :iid"), {"iid": inv_a}).scalar()
+            == terminal_status
+        )

@@ -188,3 +188,165 @@ def test_cash_initiate_has_no_qr_and_cancelled_invoice_cannot_be_verified(client
 
     db_payment = db_session.query(Payment).filter(Payment.provider_ref == qr_pay["provider_ref"]).one()
     assert db_payment.status != "verified"
+
+
+def test_cashier_manager_owner_payment_initiation_and_cross_store_or_refunded_rejected(client, db_session):
+    import uuid
+    from app.models.invoice import Invoice
+
+    owner_a = client.post(
+        "/api/v1/auth/register",
+        json={"email": "ownera-pay@shop.np", "full_name": "Owner A", "password": "Password123!"},
+    ).json()["access_token"]
+    owner_b = client.post(
+        "/api/v1/auth/register",
+        json={"email": "ownerb-pay@shop.np", "full_name": "Owner B", "password": "Password123!"},
+    ).json()["access_token"]
+    cashier_a = client.post(
+        "/api/v1/auth/register",
+        json={"email": "cashiera-pay@shop.np", "full_name": "Cashier A", "password": "Password123!"},
+    ).json()["access_token"]
+    manager_a = client.post(
+        "/api/v1/auth/register",
+        json={"email": "managera-pay@shop.np", "full_name": "Manager A", "password": "Password123!"},
+    ).json()["access_token"]
+
+    store_a = client.post(
+        "/api/v1/stores",
+        json={"name": "Store A"},
+        headers={"Authorization": f"Bearer {owner_a}"},
+    ).json()
+    store_b = client.post(
+        "/api/v1/stores",
+        json={"name": "Store B"},
+        headers={"Authorization": f"Bearer {owner_b}"},
+    ).json()
+
+    for email, role, token in (
+        ("cashiera-pay@shop.np", "cashier", cashier_a),
+        ("managera-pay@shop.np", "manager", manager_a),
+    ):
+        invite = client.post(
+            f"/api/v1/stores/{store_a['id']}/invites",
+            json={"email": email, "role": role},
+            headers={"Authorization": f"Bearer {owner_a}"},
+        ).json()
+        assert (
+            client.post(
+                "/api/v1/stores/invites/accept",
+                json={"token": invite["invite_token"]},
+                headers={"Authorization": f"Bearer {token}"},
+            ).status_code
+            == 200
+        )
+
+    prod_a = client.post(
+        f"/api/v1/stores/{store_a['id']}/products",
+        json={"name": "Tea", "unit_price": "50.00", "stock_qty": 20},
+        headers={"Authorization": f"Bearer {owner_a}"},
+    ).json()
+    prod_b = client.post(
+        f"/api/v1/stores/{store_b['id']}/products",
+        json={"name": "Coffee", "unit_price": "80.00", "stock_qty": 10},
+        headers={"Authorization": f"Bearer {owner_b}"},
+    ).json()
+
+    # Cashier creates draft invoice and initiates Khalti payment
+    inv_cashier = client.post(
+        f"/api/v1/stores/{store_a['id']}/invoices",
+        json={"items": [{"product_id": prod_a["id"], "qty": 2}]},
+        headers={"Authorization": f"Bearer {cashier_a}"},
+    ).json()
+    assert inv_cashier["status"] == "draft"
+
+    pay_cashier = client.post(
+        f"/api/v1/stores/{store_a['id']}/payments/initiate",
+        json={"invoice_id": inv_cashier["id"], "provider": "khalti_test"},
+        headers={"Authorization": f"Bearer {cashier_a}"},
+    )
+    assert pay_cashier.status_code == 201
+    fetched = client.get(
+        f"/api/v1/stores/{store_a['id']}/invoices/{inv_cashier['id']}",
+        headers={"Authorization": f"Bearer {cashier_a}"},
+    ).json()
+    assert fetched["status"] == "pending_payment"
+    assert fetched["total"] == "100.00"
+
+    # Cross-store initiation attempts fail
+    inv_b = client.post(
+        f"/api/v1/stores/{store_b['id']}/invoices",
+        json={"items": [{"product_id": prod_b["id"], "qty": 1}]},
+        headers={"Authorization": f"Bearer {owner_b}"},
+    ).json()
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_a['id']}/payments/initiate",
+            json={"invoice_id": inv_cashier["id"], "provider": "cash"},
+            headers={"Authorization": f"Bearer {owner_b}"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_a['id']}/payments/initiate",
+            json={"invoice_id": inv_b["id"], "provider": "cash"},
+            headers={"Authorization": f"Bearer {cashier_a}"},
+        ).status_code
+        == 404
+    )
+
+    # Manager and owner retain payment initiation functionality
+    inv_mgr = client.post(
+        f"/api/v1/stores/{store_a['id']}/invoices",
+        json={"items": [{"product_id": prod_a["id"], "qty": 1}]},
+        headers={"Authorization": f"Bearer {manager_a}"},
+    ).json()
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_a['id']}/payments/initiate",
+            json={"invoice_id": inv_mgr["id"], "provider": "esewa_test"},
+            headers={"Authorization": f"Bearer {manager_a}"},
+        ).status_code
+        == 201
+    )
+
+    # Refunded and paid invoices reject new payment initiation
+    db_inv = db_session.query(Invoice).filter(Invoice.id == uuid.UUID(inv_mgr["id"])).one()
+    db_inv.status = "refunded"
+    db_session.commit()
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_a['id']}/payments/initiate",
+            json={"invoice_id": inv_mgr["id"], "provider": "cash"},
+            headers={"Authorization": f"Bearer {owner_a}"},
+        ).status_code
+        == 409
+    )
+
+
+def test_failed_payment_initiation_rolls_back_invoice_status(client, db_session, monkeypatch):
+    import uuid
+    import pytest
+    from app.models.invoice import Invoice
+    from app.schemas.pos import PaymentInitiateRequest
+    from app.services.payment_service import initiate_payment
+
+    headers, store, invoice = _setup_invoice(client)
+    assert invoice["status"] == "draft"
+
+    def _boom():
+        raise RuntimeError("simulated commit failure")
+
+    monkeypatch.setattr(db_session, "commit", _boom)
+
+    with pytest.raises(RuntimeError, match="simulated commit failure"):
+        initiate_payment(
+            db_session,
+            store_id=uuid.UUID(store["id"]),
+            payload=PaymentInitiateRequest(invoice_id=invoice["id"], provider="khalti_test"),
+        )
+
+    db_session.expire_all()
+    persisted_inv = db_session.query(Invoice).filter(Invoice.id == uuid.UUID(invoice["id"])).one()
+    assert persisted_inv.status == "draft"
+    assert db_session.query(Payment).filter(Payment.invoice_id == persisted_inv.id).count() == 0
