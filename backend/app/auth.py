@@ -9,10 +9,12 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
 from app.email import send_password_reset_email, send_verification_email
-from app.models import RefreshToken, User
+from app.models import RefreshToken, Store, User
 from app.schemas import (
     ChangePasswordRequest,
+    CreateStoreRequest,
     EmailRequest,
+    GoogleLoginRequest,
     LoginRequest,
     MessageResponse,
     RefreshRequest,
@@ -33,16 +35,19 @@ from app.security import (
     create_action_token,
     create_email_otp,
     get_current_user,
+    get_user_stores,
     hash_password,
     hash_token,
     issue_tokens,
     require_roles,
     revoke_all_user_sessions,
     unauthorized,
+    verify_google_id_token,
     verify_password,
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+stores_router = APIRouter(prefix="/stores", tags=["Stores"])
 
 
 @router.post("/signup", response_model=SignupResponse, status_code=status.HTTP_201_CREATED)
@@ -122,6 +127,41 @@ def login(
         )
 
     user.last_login_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(user)
+    return issue_tokens(db, user, response=response)
+
+
+@router.post("/google", response_model=TokenResponse)
+def google_login(
+    payload: GoogleLoginRequest, response: Response, db: Session = Depends(get_db)
+) -> TokenResponse:
+    import secrets
+
+    info = verify_google_id_token(payload.credential)
+    email = str(info["email"]).strip().lower()
+    full_name = str(info.get("name") or email.split("@")[0]).strip()[:120]
+    now = datetime.now(timezone.utc)
+
+    user = db.query(User).filter(User.email == email).first()
+    if user is None:
+        user = User(
+            full_name=full_name,
+            email=email,
+            password_hash=hash_password(secrets.token_urlsafe(32)),
+            is_verified=True,
+            last_login_at=now,
+        )
+        db.add(user)
+    else:
+        if not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Account is deactivated.",
+            )
+        user.is_verified = True
+        user.last_login_at = now
+
     db.commit()
     db.refresh(user)
     return issue_tokens(db, user, response=response)
@@ -246,13 +286,46 @@ def change_password(
 def me(
     credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
     current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> TokenResponse:
     return TokenResponse(
         access_token=credentials.credentials,
         expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         user=UserResponse.model_validate(current_user),
-        stores=[],
+        stores=get_user_stores(db, current_user.id),
     )
+
+
+@stores_router.post("", status_code=status.HTTP_201_CREATED)
+def create_store(
+    payload: CreateStoreRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    store = Store(
+        owner_id=current_user.id,
+        name=payload.name.strip(),
+        business_category=payload.business_category,
+        currency_code=payload.currency_code,
+        address=payload.address,
+        phone=payload.phone,
+        theme_color=payload.theme_color,
+        setup_completed=payload.setup_completed,
+    )
+    db.add(store)
+    db.commit()
+    db.refresh(store)
+    return {
+        "store_id": str(store.id),
+        "store_name": store.name,
+        "theme_color": store.theme_color,
+        "currency_code": store.currency_code,
+        "role": "owner",
+        "business_category": store.business_category,
+        "address": store.address,
+        "phone": store.phone,
+        "setup_completed": store.setup_completed,
+    }
 
 
 @router.get("/admin/users", response_model=list[UserResponse])

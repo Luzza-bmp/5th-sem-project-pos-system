@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.auth import router as auth_router
+from app.auth import router as auth_router, stores_router
 from app.database import Base, engine
 
 
@@ -25,6 +25,8 @@ app.add_middleware(
 
 app.include_router(auth_router)
 app.include_router(auth_router, prefix="/api/v1")
+app.include_router(stores_router)
+app.include_router(stores_router, prefix="/api/v1")
 
 
 @app.get("/health", tags=["Health"])

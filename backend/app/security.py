@@ -1,5 +1,9 @@
 import hashlib
+import json
 import secrets
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -11,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
-from app.models import ActionToken, RefreshToken, User
+from app.models import ActionToken, RefreshToken, Store, User
 from app.schemas import TokenResponse, UserResponse
 
 bearer_scheme = HTTPBearer()
@@ -139,6 +143,24 @@ def consume_action_token(db: Session, raw_token: str, purpose: str) -> ActionTok
     return token_row
 
 
+def get_user_stores(db: Session, user_id: uuid.UUID) -> list[dict]:
+    rows = db.query(Store).filter(Store.owner_id == user_id).order_by(Store.created_at.asc()).all()
+    return [
+        {
+            "store_id": str(s.id),
+            "store_name": s.name,
+            "theme_color": s.theme_color,
+            "currency_code": s.currency_code,
+            "role": "owner",
+            "business_category": s.business_category,
+            "address": s.address,
+            "phone": s.phone,
+            "setup_completed": s.setup_completed,
+        }
+        for s in rows
+    ]
+
+
 def issue_tokens(db: Session, user: User, response: Response | None = None) -> TokenResponse:
     now = datetime.now(timezone.utc)
     access_payload = {
@@ -180,8 +202,33 @@ def issue_tokens(db: Session, user: User, response: Response | None = None) -> T
         refresh_token=raw_refresh,
         expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         user=UserResponse.model_validate(user),
-        stores=[],
+        stores=get_user_stores(db, user.id),
     )
+
+
+def verify_google_id_token(id_token: str) -> dict:
+    """Verify a Google ID token via Google's tokeninfo endpoint."""
+    if not settings.GOOGLE_CLIENT_ID:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google sign-in is not configured on the server.",
+        )
+
+    url = f"https://oauth2.googleapis.com/tokeninfo?{urllib.parse.urlencode({'id_token': id_token})}"
+    try:
+        with urllib.request.urlopen(url, timeout=10) as resp:
+            info = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, json.JSONDecodeError) as exc:
+        raise unauthorized("Invalid Google ID token.") from exc
+
+    if info.get("aud") != settings.GOOGLE_CLIENT_ID:
+        raise unauthorized("Google token audience mismatch.")
+    if info.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
+        raise unauthorized("Invalid Google token issuer.")
+    if str(info.get("email_verified")).lower() != "true" or not info.get("email"):
+        raise unauthorized("Google account email is not verified.")
+
+    return info
 
 
 def get_current_user(

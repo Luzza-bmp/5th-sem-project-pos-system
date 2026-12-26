@@ -22,6 +22,10 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=72)
 
 
+class GoogleLoginRequest(BaseModel):
+    credential: str = Field(min_length=20)
+
+
 class SignupRequest(BaseModel):
     full_name: str = Field(min_length=2, max_length=120)
     email: EmailStr
@@ -108,3 +112,13 @@ class TokenResponse(BaseModel):
     expires_in: int
     user: UserResponse
     stores: list[dict[str, Any]] = []
+
+
+class CreateStoreRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    business_category: str | None = None
+    currency_code: str = Field(default="NPR", min_length=3, max_length=8)
+    address: str | None = None
+    phone: str | None = None
+    theme_color: str = Field(default="#E11D48", pattern=r"^#[0-9A-Fa-f]{6}$")
+    setup_completed: bool = True
