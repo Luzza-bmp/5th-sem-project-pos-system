@@ -166,13 +166,31 @@ class CsvImportRequest(BaseModel):
 
 class StockCountItemInput(BaseModel):
     product_id: uuid.UUID
-    counted_qty: int = Field(ge=0)
+    counted_qty: int = Field(ge=0, le=PG_INT32_MAX)
 
 
 class StockCountCreateRequest(BaseModel):
     title: str = Field(min_length=2, max_length=200)
     notes: str | None = None
     items: list[StockCountItemInput] = Field(min_length=1)
+
+    @field_validator("title")
+    @classmethod
+    def require_non_blank_title(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("title must contain at least 2 non-whitespace characters")
+        return cleaned
+
+    @field_validator("items")
+    @classmethod
+    def reject_duplicate_product_ids(cls, items: list[StockCountItemInput]) -> list[StockCountItemInput]:
+        seen: set[uuid.UUID] = set()
+        for item in items:
+            if item.product_id in seen:
+                raise ValueError(f"Duplicate product_id '{item.product_id}' in stock count items")
+            seen.add(item.product_id)
+        return items
 
 
 class StockCountOut(BaseModel):
