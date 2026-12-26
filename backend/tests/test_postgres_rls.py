@@ -1247,3 +1247,71 @@ def test_rls_operational_writes_by_role_custom_permissions_and_cross_tenant(pg_c
                 ),
                 {"id": uuid.uuid4(), "sid": store_a, "bid": prop_batch_id, "pid": seed_prod_id},
             )
+
+
+def test_rls_owner_select_for_update_on_members(pg_conn):
+    from app.security import hash_token
+
+    owner_id, store_id, owner_member_id, _ = _provision_tenant(pg_conn, "rls-owner-lock")
+    co_owner_id, _, _, co_owner_email = _provision_tenant(pg_conn, "rls-coowner-lock")
+    outsider_id, _, _, _ = _provision_tenant(pg_conn, "rls-outsider-lock")
+
+    _set_rls_user(pg_conn, owner_id)
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.invites (id, store_id, email, role, token_hash, created_by_user_id, expires_at)
+            VALUES (:id, :store_id, :email, 'owner', :token_hash, :created_by, :expires_at)
+            """
+        ),
+        {
+            "id": uuid.uuid4(),
+            "store_id": store_id,
+            "email": co_owner_email,
+            "token_hash": hash_token(uuid.uuid4().hex),
+            "created_by": owner_id,
+            "expires_at": datetime.now(timezone.utc) + timedelta(days=1),
+        },
+    )
+
+    co_owner_member_id = uuid.uuid4()
+    _set_rls_user(pg_conn, co_owner_id)
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.members (id, user_id, store_id, role, status)
+            VALUES (:id, :user_id, :store_id, 'owner', 'active')
+            """
+        ),
+        {"id": co_owner_member_id, "user_id": co_owner_id, "store_id": store_id},
+    )
+
+    # Active owner under pasaley_app can lock all active owner rows via SELECT ... FOR UPDATE
+    _set_rls_user(pg_conn, owner_id)
+    locked_ids = pg_conn.execute(
+        text(
+            """
+            SELECT id FROM public.members
+            WHERE store_id = :sid AND role = 'owner' AND status = 'active'
+            ORDER BY id ASC
+            FOR UPDATE
+            """
+        ),
+        {"sid": store_id},
+    ).scalars().all()
+    assert set(locked_ids) == {owner_member_id, co_owner_member_id}
+
+    # Cross-tenant user sees zero rows under SELECT ... FOR UPDATE
+    _set_rls_user(pg_conn, outsider_id)
+    outsider_locked = pg_conn.execute(
+        text(
+            """
+            SELECT id FROM public.members
+            WHERE store_id = :sid AND role = 'owner' AND status = 'active'
+            ORDER BY id ASC
+            FOR UPDATE
+            """
+        ),
+        {"sid": store_id},
+    ).scalars().all()
+    assert outsider_locked == []

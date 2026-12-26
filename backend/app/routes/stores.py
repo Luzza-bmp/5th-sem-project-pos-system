@@ -55,6 +55,35 @@ def _resolve_permissions(member: StockMember) -> list[str]:
     return sorted(resolve_member_permissions(member.role, member.custom_permissions_json))
 
 
+def _ensure_other_active_owner(
+    db: Session,
+    store_id: uuid.UUID,
+    exclude_member_id: uuid.UUID,
+) -> None:
+    """Ensure at least one other active owner remains before demoting an owner.
+
+    Locks all active owner rows in deterministic id order (FOR UPDATE on PostgreSQL,
+    ignored on SQLite) so concurrent co-owner demotions serialize cleanly without
+    deadlocking across PATCH /members and POST /invites/accept.
+    """
+    active_owners = (
+        db.query(StockMember)
+        .filter(
+            StockMember.store_id == store_id,
+            StockMember.role == "owner",
+            StockMember.is_active.is_(True),
+        )
+        .order_by(StockMember.id.asc())
+        .with_for_update()
+        .all()
+    )
+    if not any(m.id != exclude_member_id for m in active_owners):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Store must have at least one active owner",
+        )
+
+
 @router.get("", response_model=list[StoreMembershipSummary])
 def list_my_stores(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     rows = (
@@ -244,21 +273,7 @@ def update_member_role(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Owner accounts cannot be disabled")
 
     if member.role == "owner" and payload.role != "owner":
-        other_active_owners = (
-            db.query(StockMember)
-            .filter(
-                StockMember.store_id == ctx.store.id,
-                StockMember.role == "owner",
-                StockMember.is_active.is_(True),
-                StockMember.id != member.id,
-            )
-            .count()
-        )
-        if other_active_owners == 0:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Store must have at least one active owner",
-            )
+        _ensure_other_active_owner(db, ctx.store.id, member.id)
 
     member.role = payload.role
     member.is_active = payload.is_active
@@ -402,6 +417,8 @@ def accept_invite(
         .first()
     )
     if existing_member is not None:
+        if existing_member.role == "owner" and invite.role != "owner":
+            _ensure_other_active_owner(db, invite.store_id, existing_member.id)
         existing_member.role = invite.role
         existing_member.is_active = True
     else:

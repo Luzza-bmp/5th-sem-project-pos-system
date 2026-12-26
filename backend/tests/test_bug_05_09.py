@@ -349,3 +349,73 @@ def test_bug08_route_guard_blocks_non_owner_even_with_staff_manage(client, monke
         json={"role": "owner", "is_active": True},
     )
     assert res.status_code == 403
+
+
+def test_h05_sole_owner_cannot_self_demote_via_invite_accept(client):
+    _, _, owner_headers, store_id, _ = _register_and_create_store(client, "h05owner@pasaley.np")
+
+    # Sole owner cannot self-demote to either manager or cashier via invite acceptance
+    self_tokens = {}
+    for target_role in ("manager", "cashier"):
+        inv = client.post(
+            f"/api/v1/stores/{store_id}/invites",
+            headers=owner_headers,
+            json={"email": "h05owner@pasaley.np", "role": target_role},
+        )
+        assert inv.status_code == 201
+        self_tokens[target_role] = inv.json()["invite_token"]
+
+        demote_res = client.post(
+            "/api/v1/stores/invites/accept",
+            headers=owner_headers,
+            json={"token": self_tokens[target_role]},
+        )
+        assert demote_res.status_code == 400
+        assert demote_res.json()["detail"] == "Store must have at least one active owner"
+
+    # Owner still holds owner role and can manage store invites/members
+    members = client.get(f"/api/v1/stores/{store_id}/members", headers=owner_headers).json()
+    owner_member = next(m for m in members if m["email"] == "h05owner@pasaley.np")
+    assert owner_member["role"] == "owner"
+
+    # Add a second user and promote them to owner
+    co_reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "h05coowner@pasaley.np", "full_name": "Co Owner", "password": "StrongPass123"},
+    )
+    assert co_reg.status_code == 201
+    co_headers = {"Authorization": f"Bearer {co_reg.json()['access_token']}"}
+    co_inv = client.post(
+        f"/api/v1/stores/{store_id}/invites",
+        headers=owner_headers,
+        json={"email": "h05coowner@pasaley.np", "role": "manager"},
+    )
+    assert co_inv.status_code == 201
+    assert (
+        client.post(
+            "/api/v1/stores/invites/accept",
+            headers=co_headers,
+            json={"token": co_inv.json()["invite_token"]},
+        ).status_code
+        == 200
+    )
+
+    members_with_co = client.get(f"/api/v1/stores/{store_id}/members", headers=owner_headers).json()
+    co_member = next(m for m in members_with_co if m["email"] == "h05coowner@pasaley.np")
+    assert (
+        client.patch(
+            f"/api/v1/stores/{store_id}/members/{co_member['id']}",
+            headers=owner_headers,
+            json={"role": "owner", "is_active": True},
+        ).status_code
+        == 200
+    )
+
+    # Now that another active owner exists, the previously rejected manager self-invite succeeds
+    accept_res = client.post(
+        "/api/v1/stores/invites/accept",
+        headers=owner_headers,
+        json={"token": self_tokens["manager"]},
+    )
+    assert accept_res.status_code == 200
+    assert accept_res.json()["role"] == "manager"
