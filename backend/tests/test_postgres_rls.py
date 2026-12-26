@@ -926,3 +926,155 @@ def test_rls_mark_invoice_pending_payment_cashier_and_restrictions(pg_conn):
             pg_conn.execute(text("SELECT status FROM public.invoices WHERE id = :iid"), {"iid": inv_a}).scalar()
             == terminal_status
         )
+
+
+def test_rls_payments_hardening_and_finalize_verified_invoice(pg_conn):
+    from app.security import hash_token
+
+    owner_a, store_a, _, _ = _provision_tenant(pg_conn, "fin-owner-a")
+    cashier_id, _, _, cashier_email = _provision_tenant(pg_conn, "fin-cashier")
+
+    _set_rls_user(pg_conn, owner_a)
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.invites (id, store_id, email, role, token_hash, created_by_user_id, expires_at)
+            VALUES (:id, :store_id, :email, 'cashier', :token_hash, :created_by, :expires_at)
+            """
+        ),
+        {
+            "id": uuid.uuid4(),
+            "store_id": store_a,
+            "email": cashier_email,
+            "token_hash": hash_token(uuid.uuid4().hex),
+            "created_by": owner_a,
+            "expires_at": datetime.now(timezone.utc) + timedelta(days=1),
+        },
+    )
+    _set_rls_user(pg_conn, cashier_id)
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.members (id, user_id, store_id, role, status)
+            VALUES (:id, :user_id, :store_id, 'cashier', 'active')
+            """
+        ),
+        {"id": uuid.uuid4(), "user_id": cashier_id, "store_id": store_a},
+    )
+
+    _set_rls_user(pg_conn, owner_a)
+    prod_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.products (id, store_id, name, price, stock)
+            VALUES (:id, :sid, 'RLS Tea', 100.00, 5)
+            """
+        ),
+        {"id": prod_id, "sid": store_a},
+    )
+
+    def _seed_invoice(order_type: str, qty: int, total: float):
+        iid = uuid.uuid4()
+        pg_conn.execute(
+            text(
+                """
+                INSERT INTO public.invoices (
+                    id, store_id, cashier_user_id, invoice_number,
+                    subtotal, discount, tax_rate, tax_amount, is_tax_inclusive, total, status, order_type
+                )
+                VALUES (
+                    :id, :sid, :uid, :num,
+                    :tot, 0.00, 0.00, 0.00, false, :tot, 'pending_payment', :otype
+                )
+                """
+            ),
+            {"id": iid, "sid": store_a, "uid": cashier_id, "num": f"INV-{uuid.uuid4().hex[:6]}", "tot": total, "otype": order_type},
+        )
+        pg_conn.execute(
+            text(
+                """
+                INSERT INTO public.items (id, store_id, invoice_id, product_id, qty, unit_price, product_name_snapshot, line_total)
+                VALUES (:id, :sid, :iid, :pid, :qty, 100.00, 'RLS Tea', :tot)
+                """
+            ),
+            {"id": uuid.uuid4(), "sid": store_a, "iid": iid, "pid": prod_id, "qty": qty, "tot": total},
+        )
+        return iid
+
+    inv_sale = _seed_invoice("sale", 2, 200.00)
+    inv_bad_type = _seed_invoice("return", 1, 100.00)
+    inv_short_stock = _seed_invoice("sale", 99, 9900.00)
+
+    # 1. Cashier cannot directly INSERT a payment with status='verified' or UPDATE to 'verified'
+    _set_rls_user(pg_conn, cashier_id)
+    with pytest.raises(Exception):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.payments (id, store_id, invoice_id, amount, payment_method, status)
+                    VALUES (:id, :sid, :iid, 200.00, 'khalti_test', 'verified')
+                    """
+                ),
+                {"id": uuid.uuid4(), "sid": store_a, "iid": inv_sale},
+            )
+
+    pay_sale = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.payments (id, store_id, invoice_id, amount, payment_method, status)
+            VALUES (:id, :sid, :iid, 200.00, 'khalti_test', 'initiated')
+            """
+        ),
+        {"id": pay_sale, "sid": store_a, "iid": inv_sale},
+    )
+    with pytest.raises(Exception):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text("UPDATE public.payments SET status = 'verified' WHERE id = :pid"),
+                {"pid": pay_sale},
+            )
+
+    # 2. mark_payment_verified + finalize_verified_invoice succeed for sale and deduct stock once
+    pg_conn.execute(text("SELECT public.mark_payment_verified(:sid, :pid, NULL)"), {"sid": store_a, "pid": pay_sale})
+    pg_conn.execute(text("SELECT public.finalize_verified_invoice(:sid, :iid)"), {"sid": store_a, "iid": inv_sale})
+    assert pg_conn.execute(text("SELECT stock FROM public.products WHERE id = :pid"), {"pid": prod_id}).scalar() == 3
+
+    # Repeated finalization is idempotent
+    pg_conn.execute(text("SELECT public.finalize_verified_invoice(:sid, :iid)"), {"sid": store_a, "iid": inv_sale})
+    assert pg_conn.execute(text("SELECT stock FROM public.products WHERE id = :pid"), {"pid": prod_id}).scalar() == 3
+
+    # Unsupported order_type fails
+    pay_bad = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.payments (id, store_id, invoice_id, amount, payment_method, status)
+            VALUES (:id, :sid, :iid, 100.00, 'khalti_test', 'initiated')
+            """
+        ),
+        {"id": pay_bad, "sid": store_a, "iid": inv_bad_type},
+    )
+    pg_conn.execute(text("SELECT public.mark_payment_verified(:sid, :pid, NULL)"), {"sid": store_a, "pid": pay_bad})
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(text("SELECT public.finalize_verified_invoice(:sid, :iid)"), {"sid": store_a, "iid": inv_bad_type})
+
+    # Insufficient stock rolls back cleanly
+    pay_short = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.payments (id, store_id, invoice_id, amount, payment_method, status)
+            VALUES (:id, :sid, :iid, 9900.00, 'khalti_test', 'initiated')
+            """
+        ),
+        {"id": pay_short, "sid": store_a, "iid": inv_short_stock},
+    )
+    pg_conn.execute(text("SELECT public.mark_payment_verified(:sid, :pid, NULL)"), {"sid": store_a, "pid": pay_short})
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(text("SELECT public.finalize_verified_invoice(:sid, :iid)"), {"sid": store_a, "iid": inv_short_stock})
+    assert pg_conn.execute(text("SELECT stock FROM public.products WHERE id = :pid"), {"pid": prod_id}).scalar() == 3

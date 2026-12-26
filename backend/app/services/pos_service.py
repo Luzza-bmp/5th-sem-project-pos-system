@@ -6,7 +6,8 @@ from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 
 from fastapi import HTTPException, status
-from sqlalchemy import update
+from sqlalchemy import text, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.invoice import Invoice
@@ -214,6 +215,7 @@ def finalize_invoice(
     store_id: uuid.UUID,
     invoice_id: uuid.UUID,
     actor_user_id: uuid.UUID,
+    commit: bool = True,
 ) -> Invoice:
     invoice = (
         db.query(Invoice)
@@ -246,74 +248,128 @@ def finalize_invoice(
             detail="Payment must be verified by the server before finalizing stock",
         )
 
+    is_postgres = db.bind is not None and db.bind.dialect.name == "postgresql"
+
     # Atomic stock adjustment per item (safe against concurrent checkouts on both Postgres & SQLite)
     try:
-        for item in sorted(invoice.items, key=lambda i: str(i.product_id)):
-            if invoice.order_type == "purchase":
-                stmt = (
-                    update(Product)
-                    .where(Product.id == item.product_id, Product.store_id == store_id)
-                    .values(stock_qty=Product.stock_qty + item.qty)
+        if is_postgres:
+            db.flush()
+            try:
+                db.execute(
+                    text("SELECT public.finalize_verified_invoice(:store_id, :invoice_id)"),
+                    {"store_id": store_id, "invoice_id": invoice.id},
                 )
-                db.execute(stmt)
-                updated_product = db.get(Product, item.product_id)
-                assert updated_product is not None
-                db.add(
-                    StockMovement(
-                        store_id=store_id,
-                        product_id=item.product_id,
-                        actor_user_id=actor_user_id,
-                        movement_type="restock",
-                        delta_qty=item.qty,
-                        balance_after=updated_product.stock_qty,
-                        reference_type="invoice",
-                        reference_id=invoice.id,
-                        note=f"Purchase {invoice.invoice_number}",
-                    )
-                )
-            else:
-                stmt = (
-                    update(Product)
-                    .where(
-                        Product.id == item.product_id,
-                        Product.store_id == store_id,
-                        Product.stock_qty >= item.qty,
-                    )
-                    .values(stock_qty=Product.stock_qty - item.qty)
-                )
-                result = db.execute(stmt)
-                if result.rowcount != 1:
+            except DBAPIError as exc:
+                sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+                if sqlstate == "42501":
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Access denied for invoice finalization",
+                    ) from exc
+                if sqlstate == "P0002":
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Invoice or product not found",
+                    ) from exc
+                if sqlstate == "P0003":
+                    raise HTTPException(
+                        status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                        detail="Payment must be verified by the server before finalizing stock",
+                    ) from exc
+                if sqlstate == "P0004":
                     raise HTTPException(
                         status_code=status.HTTP_409_CONFLICT,
-                        detail=f"Insufficient stock for '{item.product_name_snapshot}' during checkout",
-                    )
+                        detail="Insufficient stock during checkout",
+                    ) from exc
+                if sqlstate == "P0001":
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Invoice cannot be finalized in its current status",
+                    ) from exc
+                raise
 
-                updated_product = db.get(Product, item.product_id)
-                assert updated_product is not None
-                db.add(
-                    StockMovement(
-                        store_id=store_id,
-                        product_id=item.product_id,
-                        actor_user_id=actor_user_id,
-                        movement_type="sale",
-                        delta_qty=-item.qty,
-                        balance_after=updated_product.stock_qty,
-                        reference_type="invoice",
-                        reference_id=invoice.id,
-                        note=f"Sale {invoice.invoice_number}",
+            db.expire(invoice, ["status", "finalized_at", "updated_at"])
+            for item in sorted(invoice.items, key=lambda i: str(i.product_id)):
+                if invoice.order_type != "purchase":
+                    updated_product = db.get(Product, item.product_id)
+                    if updated_product is not None:
+                        db.expire(updated_product, ["stock_qty"])
+                        if updated_product.stock_qty <= updated_product.low_stock_threshold:
+                            create_notification(
+                                db,
+                                store_id=store_id,
+                                category="stock",
+                                title="Low Stock Alert" if updated_product.stock_qty > 0 else "Out of Stock Alert",
+                                message=f"{updated_product.name} is at {updated_product.stock_qty} {updated_product.unit_type}.",
+                            )
+        else:
+            for item in sorted(invoice.items, key=lambda i: str(i.product_id)):
+                if invoice.order_type == "purchase":
+                    stmt = (
+                        update(Product)
+                        .where(Product.id == item.product_id, Product.store_id == store_id)
+                        .values(stock_qty=Product.stock_qty + item.qty)
                     )
-                )
-                if updated_product.stock_qty <= updated_product.low_stock_threshold:
-                    create_notification(
-                        db,
-                        store_id=store_id,
-                        category="stock",
-                        title="Low Stock Alert" if updated_product.stock_qty > 0 else "Out of Stock Alert",
-                        message=f"{updated_product.name} is at {updated_product.stock_qty} {updated_product.unit_type}.",
+                    db.execute(stmt)
+                    updated_product = db.get(Product, item.product_id)
+                    assert updated_product is not None
+                    db.add(
+                        StockMovement(
+                            store_id=store_id,
+                            product_id=item.product_id,
+                            actor_user_id=actor_user_id,
+                            movement_type="restock",
+                            delta_qty=item.qty,
+                            balance_after=updated_product.stock_qty,
+                            reference_type="invoice",
+                            reference_id=invoice.id,
+                            note=f"Purchase {invoice.invoice_number}",
+                        )
                     )
+                else:
+                    stmt = (
+                        update(Product)
+                        .where(
+                            Product.id == item.product_id,
+                            Product.store_id == store_id,
+                            Product.stock_qty >= item.qty,
+                        )
+                        .values(stock_qty=Product.stock_qty - item.qty)
+                    )
+                    result = db.execute(stmt)
+                    if result.rowcount != 1:
+                        raise HTTPException(
+                            status_code=status.HTTP_409_CONFLICT,
+                            detail=f"Insufficient stock for '{item.product_name_snapshot}' during checkout",
+                        )
 
-        invoice.status = "paid"
-        invoice.finalized_at = datetime.now(timezone.utc)
+                    updated_product = db.get(Product, item.product_id)
+                    assert updated_product is not None
+                    db.add(
+                        StockMovement(
+                            store_id=store_id,
+                            product_id=item.product_id,
+                            actor_user_id=actor_user_id,
+                            movement_type="sale",
+                            delta_qty=-item.qty,
+                            balance_after=updated_product.stock_qty,
+                            reference_type="invoice",
+                            reference_id=invoice.id,
+                            note=f"Sale {invoice.invoice_number}",
+                        )
+                    )
+                    if updated_product.stock_qty <= updated_product.low_stock_threshold:
+                        create_notification(
+                            db,
+                            store_id=store_id,
+                            category="stock",
+                            title="Low Stock Alert" if updated_product.stock_qty > 0 else "Out of Stock Alert",
+                            message=f"{updated_product.name} is at {updated_product.stock_qty} {updated_product.unit_type}.",
+                        )
+
+            invoice.status = "paid"
+            invoice.finalized_at = datetime.now(timezone.utc)
+
         create_notification(
             db,
             store_id=store_id,
@@ -331,7 +387,10 @@ def finalize_invoice(
             entity_id=str(invoice.id),
             summary=f"Finalized {invoice.invoice_number} ({invoice.total})",
         )
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
     except HTTPException:
         db.rollback()
         raise
