@@ -1,7 +1,8 @@
 import uuid
 from sqlalchemy.orm import Session
 
-from app.models.operations import AuditEvent, NotificationItem
+from app.models.member import Member
+from app.models.operations import AuditEvent, NotificationItem, NotificationPreference
 
 
 def log_audit(
@@ -30,6 +31,47 @@ def log_audit(
     return event
 
 
+CATEGORY_PREF_FIELDS: dict[str, str] = {
+    "transaction": "transaction_alerts",
+    "stock": "stock_alerts",
+}
+
+
+def _category_enabled_for_pref(pref: NotificationPreference | None, category: str) -> bool:
+    if pref is None:
+        return True
+    if not pref.in_app_enabled:
+        return False
+    pref_field = CATEGORY_PREF_FIELDS.get(category)
+    if pref_field is None:
+        return True
+    return bool(getattr(pref, pref_field))
+
+
+def _should_create_notification(db: Session, *, store_id: uuid.UUID, category: str) -> bool:
+    """Return True if at least one active store member has this alert category enabled."""
+    active_member_ids = [
+        row[0]
+        for row in db.query(Member.user_id)
+        .filter(Member.store_id == store_id, Member.status == "active")
+        .all()
+    ]
+    prefs = (
+        db.query(NotificationPreference)
+        .filter(NotificationPreference.store_id == store_id)
+        .all()
+    )
+    if active_member_ids:
+        prefs_by_user = {p.user_id: p for p in prefs}
+        return any(
+            _category_enabled_for_pref(prefs_by_user.get(uid), category)
+            for uid in active_member_ids
+        )
+    if not prefs:
+        return True
+    return any(_category_enabled_for_pref(p, category) for p in prefs)
+
+
 def create_notification(
     db: Session,
     *,
@@ -37,7 +79,12 @@ def create_notification(
     category: str,
     title: str,
     message: str,
-) -> NotificationItem:
+) -> NotificationItem | None:
+    # NotificationItem is store-scoped while NotificationPreference is per (store_id, user_id).
+    # Suppress creation when no active store member wants this alert; GET /notifications also
+    # filters per-user so opted-out members in multi-user stores never see muted categories.
+    if not _should_create_notification(db, store_id=store_id, category=category):
+        return None
     item = NotificationItem(
         store_id=store_id,
         category=category,

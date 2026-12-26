@@ -1664,3 +1664,69 @@ def test_schema_drift_constraints_enforced_on_postgres(pg_conn):
                 ),
                 {"id": uuid.uuid4(), "sid": store_a, "uid": owner_id},
             )
+
+
+def test_notification_preference_enforcement_under_pasaley_app_rls(pg_conn):
+    from sqlalchemy.orm import Session
+    from app.services.audit_service import create_notification
+
+    owner_id, store_a, _, _ = _provision_tenant(pg_conn, "notif-rls-owner")
+    cashier_id, _, _, cashier_email = _provision_tenant(pg_conn, "notif-rls-cashier")
+    _add_store_member(
+        pg_conn,
+        owner_id=owner_id,
+        store_id=store_a,
+        user_id=cashier_id,
+        email=cashier_email,
+        role="cashier",
+    )
+
+    # Owner disables transaction_alerts; cashier has no preference row (defaults enabled).
+    _set_rls_user(pg_conn, owner_id)
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.notification_preferences (
+                id, store_id, user_id, transaction_alerts, stock_alerts, in_app_enabled
+            )
+            VALUES (:id, :sid, :uid, false, true, true)
+            """
+        ),
+        {"id": uuid.uuid4(), "sid": store_a, "uid": owner_id},
+    )
+
+    # Under cashier RLS context, create_notification reads members + notification_preferences
+    # and still creates the notification because cashier has not opted out.
+    _set_rls_user(pg_conn, cashier_id)
+    session = Session(bind=pg_conn, autoflush=False, autocommit=False)
+    created = create_notification(
+        session,
+        store_id=store_a,
+        category="transaction",
+        title="Sale Completed",
+        message="INV-100 finalized",
+    )
+    session.flush()
+    assert created is not None
+
+    # Cashier also disables transaction_alerts -> all active members opted out -> suppressed.
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.notification_preferences (
+                id, store_id, user_id, transaction_alerts, stock_alerts, in_app_enabled
+            )
+            VALUES (:id, :sid, :uid, false, true, true)
+            """
+        ),
+        {"id": uuid.uuid4(), "sid": store_a, "uid": cashier_id},
+    )
+    suppressed = create_notification(
+        session,
+        store_id=store_a,
+        category="transaction",
+        title="Sale Completed",
+        message="INV-101 finalized",
+    )
+    assert suppressed is None
+    session.close()

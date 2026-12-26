@@ -202,4 +202,27 @@ describe("AppShell popovers (BUG-20)", () => {
     );
     expect(screen.getByRole("link", { name: /Activity & Audit/i })).toBeInTheDocument();
   });
+
+  it("refreshes notifications and clears badge when pasaley:notifications-refresh is dispatched", async () => {
+    render(<App />);
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const notifBtn = screen.getByTitle("Notifications");
+    expect(notifBtn).toHaveTextContent("1");
+
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.includes("/notifications")) {
+        return Promise.resolve([]);
+      }
+      return Promise.resolve([]);
+    });
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("pasaley:notifications-refresh"));
+      await Promise.resolve();
+    });
+    expect(notifBtn).not.toHaveTextContent("1");
+  });
 });

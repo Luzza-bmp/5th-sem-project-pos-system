@@ -83,13 +83,22 @@ function AppShell() {
     setNotifications([]);
     if (!activeStoreId) return;
     let cancelled = false;
-    apiFetch<NotificationItem[]>(`/stores/${activeStoreId}/notifications`)
-      .then((items) => {
-        if (!cancelled) setNotifications(items);
-      })
-      .catch(() => {});
+    let fetchSeq = 0;
+
+    const loadNotifications = () => {
+      const seq = ++fetchSeq;
+      apiFetch<NotificationItem[]>(`/stores/${activeStoreId}/notifications`)
+        .then((items) => {
+          if (!cancelled && seq === fetchSeq) setNotifications(items);
+        })
+        .catch(() => {});
+    };
+
+    loadNotifications();
+    window.addEventListener("pasaley:notifications-refresh", loadNotifications);
     return () => {
       cancelled = true;
+      window.removeEventListener("pasaley:notifications-refresh", loadNotifications);
     };
   }, [activeStoreId]);
 

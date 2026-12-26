@@ -19,6 +19,7 @@ from app.models.operations import (
 from app.models.party import Party
 from app.models.product import Product
 from app.schemas.common import PG_INT32_MAX, require_non_blank
+from app.services.audit_service import CATEGORY_PREF_FIELDS
 
 router = APIRouter(prefix="/stores/{store_id}", tags=["Operations, Audit & Sync"])
 
@@ -189,13 +190,26 @@ def list_notifications(
     ctx: StoreContext = Depends(require_permission("reports:read")),
     db: Session = Depends(get_db),
 ):
-    return (
-        db.query(NotificationItem)
-        .filter(NotificationItem.store_id == ctx.store.id)
-        .order_by(NotificationItem.created_at.desc())
-        .limit(50)
-        .all()
+    pref = (
+        db.query(NotificationPreference)
+        .filter(
+            NotificationPreference.store_id == ctx.store.id,
+            NotificationPreference.user_id == ctx.user.id,
+        )
+        .first()
     )
+    query = db.query(NotificationItem).filter(NotificationItem.store_id == ctx.store.id)
+    if pref is not None:
+        if not pref.in_app_enabled:
+            return []
+        excluded_categories = [
+            category
+            for category, field in CATEGORY_PREF_FIELDS.items()
+            if not getattr(pref, field)
+        ]
+        if excluded_categories:
+            query = query.filter(NotificationItem.category.notin_(excluded_categories))
+    return query.order_by(NotificationItem.created_at.desc()).limit(50).all()
 
 
 @router.post("/notifications/read-all")
