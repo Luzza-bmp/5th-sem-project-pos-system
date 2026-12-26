@@ -1,6 +1,6 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Store as StoreIcon, TicketCheck } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { apiFetch, AuthResponse } from "../api/client";
@@ -38,6 +38,27 @@ const storeSchema = z.object({
   theme_color: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
 });
 
+const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined;
+
+declare global {
+  interface Window {
+    google?: {
+      accounts?: {
+        id?: {
+          initialize: (config: {
+            client_id: string;
+            callback: (response: { credential?: string }) => void;
+          }) => void;
+          renderButton: (
+            parent: HTMLElement,
+            options: Record<string, string | number>
+          ) => void;
+        };
+      };
+    };
+  }
+}
+
 export function AuthPage() {
   const { user, applyAuth, refreshSession, logout } = useAuth();
   const [mode, setMode] = useState<"login" | "register" | "verify">("login");
@@ -48,6 +69,7 @@ export function AuthPage() {
   const [inviteToken, setInviteToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [guestTheme, setGuestTheme] = useState<string>(() => getStoredGuestThemeColor());
+  const googleBtnRef = useRef<HTMLDivElement | null>(null);
 
   const loginForm = useForm<z.infer<typeof loginSchema>>({
     resolver: zodResolver(loginSchema),
@@ -71,6 +93,67 @@ export function AuthPage() {
       applyThemeColor(watchedThemeColor);
     }
   }, [user, watchedThemeColor]);
+
+  useEffect(() => {
+    if (!GOOGLE_CLIENT_ID || user || mode === "verify" || !googleBtnRef.current) {
+      return;
+    }
+
+    const initGoogle = () => {
+      if (!window.google?.accounts?.id || !googleBtnRef.current) return;
+      window.google.accounts.id.initialize({
+        client_id: GOOGLE_CLIENT_ID,
+        callback: async (response) => {
+          if (!response.credential) {
+            setError("Google sign-in did not return a credential.");
+            return;
+          }
+          setError(null);
+          setNotice(null);
+          setBusy(true);
+          try {
+            const res = await apiFetch<AuthResponse>("/auth/google", {
+              method: "POST",
+              body: JSON.stringify({ credential: response.credential }),
+            });
+            applyAuth(res);
+          } catch (e) {
+            setError((e as Error).message);
+          } finally {
+            setBusy(false);
+          }
+        },
+      });
+      googleBtnRef.current.innerHTML = "";
+      window.google.accounts.id.renderButton(googleBtnRef.current, {
+        theme: "outline",
+        size: "large",
+        width: 364,
+        text: "continue_with",
+      });
+    };
+
+    if (window.google?.accounts?.id) {
+      initGoogle();
+      return;
+    }
+
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src="https://accounts.google.com/gsi/client"]'
+    );
+    if (existing) {
+      existing.addEventListener("load", initGoogle);
+      return () => existing.removeEventListener("load", initGoogle);
+    }
+
+    const script = document.createElement("script");
+    script.src = "https://accounts.google.com/gsi/client";
+    script.async = true;
+    script.defer = true;
+    script.addEventListener("load", initGoogle);
+    document.head.appendChild(script);
+    return () => script.removeEventListener("load", initGoogle);
+  }, [user, mode, applyAuth]);
 
   const handleSelectTheme = (color: string) => {
     setGuestTheme(color);
@@ -475,6 +558,32 @@ export function AuthPage() {
               {busy ? "Creating account..." : "Create Account"}
             </button>
           </form>
+        )}
+
+        {mode !== "verify" && (
+          <div style={{ marginTop: 16, display: "grid", gap: 12 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, color: "var(--text-muted)", fontSize: 12 }}>
+              <span style={{ flex: 1, height: 1, background: "var(--border)" }} />
+              <span>or</span>
+              <span style={{ flex: 1, height: 1, background: "var(--border)" }} />
+            </div>
+            {GOOGLE_CLIENT_ID ? (
+              <div ref={googleBtnRef} style={{ display: "flex", justifyContent: "center" }} />
+            ) : (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busy}
+                onClick={() =>
+                  setError(
+                    "Google Sign-In is not configured yet. Add VITE_GOOGLE_CLIENT_ID in frontend/.env and GOOGLE_CLIENT_ID in backend/.env."
+                  )
+                }
+              >
+                Continue with Google
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>
