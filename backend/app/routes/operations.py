@@ -91,6 +91,7 @@ def cross_feature_search(
         db.query(Product)
         .filter(
             Product.store_id == ctx.store.id,
+            Product.is_active.is_(True),
             or_(Product.name.ilike(pattern), Product.sku.ilike(pattern), Product.category.ilike(pattern)),
         )
         .limit(8)

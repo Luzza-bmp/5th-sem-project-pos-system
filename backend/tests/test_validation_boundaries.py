@@ -322,3 +322,34 @@ def test_m07_parties_devices_and_accounting_boundaries(client):
         == 422
     )
 
+
+
+def test_m09_search_excludes_archived_products_and_includes_restored(client):
+    headers, store_id = _register_and_create_store(client, email="m09@pasaley.np")
+    p1 = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Mustang Apple Active", "unit_price": "250.00"},
+    ).json()
+    p2 = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Mustang Apple Archived", "unit_price": "260.00"},
+    ).json()
+
+    # Archive p2
+    assert client.delete(f"/api/v1/stores/{store_id}/products/{p2['id']}", headers=headers).status_code == 200
+
+    res = client.get(f"/api/v1/stores/{store_id}/search?q=Mustang", headers=headers)
+    assert res.status_code == 200
+    found_ids = [item["id"] for item in res.json()["products"]]
+    assert p1["id"] in found_ids
+    assert p2["id"] not in found_ids
+
+    # Restore p2 and verify it reappears
+    assert client.post(f"/api/v1/stores/{store_id}/products/{p2['id']}/restore", headers=headers).status_code == 200
+    res_after = client.get(f"/api/v1/stores/{store_id}/search?q=Mustang", headers=headers)
+    assert res_after.status_code == 200
+    found_ids_after = [item["id"] for item in res_after.json()["products"]]
+    assert p1["id"] in found_ids_after
+    assert p2["id"] in found_ids_after
