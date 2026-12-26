@@ -722,3 +722,528 @@ def test_revoked_tokens_rls_user_isolation(pg_conn):
         ).rowcount
         == 0
     )
+
+
+def _add_store_member(
+    conn,
+    *,
+    owner_id: uuid.UUID,
+    store_id: uuid.UUID,
+    user_id: uuid.UUID,
+    email: str,
+    role: str,
+    status: str = "active",
+    custom_permissions_json: str | None = None,
+) -> None:
+    from app.security import hash_token
+
+    _set_rls_user(conn, owner_id)
+    conn.execute(
+        text(
+            """
+            INSERT INTO public.invites (id, store_id, email, role, token_hash, created_by_user_id, expires_at)
+            VALUES (:id, :store_id, :email, :role, :token_hash, :created_by, :expires_at)
+            """
+        ),
+        {
+            "id": uuid.uuid4(),
+            "store_id": store_id,
+            "email": email,
+            "role": role,
+            "token_hash": hash_token(uuid.uuid4().hex),
+            "created_by": owner_id,
+            "expires_at": datetime.now(timezone.utc) + timedelta(days=1),
+        },
+    )
+
+    _set_rls_user(conn, user_id)
+    conn.execute(
+        text(
+            """
+            INSERT INTO public.members (id, user_id, store_id, role, status)
+            VALUES (:id, :user_id, :store_id, :role, :status)
+            """
+        ),
+        {
+            "id": uuid.uuid4(),
+            "user_id": user_id,
+            "store_id": store_id,
+            "role": role,
+            "status": status,
+        },
+    )
+
+    if custom_permissions_json is not None:
+        _set_rls_user(conn, owner_id)
+        conn.execute(
+            text(
+                """
+                UPDATE public.members
+                SET custom_permissions_json = :perms
+                WHERE store_id = :store_id AND user_id = :user_id
+                """
+            ),
+            {"perms": custom_permissions_json, "store_id": store_id, "user_id": user_id},
+        )
+
+
+def test_has_store_permission_parity_and_edge_cases(pg_conn):
+    import json
+    from app.dependencies import ALL_PERMISSIONS, OWNER_ONLY_PERMISSIONS, resolve_member_permissions
+
+    owner_id, store_id, _, _ = _provision_tenant(pg_conn, "perm-owner")
+    mgr_id, _, _, mgr_email = _provision_tenant(pg_conn, "perm-mgr")
+    cashier_id, _, _, cashier_email = _provision_tenant(pg_conn, "perm-cashier")
+    inactive_id, _, _, inactive_email = _provision_tenant(pg_conn, "perm-inactive")
+
+    _add_store_member(
+        pg_conn,
+        owner_id=owner_id,
+        store_id=store_id,
+        user_id=mgr_id,
+        email=mgr_email,
+        role="manager",
+    )
+    _add_store_member(
+        pg_conn,
+        owner_id=owner_id,
+        store_id=store_id,
+        user_id=cashier_id,
+        email=cashier_email,
+        role="cashier",
+    )
+    _add_store_member(
+        pg_conn,
+        owner_id=owner_id,
+        store_id=store_id,
+        user_id=inactive_id,
+        email=inactive_email,
+        role="manager",
+        status="inactive",
+    )
+
+    # 1. Exact parity between SQL has_store_permission and Python resolve_member_permissions
+    for uid, role in ((owner_id, "owner"), (mgr_id, "manager"), (cashier_id, "cashier")):
+        _set_rls_user(pg_conn, uid)
+        expected = resolve_member_permissions(role, None)
+        for perm in sorted(ALL_PERMISSIONS):
+            actual = pg_conn.execute(
+                text("SELECT public.has_store_permission(:sid, :perm)"),
+                {"sid": store_id, "perm": perm},
+            ).scalar()
+            assert actual is (perm in expected), f"Parity mismatch for role={role}, perm={perm}"
+
+    # 2. Custom permissions for cashier, stripping owner-only & unknown keys
+    _set_rls_user(pg_conn, owner_id)
+    pg_conn.execute(
+        text(
+            """
+            UPDATE public.members
+            SET custom_permissions_json = :perms
+            WHERE store_id = :sid AND user_id = :uid
+            """
+        ),
+        {
+            "perms": json.dumps(
+                ["product:write", "ai:propose", "ai:approve", "store:manage", "staff:manage", "unknown:perm"]
+            ),
+            "sid": store_id,
+            "uid": cashier_id,
+        },
+    )
+    _set_rls_user(pg_conn, cashier_id)
+    for granted in ("product:write", "ai:propose", "ai:approve"):
+        assert pg_conn.execute(
+            text("SELECT public.has_store_permission(:sid, :perm)"),
+            {"sid": store_id, "perm": granted},
+        ).scalar() is True
+    for denied in (*OWNER_ONLY_PERMISSIONS, "unknown:perm"):
+        assert pg_conn.execute(
+            text("SELECT public.has_store_permission(:sid, :perm)"),
+            {"sid": store_id, "perm": denied},
+        ).scalar() is False
+
+    # 3. Malformed, whitespace-only, and non-array JSON safely return False without raising SQL errors
+    for bad_json in ("{bad", "{}", "null", "   "):
+        _set_rls_user(pg_conn, owner_id)
+        pg_conn.execute(
+            text(
+                """
+                UPDATE public.members
+                SET custom_permissions_json = :perms
+                WHERE store_id = :sid AND user_id = :uid
+                """
+            ),
+            {"perms": bad_json, "sid": store_id, "uid": cashier_id},
+        )
+        _set_rls_user(pg_conn, cashier_id)
+        assert pg_conn.execute(
+            text("SELECT public.has_store_permission(:sid, 'product:write')"),
+            {"sid": store_id},
+        ).scalar() is False
+
+    # 3b. NULL arguments safely return False
+    assert pg_conn.execute(
+        text("SELECT public.has_store_permission(NULL, 'product:read')")
+    ).scalar() is False
+    assert pg_conn.execute(
+        text("SELECT public.has_store_permission(:sid, NULL)"),
+        {"sid": store_id},
+    ).scalar() is False
+
+    # 4. Inactive member and unauthenticated context return False
+    _set_rls_user(pg_conn, inactive_id)
+    assert pg_conn.execute(
+        text("SELECT public.has_store_permission(:sid, 'product:write')"),
+        {"sid": store_id},
+    ).scalar() is False
+
+    _set_rls_user(pg_conn, None)
+    assert pg_conn.execute(
+        text("SELECT public.has_store_permission(:sid, 'product:read')"),
+        {"sid": store_id},
+    ).scalar() is False
+
+
+def test_rls_operational_writes_by_role_custom_permissions_and_cross_tenant(pg_conn):
+    import json
+
+    owner_id, store_a, _, _ = _provision_tenant(pg_conn, "ops-owner")
+    mgr_id, _, _, mgr_email = _provision_tenant(pg_conn, "ops-mgr")
+    cashier_id, _, _, cashier_email = _provision_tenant(pg_conn, "ops-cashier")
+    custom_cashier_id, _, _, custom_email = _provision_tenant(pg_conn, "ops-custom")
+    other_owner_id, _, _, _ = _provision_tenant(pg_conn, "ops-other")
+
+    for uid, email, role in (
+        (mgr_id, mgr_email, "manager"),
+        (cashier_id, cashier_email, "cashier"),
+        (custom_cashier_id, custom_email, "cashier"),
+    ):
+        _add_store_member(
+            pg_conn,
+            owner_id=owner_id,
+            store_id=store_a,
+            user_id=uid,
+            email=email,
+            role=role,
+        )
+
+    def _set_custom_perms(perms: list[str]) -> None:
+        _set_rls_user(pg_conn, owner_id)
+        pg_conn.execute(
+            text(
+                """
+                UPDATE public.members
+                SET custom_permissions_json = :perms
+                WHERE store_id = :sid AND user_id = :uid
+                """
+            ),
+            {"perms": json.dumps(perms), "sid": store_a, "uid": custom_cashier_id},
+        )
+
+    # --- Products: INSERT requires product:write; UPDATE allows product:write | pos:checkout | ai:approve ---
+    seed_prod_id = uuid.uuid4()
+    _set_rls_user(pg_conn, owner_id)
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.products (id, store_id, name, sku, category, unit_type, price, cost_price, stock, low_stock_threshold)
+            VALUES (:id, :sid, 'Seed Tea', :sku, 'Beverages', 'pcs', 50.00, 30.00, 100, 5)
+            """
+        ),
+        {"id": seed_prod_id, "sid": store_a, "sku": f"SEED-{uuid.uuid4().hex[:6]}"},
+    )
+
+    # Owner and manager can INSERT and UPDATE products
+    for uid, label in ((owner_id, "owner"), (mgr_id, "manager")):
+        _set_rls_user(pg_conn, uid)
+        pid = uuid.uuid4()
+        pg_conn.execute(
+            text(
+                """
+                INSERT INTO public.products (id, store_id, name, sku, category, unit_type, price, cost_price, stock, low_stock_threshold)
+                VALUES (:id, :sid, :name, :sku, 'Beverages', 'pcs', 40.00, 20.00, 10, 2)
+                """
+            ),
+            {"id": pid, "sid": store_a, "name": f"Prod-{label}", "sku": f"SKU-{uuid.uuid4().hex[:6]}"},
+        )
+        assert pg_conn.execute(
+            text("UPDATE public.products SET stock = 12 WHERE id = :id"),
+            {"id": pid},
+        ).rowcount == 1
+
+    # Default cashier cannot INSERT products, but can UPDATE stock (pos:checkout)
+    _set_rls_user(pg_conn, cashier_id)
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.products (id, store_id, name, sku, category, unit_type, price, cost_price, stock, low_stock_threshold)
+                    VALUES (:id, :sid, 'Cashier Blocked', :sku, 'General', 'pcs', 10.00, 5.00, 1, 1)
+                    """
+                ),
+                {"id": uuid.uuid4(), "sid": store_a, "sku": f"NO-{uuid.uuid4().hex[:6]}"},
+            )
+    assert pg_conn.execute(
+        text("UPDATE public.products SET stock = 99 WHERE id = :id"),
+        {"id": seed_prod_id},
+    ).rowcount == 1
+
+    # Cashier with custom product:write can INSERT products
+    _set_custom_perms(["product:write"])
+    _set_rls_user(pg_conn, custom_cashier_id)
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.products (id, store_id, name, sku, category, unit_type, price, cost_price, stock, low_stock_threshold)
+            VALUES (:id, :sid, 'Custom Cashier Prod', :sku, 'General', 'pcs', 15.00, 8.00, 5, 1)
+            """
+        ),
+        {"id": uuid.uuid4(), "sid": store_a, "sku": f"CC-{uuid.uuid4().hex[:6]}"},
+    )
+
+    # --- Stock movements: INSERT allows pos:checkout | product:write | ai:approve ---
+    for uid in (owner_id, mgr_id, cashier_id):
+        _set_rls_user(pg_conn, uid)
+        pg_conn.execute(
+            text(
+                """
+                INSERT INTO public.stock_movements (id, store_id, product_id, quantity_change, movement_type, balance_after)
+                VALUES (:id, :sid, :pid, -1, 'sale', 98)
+                """
+            ),
+            {"id": uuid.uuid4(), "sid": store_a, "pid": seed_prod_id},
+        )
+
+    _set_rls_user(pg_conn, other_owner_id)
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.stock_movements (id, store_id, product_id, quantity_change, movement_type, balance_after)
+                    VALUES (:id, :sid, :pid, -1, 'sale', 97)
+                    """
+                ),
+                {"id": uuid.uuid4(), "sid": store_a, "pid": seed_prod_id},
+            )
+
+    # --- Invoices & Payments: INSERT + UPDATE allowed for every active member; cross-tenant denied ---
+    for uid, role_tag in ((owner_id, "own"), (mgr_id, "mgr"), (cashier_id, "csh")):
+        _set_rls_user(pg_conn, uid)
+        inv_id = uuid.uuid4()
+        pay_id = uuid.uuid4()
+        pg_conn.execute(
+            text(
+                """
+                INSERT INTO public.invoices (id, store_id, cashier_user_id, invoice_number, subtotal, discount, total, status)
+                VALUES (:id, :sid, :uid, :num, 100.00, 0.00, 100.00, 'draft')
+                """
+            ),
+            {"id": inv_id, "sid": store_a, "uid": uid, "num": f"INV-{role_tag}-{uuid.uuid4().hex[:6]}"},
+        )
+        assert pg_conn.execute(
+            text("UPDATE public.invoices SET status = 'paid' WHERE id = :id"),
+            {"id": inv_id},
+        ).rowcount == 1
+
+        pg_conn.execute(
+            text(
+                """
+                INSERT INTO public.payments (id, store_id, invoice_id, amount, payment_method, status)
+                VALUES (:id, :sid, :iid, 100.00, 'cash', 'initiated')
+                """
+            ),
+            {"id": pay_id, "sid": store_a, "iid": inv_id},
+        )
+        assert pg_conn.execute(
+            text("UPDATE public.payments SET status = 'verified' WHERE id = :id"),
+            {"id": pay_id},
+        ).rowcount == 1
+
+    # Cross-tenant denial on invoices and payments
+    _set_rls_user(pg_conn, other_owner_id)
+    assert pg_conn.execute(
+        text("UPDATE public.invoices SET status = 'cancelled' WHERE store_id = :sid"),
+        {"sid": store_a},
+    ).rowcount == 0
+    assert pg_conn.execute(
+        text("UPDATE public.payments SET status = 'failed' WHERE store_id = :sid"),
+        {"sid": store_a},
+    ).rowcount == 0
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.invoices (id, store_id, cashier_user_id, invoice_number, subtotal, discount, total, status)
+                    VALUES (:id, :sid, :uid, :num, 10.00, 0.00, 10.00, 'draft')
+                    """
+                ),
+                {"id": uuid.uuid4(), "sid": store_a, "uid": other_owner_id, "num": f"BAD-{uuid.uuid4().hex[:6]}"},
+            )
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.payments (id, store_id, invoice_id, amount, payment_method, status)
+                    VALUES (:id, :sid, :iid, 10.00, 'cash', 'initiated')
+                    """
+                ),
+                {"id": uuid.uuid4(), "sid": store_a, "iid": inv_id},
+            )
+
+    # --- Restock batches & lines: INSERT requires ai:propose; UPDATE requires ai:approve ---
+    for uid in (owner_id, mgr_id):
+        _set_rls_user(pg_conn, uid)
+        batch_id = uuid.uuid4()
+        line_id = uuid.uuid4()
+        pg_conn.execute(
+            text(
+                """
+                INSERT INTO public.restock_batches (id, store_id, created_by, prompt, status)
+                VALUES (:id, :sid, :uid, 'Restock tea', 'pending_review')
+                """
+            ),
+            {"id": batch_id, "sid": store_a, "uid": uid},
+        )
+        pg_conn.execute(
+            text(
+                """
+                INSERT INTO public.restock_lines (id, store_id, batch_id, product_id, ai_product_name, suggested_quantity, status)
+                VALUES (:id, :sid, :bid, :pid, 'Seed Tea', 10, 'pending')
+                """
+            ),
+            {"id": line_id, "sid": store_a, "bid": batch_id, "pid": seed_prod_id},
+        )
+        assert pg_conn.execute(
+            text("UPDATE public.restock_batches SET status = 'approved' WHERE id = :id"),
+            {"id": batch_id},
+        ).rowcount == 1
+        assert pg_conn.execute(
+            text("UPDATE public.restock_lines SET status = 'approved' WHERE id = :id"),
+            {"id": line_id},
+        ).rowcount == 1
+
+    # Default cashier cannot INSERT or UPDATE restock_batches / restock_lines
+    _set_rls_user(pg_conn, cashier_id)
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.restock_batches (id, store_id, created_by, prompt, status)
+                    VALUES (:id, :sid, :uid, 'Blocked', 'pending_review')
+                    """
+                ),
+                {"id": uuid.uuid4(), "sid": store_a, "uid": cashier_id},
+            )
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.restock_lines (id, store_id, batch_id, product_id, ai_product_name, suggested_quantity, status)
+                    VALUES (:id, :sid, :bid, :pid, 'Blocked', 5, 'pending')
+                    """
+                ),
+                {"id": uuid.uuid4(), "sid": store_a, "bid": batch_id, "pid": seed_prod_id},
+            )
+    assert pg_conn.execute(
+        text("UPDATE public.restock_batches SET status = 'rejected' WHERE id = :id"),
+        {"id": batch_id},
+    ).rowcount == 0
+    assert pg_conn.execute(
+        text("UPDATE public.restock_lines SET status = 'rejected' WHERE id = :id"),
+        {"id": line_id},
+    ).rowcount == 0
+
+    # Custom cashier with ai:propose can INSERT, but still cannot UPDATE
+    _set_custom_perms(["ai:propose"])
+    _set_rls_user(pg_conn, custom_cashier_id)
+    prop_batch_id = uuid.uuid4()
+    prop_line_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.restock_batches (id, store_id, created_by, prompt, status)
+            VALUES (:id, :sid, :uid, 'Custom propose', 'pending_review')
+            """
+        ),
+        {"id": prop_batch_id, "sid": store_a, "uid": custom_cashier_id},
+    )
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.restock_lines (id, store_id, batch_id, product_id, ai_product_name, suggested_quantity, status)
+            VALUES (:id, :sid, :bid, :pid, 'Seed Tea', 5, 'pending')
+            """
+        ),
+        {"id": prop_line_id, "sid": store_a, "bid": prop_batch_id, "pid": seed_prod_id},
+    )
+    assert pg_conn.execute(
+        text("UPDATE public.restock_batches SET status = 'approved' WHERE id = :id"),
+        {"id": prop_batch_id},
+    ).rowcount == 0
+    assert pg_conn.execute(
+        text("UPDATE public.restock_lines SET status = 'approved' WHERE id = :id"),
+        {"id": prop_line_id},
+    ).rowcount == 0
+
+    # Custom cashier with ai:approve can UPDATE, but cannot INSERT
+    _set_custom_perms(["ai:approve"])
+    _set_rls_user(pg_conn, custom_cashier_id)
+    assert pg_conn.execute(
+        text("UPDATE public.restock_batches SET status = 'approved' WHERE id = :id"),
+        {"id": prop_batch_id},
+    ).rowcount == 1
+    assert pg_conn.execute(
+        text("UPDATE public.restock_lines SET status = 'approved' WHERE id = :id"),
+        {"id": prop_line_id},
+    ).rowcount == 1
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.restock_batches (id, store_id, created_by, prompt, status)
+                    VALUES (:id, :sid, :uid, 'Blocked approve-only', 'pending_review')
+                    """
+                ),
+                {"id": uuid.uuid4(), "sid": store_a, "uid": custom_cashier_id},
+            )
+
+    # Cross-tenant denial on restock_batches & restock_lines
+    _set_rls_user(pg_conn, other_owner_id)
+    assert pg_conn.execute(
+        text("UPDATE public.restock_batches SET status = 'rejected' WHERE id = :id"),
+        {"id": prop_batch_id},
+    ).rowcount == 0
+    assert pg_conn.execute(
+        text("UPDATE public.restock_lines SET status = 'rejected' WHERE id = :id"),
+        {"id": prop_line_id},
+    ).rowcount == 0
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.restock_batches (id, store_id, created_by, prompt, status)
+                    VALUES (:id, :sid, :uid, 'Cross tenant', 'pending_review')
+                    """
+                ),
+                {"id": uuid.uuid4(), "sid": store_a, "uid": other_owner_id},
+            )
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.restock_lines (id, store_id, batch_id, product_id, ai_product_name, suggested_quantity, status)
+                    VALUES (:id, :sid, :bid, :pid, 'Cross tenant', 5, 'pending')
+                    """
+                ),
+                {"id": uuid.uuid4(), "sid": store_a, "bid": prop_batch_id, "pid": seed_prod_id},
+            )
