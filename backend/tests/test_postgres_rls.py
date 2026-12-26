@@ -9,7 +9,7 @@ import uuid
 
 import pytest
 from sqlalchemy import create_engine, text
-from sqlalchemy.exc import OperationalError, ProgrammingError
+from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from app.database import set_rls_user_context
@@ -1315,3 +1315,340 @@ def test_rls_owner_select_for_update_on_members(pg_conn):
         {"sid": store_id},
     ).scalars().all()
     assert outsider_locked == []
+
+
+def test_rls_products_permanent_delete_permissions_and_fk_guard(pg_conn):
+    import json
+
+    owner_id, store_a, _, _ = _provision_tenant(pg_conn, "pdel-owner")
+    mgr_id, _, _, mgr_email = _provision_tenant(pg_conn, "pdel-mgr")
+    cashier_id, _, _, cashier_email = _provision_tenant(pg_conn, "pdel-cashier")
+    custom_cashier_id, _, _, custom_email = _provision_tenant(pg_conn, "pdel-custom")
+    other_owner_id, _, _, _ = _provision_tenant(pg_conn, "pdel-other")
+
+    for uid, email, role, perms in (
+        (mgr_id, mgr_email, "manager", None),
+        (cashier_id, cashier_email, "cashier", None),
+        (custom_cashier_id, custom_email, "cashier", json.dumps(["product:write"])),
+    ):
+        _add_store_member(
+            pg_conn,
+            owner_id=owner_id,
+            store_id=store_a,
+            user_id=uid,
+            email=email,
+            role=role,
+            custom_permissions_json=perms,
+        )
+
+    _set_rls_user(pg_conn, owner_id)
+    prod_ids: dict[str, uuid.UUID] = {}
+    for key in ("owner", "mgr", "custom", "referenced"):
+        pid = uuid.uuid4()
+        pg_conn.execute(
+            text(
+                """
+                INSERT INTO public.products (
+                    id, store_id, name, sku, category, unit_type,
+                    price, cost_price, stock, low_stock_threshold
+                )
+                VALUES (
+                    :id, :sid, :name, :sku, 'General', 'pcs',
+                    20.00, 10.00, 5, 1
+                )
+                """
+            ),
+            {"id": pid, "sid": store_a, "name": f"Del-{key}", "sku": f"DEL-{key}-{uuid.uuid4().hex[:6]}"},
+        )
+        prod_ids[key] = pid
+
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.stock_movements (id, store_id, product_id, quantity_change, movement_type, balance_after)
+            VALUES (:id, :sid, :pid, 5, 'restock', 5)
+            """
+        ),
+        {"id": uuid.uuid4(), "sid": store_a, "pid": prod_ids["referenced"]},
+    )
+
+    # Default cashier and cross-tenant owner cannot delete products
+    _set_rls_user(pg_conn, cashier_id)
+    assert (
+        pg_conn.execute(
+            text("DELETE FROM public.products WHERE id = :pid"),
+            {"pid": prod_ids["owner"]},
+        ).rowcount
+        == 0
+    )
+
+    _set_rls_user(pg_conn, other_owner_id)
+    assert (
+        pg_conn.execute(
+            text("DELETE FROM public.products WHERE id = :pid"),
+            {"pid": prod_ids["owner"]},
+        ).rowcount
+        == 0
+    )
+
+    # Owner, manager, and cashier with custom product:write can delete unreferenced products
+    for uid, key in ((owner_id, "owner"), (mgr_id, "mgr"), (custom_cashier_id, "custom")):
+        _set_rls_user(pg_conn, uid)
+        assert (
+            pg_conn.execute(
+                text("DELETE FROM public.products WHERE id = :pid"),
+                {"pid": prod_ids[key]},
+            ).rowcount
+            == 1
+        )
+
+    # Referenced product delete is still blocked by DB foreign key constraints
+    _set_rls_user(pg_conn, owner_id)
+    with pytest.raises(IntegrityError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text("DELETE FROM public.products WHERE id = :pid"),
+                {"pid": prod_ids["referenced"]},
+            )
+
+
+def test_rls_owner_only_governance_on_stores_members_and_invites(pg_conn):
+    from app.security import hash_token
+
+    owner_id, store_a, _, _ = _provision_tenant(pg_conn, "gov-owner")
+    mgr_id, _, _, mgr_email = _provision_tenant(pg_conn, "gov-mgr")
+    cashier_id, _, _, cashier_email = _provision_tenant(pg_conn, "gov-cashier")
+    invitee_id, _, _, invitee_email = _provision_tenant(pg_conn, "gov-invitee")
+
+    _add_store_member(
+        pg_conn,
+        owner_id=owner_id,
+        store_id=store_a,
+        user_id=mgr_id,
+        email=mgr_email,
+        role="manager",
+    )
+    _add_store_member(
+        pg_conn,
+        owner_id=owner_id,
+        store_id=store_a,
+        user_id=cashier_id,
+        email=cashier_email,
+        role="cashier",
+    )
+
+    _set_rls_user(pg_conn, owner_id)
+    invite_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.invites (id, store_id, email, role, token_hash, created_by_user_id, expires_at)
+            VALUES (:id, :sid, :email, 'cashier', :th, :cb, :exp)
+            """
+        ),
+        {
+            "id": invite_id,
+            "sid": store_a,
+            "email": invitee_email,
+            "th": hash_token(uuid.uuid4().hex),
+            "cb": owner_id,
+            "exp": datetime.now(timezone.utc) + timedelta(days=1),
+        },
+    )
+
+    # Manager cannot update store, update members, or read/insert/update invites
+    _set_rls_user(pg_conn, mgr_id)
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.stores SET name = 'Manager Renamed' WHERE id = :sid"),
+            {"sid": store_a},
+        ).rowcount
+        == 0
+    )
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.members SET role = 'owner' WHERE store_id = :sid AND user_id = :uid"),
+            {"sid": store_a, "uid": cashier_id},
+        ).rowcount
+        == 0
+    )
+    assert (
+        pg_conn.execute(
+            text("SELECT count(*) FROM public.invites WHERE id = :iid"),
+            {"iid": invite_id},
+        ).scalar()
+        == 0
+    )
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.invites SET revoked_at = now() WHERE id = :iid"),
+            {"iid": invite_id},
+        ).rowcount
+        == 0
+    )
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.invites (id, store_id, email, role, token_hash, created_by_user_id, expires_at)
+                    VALUES (:id, :sid, 'blocked@example.com', 'cashier', :th, :cb, :exp)
+                    """
+                ),
+                {
+                    "id": uuid.uuid4(),
+                    "sid": store_a,
+                    "th": hash_token(uuid.uuid4().hex),
+                    "cb": mgr_id,
+                    "exp": datetime.now(timezone.utc) + timedelta(days=1),
+                },
+            )
+
+    # Owner can update store, update member, and read/update invites
+    _set_rls_user(pg_conn, owner_id)
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.stores SET name = 'Owner Renamed' WHERE id = :sid"),
+            {"sid": store_a},
+        ).rowcount
+        == 1
+    )
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.members SET salary_amount = 15000.00 WHERE store_id = :sid AND user_id = :uid"),
+            {"sid": store_a, "uid": cashier_id},
+        ).rowcount
+        == 1
+    )
+    assert (
+        pg_conn.execute(
+            text("SELECT count(*) FROM public.invites WHERE id = :iid"),
+            {"iid": invite_id},
+        ).scalar()
+        == 1
+    )
+    revokable_invite_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.invites (id, store_id, email, role, token_hash, created_by_user_id, expires_at)
+            VALUES (:id, :sid, 'revoke-check@example.com', 'cashier', :th, :cb, :exp)
+            """
+        ),
+        {
+            "id": revokable_invite_id,
+            "sid": store_a,
+            "th": hash_token(uuid.uuid4().hex),
+            "cb": owner_id,
+            "exp": datetime.now(timezone.utc) + timedelta(days=1),
+        },
+    )
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.invites SET revoked_at = now() WHERE id = :iid"),
+            {"iid": revokable_invite_id},
+        ).rowcount
+        == 1
+    )
+
+    # Invitee can still view and accept their own invite and insert their membership
+    _set_rls_user(pg_conn, invitee_id)
+    assert (
+        pg_conn.execute(
+            text("SELECT count(*) FROM public.invites WHERE id = :iid"),
+            {"iid": invite_id},
+        ).scalar()
+        == 1
+    )
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.members (id, user_id, store_id, role, status)
+            VALUES (:id, :uid, :sid, 'cashier', 'active')
+            """
+        ),
+        {"id": uuid.uuid4(), "uid": invitee_id, "sid": store_a},
+    )
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.invites SET accepted_at = now() WHERE id = :iid"),
+            {"iid": invite_id},
+        ).rowcount
+        == 1
+    )
+
+
+def test_schema_drift_constraints_enforced_on_postgres(pg_conn):
+    owner_id, store_a, _, _ = _provision_tenant(pg_conn, "drift-owner")
+    _set_rls_user(pg_conn, owner_id)
+
+    # 1. ck_invoice_amounts_nonnegative rejects negative tax_amount
+    with pytest.raises(IntegrityError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.invoices (
+                        id, store_id, cashier_user_id, invoice_number,
+                        subtotal, discount, tax_rate, tax_amount, total, status
+                    )
+                    VALUES (
+                        :id, :sid, :uid, :num,
+                        100.00, 0.00, 13.00, -1.00, 99.00, 'draft'
+                    )
+                    """
+                ),
+                {
+                    "id": uuid.uuid4(),
+                    "sid": store_a,
+                    "uid": owner_id,
+                    "num": f"NEG-TAX-{uuid.uuid4().hex[:6]}",
+                },
+            )
+
+    # 2. invoices_party_id_fkey rejects nonexistent party_id
+    with pytest.raises(IntegrityError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.invoices (
+                        id, store_id, cashier_user_id, invoice_number,
+                        subtotal, discount, tax_rate, tax_amount, total, status, party_id
+                    )
+                    VALUES (
+                        :id, :sid, :uid, :num,
+                        100.00, 0.00, 0.00, 0.00, 100.00, 'draft', :pid
+                    )
+                    """
+                ),
+                {
+                    "id": uuid.uuid4(),
+                    "sid": store_a,
+                    "uid": owner_id,
+                    "num": f"BAD-PARTY-{uuid.uuid4().hex[:6]}",
+                    "pid": uuid.uuid4(),
+                },
+            )
+
+    # 3. uq_notification_preferences_store_user rejects duplicate (store_id, user_id)
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.notification_preferences (id, store_id, user_id)
+            VALUES (:id, :sid, :uid)
+            """
+        ),
+        {"id": uuid.uuid4(), "sid": store_a, "uid": owner_id},
+    )
+    with pytest.raises(IntegrityError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.notification_preferences (id, store_id, user_id)
+                    VALUES (:id, :sid, :uid)
+                    """
+                ),
+                {"id": uuid.uuid4(), "sid": store_a, "uid": owner_id},
+            )
