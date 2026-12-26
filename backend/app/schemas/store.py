@@ -3,10 +3,20 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 from app.dependencies import ALL_PERMISSIONS, OWNER_ONLY_PERMISSIONS
+from app.schemas.common import require_non_blank, require_non_blank_optional
 from app.security import validate_http_url
+
+NON_NULLABLE_STORE_UPDATE_FIELDS = (
+    "name",
+    "theme_color",
+    "currency_code",
+    "tax_rate",
+    "is_tax_inclusive",
+    "setup_completed",
+)
 
 
 class StoreCreateRequest(BaseModel):
@@ -18,6 +28,11 @@ class StoreCreateRequest(BaseModel):
     business_category: str | None = Field(default=None, max_length=100)
     store_photo_url: str | None = None
     setup_completed: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return require_non_blank(value, min_length=2, field_label="name")
 
     @field_validator("store_photo_url")
     @classmethod
@@ -33,9 +48,25 @@ class StoreUpdateRequest(BaseModel):
     phone: str | None = Field(default=None, max_length=30)
     business_category: str | None = Field(default=None, max_length=100)
     store_photo_url: str | None = None
-    tax_rate: Decimal | None = Field(default=None, ge=0, le=100)
+    tax_rate: Decimal | None = Field(default=None, ge=0, le=100, max_digits=5, decimal_places=2)
     is_tax_inclusive: bool | None = None
     setup_completed: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str | None) -> str | None:
+        return require_non_blank_optional(value, min_length=2, field_label="name")
+
+    @model_validator(mode="after")
+    def reject_explicit_nulls(self) -> "StoreUpdateRequest":
+        null_fields = [
+            field
+            for field in NON_NULLABLE_STORE_UPDATE_FIELDS
+            if field in self.model_fields_set and getattr(self, field) is None
+        ]
+        if null_fields:
+            raise ValueError(f"Fields cannot be null: {', '.join(null_fields)}")
+        return self
 
     @field_validator("store_photo_url")
     @classmethod
@@ -79,7 +110,7 @@ class MemberRoleUpdateRequest(BaseModel):
     role: Literal["owner", "manager", "cashier"]
     is_active: bool = True
     custom_permissions: list[str] | None = None
-    salary_amount: Decimal | None = Field(default=None, ge=0)
+    salary_amount: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     salary_cycle: Literal["monthly", "weekly", "daily"] | None = None
 
     @field_validator("custom_permissions")
@@ -116,3 +147,8 @@ class InviteCreateResponse(BaseModel):
 
 class InviteAcceptRequest(BaseModel):
     token: str = Field(min_length=10)
+
+    @field_validator("token")
+    @classmethod
+    def validate_token(cls, value: str) -> str:
+        return require_non_blank(value, min_length=10, field_label="token")

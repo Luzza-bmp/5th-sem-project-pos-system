@@ -4,12 +4,13 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import StoreContext, require_permission
 from app.models.party import Party
+from app.schemas.common import require_non_blank, require_non_blank_optional
 from app.services.audit_service import log_audit
 
 router = APIRouter(prefix="/stores/{store_id}/parties", tags=["Customers & Suppliers"])
@@ -21,10 +22,15 @@ class PartyCreateRequest(BaseModel):
     phone: str | None = Field(default=None, max_length=40)
     email: str | None = Field(default=None, max_length=255)
     address: str | None = None
-    opening_balance: Decimal = Field(default=Decimal("0.00"))
-    receivable_balance: Decimal = Field(default=Decimal("0.00"), ge=0)
-    payable_balance: Decimal = Field(default=Decimal("0.00"), ge=0)
+    opening_balance: Decimal = Field(default=Decimal("0.00"), max_digits=12, decimal_places=2)
+    receivable_balance: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=12, decimal_places=2)
+    payable_balance: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=12, decimal_places=2)
     notes: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return require_non_blank(value, min_length=1, field_label="name")
 
 
 class PartyUpdateRequest(BaseModel):
@@ -32,10 +38,15 @@ class PartyUpdateRequest(BaseModel):
     phone: str | None = Field(default=None, max_length=40)
     email: str | None = Field(default=None, max_length=255)
     address: str | None = None
-    opening_balance: Decimal | None = None
-    receivable_balance: Decimal | None = Field(default=None, ge=0)
-    payable_balance: Decimal | None = Field(default=None, ge=0)
+    opening_balance: Decimal | None = Field(default=None, max_digits=12, decimal_places=2)
+    receivable_balance: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
+    payable_balance: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     notes: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str | None) -> str | None:
+        return require_non_blank_optional(value, min_length=1, field_label="name")
 
 
 class PartyOut(BaseModel):

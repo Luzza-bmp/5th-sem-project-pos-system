@@ -5,9 +5,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.schemas.common import PG_INT32_MAX, require_non_blank
 from app.security import validate_http_url, validate_photo_url
 
-PG_INT32_MAX = 2_147_483_647
 MAX_CSV_CHARS = 2_000_000
 NON_NULLABLE_PRODUCT_UPDATE_FIELDS = (
     "name",
@@ -243,6 +243,11 @@ class CustomItemInput(BaseModel):
     qty: int = Field(gt=0, le=10000)
     unit_price: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
 
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return require_non_blank(value, min_length=1, field_label="name")
+
 
 class InvoiceCreateRequest(BaseModel):
     customer_name: str | None = Field(default=None, max_length=120)
@@ -255,6 +260,11 @@ class InvoiceCreateRequest(BaseModel):
     items: list[InvoiceItemInput] = Field(default_factory=list)
     custom_items: list[CustomItemInput] = Field(default_factory=list)
 
+    @field_validator("payment_method")
+    @classmethod
+    def validate_payment_method(cls, value: str) -> str:
+        return require_non_blank(value, min_length=1, field_label="payment_method")
+
 
 class InvoiceUpdateRequest(BaseModel):
     customer_name: str | None = Field(default=None, max_length=120)
@@ -264,6 +274,11 @@ class InvoiceUpdateRequest(BaseModel):
 
 class InvoiceReturnRequest(BaseModel):
     reason: str = Field(min_length=2, max_length=300)
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        return require_non_blank(value, min_length=2, field_label="reason")
 
 
 class InvoiceItemOut(BaseModel):
@@ -331,3 +346,8 @@ class PaymentVerifyRequest(BaseModel):
     paid_amount: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
     provider_token: str | None = None
     simulate_outcome: Literal["success", "failed", "timeout"] = "success"
+
+    @field_validator("provider_ref")
+    @classmethod
+    def validate_provider_ref(cls, value: str) -> str:
+        return require_non_blank(value, min_length=3, field_label="provider_ref")

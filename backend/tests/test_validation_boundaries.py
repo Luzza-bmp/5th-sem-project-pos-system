@@ -1,0 +1,272 @@
+from decimal import Decimal
+
+
+def _register_and_create_store(client, email: str = "boundary@pasaley.np", store_name: str = "Boundary Mart"):
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "full_name": "Boundary Owner", "password": "Password123!"},
+    )
+    assert reg.status_code == 201
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    store = client.post("/api/v1/stores", headers=headers, json={"name": store_name})
+    assert store.status_code == 201
+    return headers, store.json()["id"]
+
+
+def test_m07_store_and_member_validation_boundaries(client):
+    headers, store_id = _register_and_create_store(client, email="m07store@pasaley.np")
+
+    # Whitespace-only store names rejected
+    assert client.post("/api/v1/stores", headers=headers, json={"name": "   "}).status_code == 422
+    assert client.patch(f"/api/v1/stores/{store_id}", headers=headers, json={"name": "   "}).status_code == 422
+
+    # Explicit null for non-nullable store fields rejected
+    for field in ("name", "theme_color", "currency_code", "tax_rate", "is_tax_inclusive", "setup_completed"):
+        res = client.patch(f"/api/v1/stores/{store_id}", headers=headers, json={field: None})
+        assert res.status_code == 422, f"Expected 422 for store {field}=null, got {res.status_code}"
+
+    # tax_rate Numeric(5, 2) precision
+    assert client.patch(f"/api/v1/stores/{store_id}", headers=headers, json={"tax_rate": "13.125"}).status_code == 422
+
+    # salary_amount Numeric(12, 2) bounds
+    members = client.get(f"/api/v1/stores/{store_id}/members", headers=headers).json()
+    owner_member_id = members[0]["id"]
+    assert (
+        client.patch(
+            f"/api/v1/stores/{store_id}/members/{owner_member_id}",
+            headers=headers,
+            json={"role": "owner", "is_active": True, "salary_amount": "10000000000.00"},
+        ).status_code
+        == 422
+    )
+
+    # Whitespace-only invite token rejected
+    assert (
+        client.post(
+            "/api/v1/stores/invites/accept",
+            headers=headers,
+            json={"token": "            "},
+        ).status_code
+        == 422
+    )
+
+
+def test_m07_pos_products_and_stock_count_boundaries(client):
+    headers, store_id = _register_and_create_store(client, email="m07pos@pasaley.np")
+
+    # Whitespace-only product fields rejected
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/products",
+            headers=headers,
+            json={"name": "   ", "unit_price": "10.00"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/products",
+            headers=headers,
+            json={"name": "Valid", "category": "   ", "unit_price": "10.00"},
+        ).status_code
+        == 422
+    )
+
+    # 32-bit int and Numeric(12, 2) bounds on product
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/products",
+            headers=headers,
+            json={"name": "OverflowQty", "unit_price": "10.00", "stock_qty": 2_147_483_648},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/products",
+            headers=headers,
+            json={"name": "OverflowPrice", "unit_price": "10000000000.00"},
+        ).status_code
+        == 422
+    )
+
+    prod = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Rice 5kg", "unit_price": "500.00", "stock_qty": 10},
+    ).json()
+
+    # Stock count whitespace title & 32-bit overflow
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/products/stock-counts",
+            headers=headers,
+            json={"title": "   ", "items": [{"product_id": prod["id"], "counted_qty": 5}]},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/products/stock-counts",
+            headers=headers,
+            json={"title": "Audit", "items": [{"product_id": prod["id"], "counted_qty": 2_147_483_648}]},
+        ).status_code
+        == 422
+    )
+
+    # POS invoice custom item whitespace name, whitespace payment_method, whitespace return reason, whitespace provider_ref
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices",
+            headers=headers,
+            json={"custom_items": [{"name": "   ", "qty": 1, "unit_price": "50.00"}]},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices",
+            headers=headers,
+            json={"payment_method": "   ", "items": [{"product_id": prod["id"], "qty": 1}]},
+        ).status_code
+        == 422
+    )
+
+    inv = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        headers=headers,
+        json={"items": [{"product_id": prod["id"], "qty": 1}]},
+    ).json()
+    pay = client.post(
+        f"/api/v1/stores/{store_id}/payments/initiate",
+        headers=headers,
+        json={"invoice_id": inv["id"], "provider": "cash"},
+    ).json()
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/payments/verify",
+            headers=headers,
+            json={"provider_ref": "   ", "paid_amount": pay["amount"]},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/payments/verify",
+            headers=headers,
+            json={"provider_ref": pay["provider_ref"], "paid_amount": pay["amount"], "simulate_outcome": "success"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{inv['id']}/return",
+            headers=headers,
+            json={"reason": "   "},
+        ).status_code
+        == 422
+    )
+
+
+def test_m07_parties_devices_and_accounting_boundaries(client):
+    headers, store_id = _register_and_create_store(client, email="m07ops@pasaley.np")
+
+    # Parties whitespace & Numeric(12, 2) bounds
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/parties",
+            headers=headers,
+            json={"party_type": "supplier", "name": "   "},
+        ).status_code
+        == 422
+    )
+    for bad_bal in ("10000000000.00", "-10000000000.00", "10.123"):
+        assert (
+            client.post(
+                f"/api/v1/stores/{store_id}/parties",
+                headers=headers,
+                json={"party_type": "customer", "name": "BadBal", "opening_balance": bad_bal},
+            ).status_code
+            == 422
+        )
+    # Valid negative opening_balance succeeds
+    ok_party = client.post(
+        f"/api/v1/stores/{store_id}/parties",
+        headers=headers,
+        json={"party_type": "customer", "name": "Credit Customer", "opening_balance": "-500.25"},
+    )
+    assert ok_party.status_code == 201
+    assert (
+        client.patch(
+            f"/api/v1/stores/{store_id}/parties/{ok_party.json()['id']}",
+            headers=headers,
+            json={"name": "   "},
+        ).status_code
+        == 422
+    )
+
+    # Devices whitespace & search whitespace & audit extreme page
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/devices",
+            headers=headers,
+            json={"device_name": "   "},
+        ).status_code
+        == 422
+    )
+    assert client.get(f"/api/v1/stores/{store_id}/search?q=%20%20%20", headers=headers).status_code == 422
+    assert client.get(f"/api/v1/stores/{store_id}/audit?page=2147483648", headers=headers).status_code == 422
+
+    # Accounting whitespace & Numeric(12, 2) bounds & balance overflow
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/accounting/categories",
+            headers=headers,
+            json={"name": "   ", "kind": "expense"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/accounting/accounts",
+            headers=headers,
+            json={"name": "   "},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/accounting/accounts",
+            headers=headers,
+            json={"name": "Overflow Vault", "balance": "10000000000.00"},
+        ).status_code
+        == 422
+    )
+    acc = client.post(
+        f"/api/v1/stores/{store_id}/accounting/accounts",
+        headers=headers,
+        json={"name": "Near Limit Vault", "balance": "9999999999.00"},
+    )
+    assert acc.status_code == 201
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/accounting/entries",
+            headers=headers,
+            json={"entry_type": "income", "amount": "10.00", "description": "   "},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/accounting/entries",
+            headers=headers,
+            json={
+                "entry_type": "income",
+                "cash_account_id": acc.json()["id"],
+                "amount": "5.00",
+                "description": "Overflowing deposit",
+            },
+        ).status_code
+        == 422
+    )
+

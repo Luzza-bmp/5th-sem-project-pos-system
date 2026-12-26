@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -16,6 +16,7 @@ from app.dependencies import StoreContext, require_permission
 from app.models.accounting import CashAccount, FinancialEntry, LedgerCategory
 from app.models.invoice import Invoice
 from app.models.party import Party
+from app.schemas.common import MAX_NUMERIC_12_2, require_non_blank
 from app.services.audit_service import log_audit
 
 router = APIRouter(prefix="/stores/{store_id}/accounting", tags=["Accounting & Cash"])
@@ -25,6 +26,11 @@ class CategoryCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     kind: Literal["income", "expense"]
     description: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return require_non_blank(value, min_length=1, field_label="name")
 
 
 class CategoryOut(BaseModel):
@@ -40,8 +46,13 @@ class CategoryOut(BaseModel):
 class CashAccountCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     account_type: Literal["cash", "bank"] = "cash"
-    balance: Decimal = Field(default=Decimal("0.00"))
+    balance: Decimal = Field(default=Decimal("0.00"), max_digits=12, decimal_places=2)
     is_default: bool = False
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return require_non_blank(value, min_length=1, field_label="name")
 
 
 class CashAccountOut(BaseModel):
@@ -61,6 +72,11 @@ class EntryCreateRequest(BaseModel):
     cash_account_id: uuid.UUID | None = None
     amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     description: str = Field(min_length=1, max_length=255)
+
+    @field_validator("description")
+    @classmethod
+    def validate_description(cls, value: str) -> str:
+        return require_non_blank(value, min_length=1, field_label="description")
 
 
 class EntryOut(BaseModel):
@@ -291,10 +307,17 @@ def create_entry(
         acc = db.query(CashAccount).filter(CashAccount.id == payload.cash_account_id, CashAccount.store_id == ctx.store.id).first()
         if acc is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cash account not found")
-        if payload.entry_type == "income":
-            acc.balance += payload.amount
-        else:
-            acc.balance -= payload.amount
+        new_balance = (
+            acc.balance + payload.amount
+            if payload.entry_type == "income"
+            else acc.balance - payload.amount
+        )
+        if abs(new_balance) > MAX_NUMERIC_12_2:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Resulting cash account balance exceeds maximum allowed precision",
+            )
+        acc.balance = new_balance
 
     entry = FinancialEntry(
         store_id=ctx.store.id,

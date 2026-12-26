@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
@@ -18,6 +18,7 @@ from app.models.operations import (
 )
 from app.models.party import Party
 from app.models.product import Product
+from app.schemas.common import PG_INT32_MAX, require_non_blank
 
 router = APIRouter(prefix="/stores/{store_id}", tags=["Operations, Audit & Sync"])
 
@@ -38,6 +39,11 @@ class DeviceCreateRequest(BaseModel):
     device_name: str = Field(min_length=2, max_length=120)
     device_type: Literal["desktop", "tablet", "mobile", "pos_terminal"] = "desktop"
     sync_mode: Literal["cloud", "lan", "offline"] = "cloud"
+
+    @field_validator("device_name")
+    @classmethod
+    def validate_device_name(cls, value: str) -> str:
+        return require_non_blank(value, min_length=2, field_label="device_name")
 
 
 class DeviceOut(BaseModel):
@@ -74,10 +80,19 @@ def cross_feature_search(
     ctx: StoreContext = Depends(require_permission("product:read")),
     db: Session = Depends(get_db),
 ):
-    pattern = f"%{q.strip()}%"
+    cleaned_q = q.strip()
+    if not cleaned_q:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Search query must not be blank",
+        )
+    pattern = f"%{cleaned_q}%"
     products = (
         db.query(Product)
-        .filter(Product.store_id == ctx.store.id, or_(Product.name.ilike(pattern), Product.sku.ilike(pattern), Product.category.ilike(pattern)))
+        .filter(
+            Product.store_id == ctx.store.id,
+            or_(Product.name.ilike(pattern), Product.sku.ilike(pattern), Product.category.ilike(pattern)),
+        )
         .limit(8)
         .all()
     )
@@ -102,7 +117,7 @@ def cross_feature_search(
 
 @router.get("/audit")
 def list_audit_events(
-    page: int = Query(default=1, ge=1),
+    page: int = Query(default=1, ge=1, le=PG_INT32_MAX // 100),
     limit: int = Query(default=20, ge=1, le=100),
     device: str | None = Query(default=None),
     ctx: StoreContext = Depends(require_permission("audit:read")),
