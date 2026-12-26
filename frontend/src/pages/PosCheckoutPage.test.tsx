@@ -371,4 +371,372 @@ describe("PosCheckoutPage tax calculation", () => {
     });
     expect(screen.getByText(/Cart 1 \(1\)/)).toBeInTheDocument();
   });
+
+  it("updates default unit prices on mode switch while preserving manual overrides and zero-cost fallback", async () => {
+    mockActiveStore = {
+      ...mockActiveStore,
+      tax_rate: "0.00",
+      is_tax_inclusive: false,
+    };
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path.includes("/products")) {
+        return Promise.resolve([
+          {
+            id: "prod-1",
+            store_id: "store-1",
+            name: "Organic Tea",
+            sku: "TEA-01",
+            category: "Beverages",
+            unit_type: "pcs",
+            unit_price: "1000.00",
+            cost_price: "600.00",
+            stock_qty: 10,
+            low_stock_threshold: 2,
+            is_active: true,
+            created_at: "2026-12-01T00:00:00Z",
+          },
+          {
+            id: "prod-2",
+            store_id: "store-1",
+            name: "Spiced Chai",
+            sku: "CHAI-01",
+            category: "Beverages",
+            unit_type: "pcs",
+            unit_price: "500.00",
+            cost_price: "300.00",
+            stock_qty: 10,
+            low_stock_threshold: 2,
+            is_active: true,
+            created_at: "2026-12-01T00:00:00Z",
+          },
+          {
+            id: "prod-3",
+            store_id: "store-1",
+            name: "Zero Cost Item",
+            sku: "ZERO-01",
+            category: "General",
+            unit_type: "pcs",
+            unit_price: "200.00",
+            cost_price: "0.00",
+            stock_qty: 10,
+            low_stock_threshold: 2,
+            is_active: true,
+            created_at: "2026-12-01T00:00:00Z",
+          },
+        ]);
+      }
+      if (path.endsWith("/invoices") && opts?.method === "POST") {
+        return Promise.resolve({
+          id: "inv-mode-1",
+          store_id: "store-1",
+          invoice_number: "PUR-00001",
+          customer_name: null,
+          status: "draft",
+          subtotal: "1250.00",
+          discount: "0.00",
+          tax_rate: "0.00",
+          tax_amount: "0.00",
+          is_tax_inclusive: false,
+          total: "1250.00",
+          finalized_at: null,
+          created_at: "2026-12-01T00:00:00Z",
+          items: [],
+          payments: [],
+        });
+      }
+      if (path.endsWith("/payments/initiate")) {
+        return Promise.resolve({
+          id: "pay-mode-1",
+          store_id: "store-1",
+          invoice_id: "inv-mode-1",
+          provider: "cash",
+          provider_ref: "CASH-MODE",
+          amount: "1250.00",
+          status: "initiated",
+          qr_payload: null,
+          expires_at: "2026-12-01T00:15:00Z",
+          verified_at: null,
+          created_at: "2026-12-01T00:00:00Z",
+        });
+      }
+      if (path.endsWith("/payments/verify")) {
+        return Promise.resolve({
+          payment: {
+            id: "pay-mode-1",
+            store_id: "store-1",
+            invoice_id: "inv-mode-1",
+            provider: "cash",
+            provider_ref: "CASH-MODE",
+            amount: "1250.00",
+            status: "verified",
+            qr_payload: null,
+            expires_at: "2026-12-01T00:15:00Z",
+            verified_at: "2026-12-01T00:00:01Z",
+            created_at: "2026-12-01T00:00:00Z",
+          },
+          invoice: {
+            id: "inv-mode-1",
+            store_id: "store-1",
+            invoice_number: "PUR-00001",
+            customer_name: null,
+            status: "paid",
+            subtotal: "1250.00",
+            discount: "0.00",
+            tax_rate: "0.00",
+            tax_amount: "0.00",
+            is_tax_inclusive: false,
+            total: "1250.00",
+            finalized_at: "2026-12-01T00:00:01Z",
+            created_at: "2026-12-01T00:00:00Z",
+            items: [],
+            payments: [],
+          },
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    renderPage();
+
+    fireEvent.click(await screen.findByText("Organic Tea"));
+    fireEvent.click(screen.getByText("Spiced Chai"));
+    fireEvent.click(screen.getByText("Zero Cost Item"));
+
+    const teaPriceInput = screen.getByLabelText("Unit price for Organic Tea") as HTMLInputElement;
+    const chaiPriceInput = screen.getByLabelText("Unit price for Spiced Chai") as HTMLInputElement;
+    const zeroPriceInput = screen.getByLabelText("Unit price for Zero Cost Item") as HTMLInputElement;
+
+    expect(teaPriceInput.value).toBe("1000");
+    expect(chaiPriceInput.value).toBe("500");
+    expect(zeroPriceInput.value).toBe("200");
+
+    // Manually override Spiced Chai to 450
+    fireEvent.change(chaiPriceInput, { target: { value: "450" } });
+    expect(chaiPriceInput.value).toBe("450");
+
+    // Switch to Purchase Mode: Organic Tea -> 600, Spiced Chai -> 450 (preserved), Zero Cost Item -> 200 (fallback)
+    fireEvent.click(screen.getByRole("button", { name: "Purchase Mode" }));
+    expect(teaPriceInput.value).toBe("600");
+    expect(chaiPriceInput.value).toBe("450");
+    expect(zeroPriceInput.value).toBe("200");
+    expect(screen.getAllByText("NPR 1250.00").length).toBeGreaterThanOrEqual(2);
+
+    // Switch back to Sales Mode: Organic Tea -> 1000, Spiced Chai -> 450 (preserved)
+    fireEvent.click(screen.getByRole("button", { name: "Sales Mode" }));
+    expect(teaPriceInput.value).toBe("1000");
+    expect(chaiPriceInput.value).toBe("450");
+
+    // Switch back to Purchase Mode and checkout
+    fireEvent.click(screen.getByRole("button", { name: "Purchase Mode" }));
+    fireEvent.click(screen.getByRole("button", { name: /Checkout & Pay/i }));
+
+    await waitFor(() => {
+      const invoiceCall = mockApiFetch.mock.calls.find((c) => c[0] === "/stores/store-1/invoices");
+      expect(invoiceCall).toBeDefined();
+      const body = JSON.parse(invoiceCall![1].body as string);
+      expect(body.order_type).toBe("purchase");
+      const teaItem = body.items.find((i: { product_id: string }) => i.product_id === "prod-1");
+      const chaiItem = body.items.find((i: { product_id: string }) => i.product_id === "prod-2");
+      const zeroItem = body.items.find((i: { product_id: string }) => i.product_id === "prod-3");
+      expect(teaItem.unit_price).toBeUndefined();
+      expect(chaiItem.unit_price).toBe("450.00");
+      expect(zeroItem.unit_price).toBeUndefined();
+    });
+  });
+
+  it("guards cleared and invalid price override inputs so UI and payload never contain NaN", async () => {
+    renderPage();
+
+    fireEvent.click(await screen.findByText("Organic Tea"));
+    const priceInput = screen.getByLabelText("Unit price for Organic Tea") as HTMLInputElement;
+
+    // Override first, then clear input
+    fireEvent.change(priceInput, { target: { value: "850" } });
+    expect(priceInput.value).toBe("850");
+
+    fireEvent.change(priceInput, { target: { value: "" } });
+    expect(screen.queryByText(/NaN/i)).not.toBeInTheDocument();
+    // Reverts live calculation to default 1000 + 13% tax = 1130.00
+    expect(screen.getByText("NPR 1130.00")).toBeInTheDocument();
+
+    // Negative price input is rejected without producing NaN
+    fireEvent.change(priceInput, { target: { value: "-50" } });
+    expect(screen.queryByText(/NaN/i)).not.toBeInTheDocument();
+    expect(screen.getByText("NPR 1130.00")).toBeInTheDocument();
+
+    // Blur restores clean effective default
+    fireEvent.blur(priceInput);
+    expect(priceInput.value).toBe("1000");
+
+    fireEvent.click(screen.getByRole("button", { name: /Checkout & Pay/i }));
+
+    await waitFor(() => {
+      const invoiceCall = mockApiFetch.mock.calls.find((c) => c[0] === "/stores/store-1/invoices");
+      expect(invoiceCall).toBeDefined();
+      const body = JSON.parse(invoiceCall![1].body as string);
+      expect(body.items[0].unit_price).toBeUndefined();
+    });
+  });
+
+  it("rejects and clamps negative discount input in UI and never submits negative values", async () => {
+    renderPage();
+
+    fireEvent.click(await screen.findByText("Organic Tea"));
+    const discountInput = screen.getByLabelText(/Discount \(NPR\)/i) as HTMLInputElement;
+
+    fireEvent.change(discountInput, { target: { value: "-50" } });
+
+    expect(screen.getByText("Discount cannot be negative")).toBeInTheDocument();
+    expect(discountInput.value).toBe("0");
+    expect(screen.queryByText(/NaN/i)).not.toBeInTheDocument();
+    expect(screen.getByText("NPR 1130.00")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Checkout & Pay/i }));
+
+    await waitFor(() => {
+      const invoiceCall = mockApiFetch.mock.calls.find((c) => c[0] === "/stores/store-1/invoices");
+      expect(invoiceCall).toBeDefined();
+      const body = JSON.parse(invoiceCall![1].body as string);
+      expect(body.discount).toBe("0.00");
+    });
+  });
+
+  it("displays cost price for cashiers in purchase mode and ignores cached customPrice", async () => {
+    mockActiveStore = {
+      ...mockActiveStore,
+      role: "cashier" as unknown as "owner",
+      tax_rate: "0.00",
+    };
+    localStorage.setItem(
+      "pasaley_draft_carts_store-1",
+      JSON.stringify([
+        {
+          id: "cart-cashier",
+          label: "Cart 1",
+          orderType: "purchase",
+          customerName: "",
+          discount: "0",
+          taxRateOverride: "",
+          cart: [
+            {
+              product: {
+                id: "prod-1",
+                store_id: "store-1",
+                name: "Organic Tea",
+                sku: "TEA-01",
+                category: "Beverages",
+                unit_type: "pcs",
+                unit_price: "1000.00",
+                cost_price: "600.00",
+                stock_qty: 10,
+                low_stock_threshold: 2,
+                is_active: true,
+                created_at: "2026-12-01T00:00:00Z",
+              },
+              qty: 1,
+              customPrice: 777,
+            },
+          ],
+          customItems: [],
+        },
+      ])
+    );
+
+    renderPage();
+
+    await screen.findByText("Organic Tea");
+    expect(screen.queryByLabelText("Unit price for Organic Tea")).not.toBeInTheDocument();
+    expect(screen.getAllByText("600.00").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("NPR 600.00").length).toBeGreaterThanOrEqual(2);
+
+    fireEvent.click(screen.getByRole("button", { name: /Checkout & Pay/i }));
+
+    await waitFor(() => {
+      const invoiceCall = mockApiFetch.mock.calls.find((c) => c[0] === "/stores/store-1/invoices");
+      expect(invoiceCall).toBeDefined();
+      const body = JSON.parse(invoiceCall![1].body as string);
+      expect(body.items[0].unit_price).toBeUndefined();
+    });
+  });
+
+  it("preserves explicit 0 price override across mode switch and submits 0.00", async () => {
+    mockActiveStore = {
+      ...mockActiveStore,
+      tax_rate: "0.00",
+    };
+    renderPage();
+
+    fireEvent.click(await screen.findByText("Organic Tea"));
+    const priceInput = screen.getByLabelText("Unit price for Organic Tea") as HTMLInputElement;
+
+    fireEvent.change(priceInput, { target: { value: "0" } });
+    expect(priceInput.value).toBe("0");
+    expect(screen.getAllByText("NPR 0.00").length).toBeGreaterThanOrEqual(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Purchase Mode" }));
+    expect(priceInput.value).toBe("0");
+
+    fireEvent.click(screen.getByRole("button", { name: /Checkout & Pay/i }));
+
+    await waitFor(() => {
+      const invoiceCall = mockApiFetch.mock.calls.find((c) => c[0] === "/stores/store-1/invoices");
+      expect(invoiceCall).toBeDefined();
+      const body = JSON.parse(invoiceCall![1].body as string);
+      expect(body.items[0].unit_price).toBe("0.00");
+    });
+  });
+
+  it("normalizes legacy cached drafts and sanitizes invalid discount/price on load", async () => {
+    mockActiveStore = {
+      ...mockActiveStore,
+      tax_rate: "0.00",
+    };
+    localStorage.setItem(
+      "pasaley_draft_carts_store-1",
+      JSON.stringify([
+        {
+          id: "cart-legacy",
+          label: "Cart 1",
+          orderType: "sale",
+          customerName: "",
+          discount: "-25",
+          taxRateOverride: "",
+          cart: [
+            {
+              product: {
+                id: "prod-1",
+                store_id: "store-1",
+                name: "Organic Tea",
+                sku: "TEA-01",
+                category: "Beverages",
+                unit_type: "pcs",
+                unit_price: "1000.00",
+                cost_price: "600.00",
+                stock_qty: 10,
+                low_stock_threshold: 2,
+                is_active: true,
+                created_at: "2026-12-01T00:00:00Z",
+              },
+              qty: 1,
+              customPrice: 1000,
+              priceInput: "stale",
+            },
+          ],
+          customItems: [],
+        },
+      ])
+    );
+
+    renderPage();
+
+    const priceInput = (await screen.findByLabelText("Unit price for Organic Tea")) as HTMLInputElement;
+    const discountInput = screen.getByLabelText(/Discount \(NPR\)/i) as HTMLInputElement;
+
+    expect(priceInput.value).toBe("1000");
+    expect(discountInput.value).toBe("0");
+
+    // Because legacy customPrice === defaultPrice (1000) was normalized to undefined, switching mode updates to 600
+    fireEvent.click(screen.getByRole("button", { name: "Purchase Mode" }));
+    expect(priceInput.value).toBe("600");
+  });
 });

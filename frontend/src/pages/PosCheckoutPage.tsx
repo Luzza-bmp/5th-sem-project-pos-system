@@ -10,6 +10,71 @@ interface CartLine {
   product: Product;
   qty: number;
   customPrice?: number;
+  priceInput?: string;
+}
+
+const NEGATIVE_DISCOUNT_ERROR = "Discount cannot be negative";
+const INVALID_DISCOUNT_ERROR = "Discount must be a valid number";
+
+function getDefaultUnitPrice(product: Product, orderType: "sale" | "purchase"): number {
+  if (orderType === "purchase" && Number(product.cost_price) > 0) {
+    return Number(product.cost_price);
+  }
+  return Number(product.unit_price);
+}
+
+function getEffectiveUnitPrice(
+  line: CartLine,
+  orderType: "sale" | "purchase",
+  canOverridePrice = true
+): number {
+  if (
+    canOverridePrice &&
+    line.customPrice !== undefined &&
+    Number.isFinite(line.customPrice) &&
+    line.customPrice >= 0
+  ) {
+    return line.customPrice;
+  }
+  return getDefaultUnitPrice(line.product, orderType);
+}
+
+function parseNonNegativeNumber(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0) return null;
+  return parsed;
+}
+
+function sanitizeLoadedSessions(rawSessions: DraftSession[]): DraftSession[] {
+  return rawSessions.map((session) => {
+    const orderType: "sale" | "purchase" = session.orderType === "purchase" ? "purchase" : "sale";
+    const parsedDiscount = parseNonNegativeNumber(String(session.discount ?? "0"));
+    return {
+      ...session,
+      orderType,
+      discount: parsedDiscount === null ? "0" : String(session.discount ?? "0"),
+      cart: Array.isArray(session.cart)
+        ? session.cart.map((line) => {
+            const hasValidCustom =
+              line.customPrice !== undefined &&
+              Number.isFinite(line.customPrice) &&
+              line.customPrice >= 0;
+            const defaultPrice = getDefaultUnitPrice(line.product, orderType);
+            // Normalize legacy drafts that eagerly persisted the mode default as customPrice.
+            const normalizedCustom =
+              hasValidCustom && line.customPrice !== defaultPrice ? line.customPrice : undefined;
+            return {
+              product: line.product,
+              qty: line.qty,
+              ...(normalizedCustom !== undefined ? { customPrice: normalizedCustom } : {}),
+            };
+          })
+        : [],
+      customItems: Array.isArray(session.customItems) ? session.customItems : [],
+    };
+  });
 }
 
 interface CustomCartItem {
@@ -70,8 +135,9 @@ export function PosCheckoutPage() {
       if (raw) {
         const parsed = JSON.parse(raw) as DraftSession[];
         if (Array.isArray(parsed) && parsed.length > 0) {
-          setSessions(parsed);
-          setActiveSessionId(parsed[0].id);
+          const sanitized = sanitizeLoadedSessions(parsed);
+          setSessions(sanitized);
+          setActiveSessionId(sanitized[0].id);
           return;
         }
       }
@@ -85,7 +151,15 @@ export function PosCheckoutPage() {
 
   useEffect(() => {
     if (!storeId || sessions.length === 0) return;
-    localStorage.setItem(storageKey, JSON.stringify(sessions));
+    const persistable = sessions.map((s) => ({
+      ...s,
+      cart: s.cart.map((l) => ({
+        product: l.product,
+        qty: l.qty,
+        ...(l.customPrice !== undefined ? { customPrice: l.customPrice } : {}),
+      })),
+    }));
+    localStorage.setItem(storageKey, JSON.stringify(persistable));
   }, [sessions, storeId, storageKey]);
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
@@ -125,14 +199,20 @@ export function PosCheckoutPage() {
         method: "POST",
         body: JSON.stringify({
           customer_name: activeSession.customerName.trim() || null,
-          discount: Number(activeSession.discount || 0).toFixed(2),
+          discount: discountVal.toFixed(2),
           tax_rate: parsedTaxOverride !== null ? parsedTaxOverride.toFixed(2) : undefined,
           order_type: activeSession.orderType,
           payment_method: provider === "cash" ? "cash" : provider === "esewa_test" ? "esewa" : "khalti",
           items: activeSession.cart.map((c) => ({
             product_id: c.product.id,
             qty: c.qty,
-            unit_price: canOverridePrice && c.customPrice !== undefined ? c.customPrice.toFixed(2) : undefined,
+            unit_price:
+              canOverridePrice &&
+              c.customPrice !== undefined &&
+              Number.isFinite(c.customPrice) &&
+              c.customPrice >= 0
+                ? c.customPrice.toFixed(2)
+                : undefined,
           })),
           custom_items: canOverridePrice
             ? activeSession.customItems.map((ci) => ({
@@ -234,11 +314,7 @@ export function PosCheckoutPage() {
         setErrorMsg(`${product.name} is out of stock`);
         return s;
       }
-      const defaultPrice =
-        s.orderType === "purchase" && Number(product.cost_price) > 0
-          ? Number(product.cost_price)
-          : Number(product.unit_price);
-      return { ...s, cart: [...s.cart, { product, qty: 1, customPrice: defaultPrice }] };
+      return { ...s, cart: [...s.cart, { product, qty: 1 }] };
     });
   };
 
@@ -257,11 +333,60 @@ export function PosCheckoutPage() {
     }));
   };
 
-  const adjustPrice = (productId: string, price: number) => {
+  const switchOrderType = (nextOrderType: "sale" | "purchase") => {
     updateActiveSession((s) => ({
       ...s,
-      cart: s.cart.map((l) => (l.product.id === productId ? { ...l, customPrice: Math.max(0, price) } : l)),
+      orderType: nextOrderType,
+      cart: s.cart.map((l) => (l.customPrice === undefined ? { ...l, priceInput: undefined } : l)),
     }));
+  };
+
+  const handlePriceInputChange = (productId: string, raw: string) => {
+    updateActiveSession((s) => ({
+      ...s,
+      cart: s.cart.map((l) => {
+        if (l.product.id !== productId) return l;
+        if (raw.trim() === "") {
+          return { ...l, priceInput: "", customPrice: undefined };
+        }
+        const parsed = parseNonNegativeNumber(raw);
+        if (parsed !== null) {
+          return { ...l, priceInput: raw, customPrice: parsed };
+        }
+        return l;
+      }),
+    }));
+  };
+
+  const handlePriceInputBlur = (productId: string) => {
+    updateActiveSession((s) => ({
+      ...s,
+      cart: s.cart.map((l) => (l.product.id === productId ? { ...l, priceInput: undefined } : l)),
+    }));
+  };
+
+  const handleDiscountChange = (raw: string) => {
+    const isDiscountError = (msg: string | null) =>
+      msg === NEGATIVE_DISCOUNT_ERROR || msg === INVALID_DISCOUNT_ERROR;
+
+    if (raw.trim() === "") {
+      setErrorMsg((prev) => (isDiscountError(prev) ? null : prev));
+      updateActiveSession((s) => ({ ...s, discount: "" }));
+      return;
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) {
+      setErrorMsg(INVALID_DISCOUNT_ERROR);
+      updateActiveSession((s) => ({ ...s, discount: "0" }));
+      return;
+    }
+    if (parsed < 0) {
+      setErrorMsg(NEGATIVE_DISCOUNT_ERROR);
+      updateActiveSession((s) => ({ ...s, discount: "0" }));
+      return;
+    }
+    setErrorMsg((prev) => (isDiscountError(prev) ? null : prev));
+    updateActiveSession((s) => ({ ...s, discount: raw }));
   };
 
   const addCustomItem = (e: React.FormEvent) => {
@@ -296,10 +421,10 @@ export function PosCheckoutPage() {
 
   const subtotal =
     activeSession.cart.reduce(
-      (sum, l) => sum + (l.customPrice ?? Number(l.product.unit_price)) * l.qty,
+      (sum, l) => sum + getEffectiveUnitPrice(l, activeSession.orderType, canOverridePrice) * l.qty,
       0
     ) + activeSession.customItems.reduce((sum, ci) => sum + ci.unit_price * ci.qty, 0);
-  const discountVal = Math.max(0, Number(activeSession.discount || 0));
+  const discountVal = parseNonNegativeNumber(activeSession.discount) ?? 0;
   const storeTaxRate = Number(activeStore?.tax_rate ?? 0) || 0;
   const isTaxInclusive = Boolean(activeStore?.is_tax_inclusive);
   const rawTaxOverride = (activeSession.taxRateOverride ?? "").trim();
@@ -367,13 +492,13 @@ export function PosCheckoutPage() {
         <div style={{ display: "flex", gap: 6 }}>
           <button
             className={`btn ${activeSession.orderType === "sale" ? "btn-primary" : "btn-secondary"}`}
-            onClick={() => updateActiveSession((s) => ({ ...s, orderType: "sale" }))}
+            onClick={() => switchOrderType("sale")}
           >
             Sales Mode
           </button>
           <button
             className={`btn ${activeSession.orderType === "purchase" ? "btn-primary" : "btn-secondary"}`}
-            onClick={() => updateActiveSession((s) => ({ ...s, orderType: "purchase" }))}
+            onClick={() => switchOrderType("purchase")}
           >
             Purchase Mode
           </button>
@@ -525,12 +650,19 @@ export function PosCheckoutPage() {
                           step="0.01"
                           min="0"
                           className="input"
+                          aria-label={`Unit price for ${line.product.name}`}
                           style={{ width: 95, padding: "4px 8px", fontSize: 12 }}
-                          value={line.customPrice ?? Number(line.product.unit_price)}
-                          onChange={(e) => adjustPrice(line.product.id, Number(e.target.value))}
+                          value={
+                            line.priceInput ??
+                            String(getEffectiveUnitPrice(line, activeSession.orderType, canOverridePrice))
+                          }
+                          onChange={(e) => handlePriceInputChange(line.product.id, e.target.value)}
+                          onBlur={() => handlePriceInputBlur(line.product.id)}
                         />
                       ) : (
-                        <span style={{ fontWeight: 600 }}>{Number(line.product.unit_price).toFixed(2)}</span>
+                        <span style={{ fontWeight: 600 }}>
+                          {getEffectiveUnitPrice(line, activeSession.orderType, canOverridePrice).toFixed(2)}
+                        </span>
                       )}
                     </div>
                   </div>
@@ -580,14 +712,17 @@ export function PosCheckoutPage() {
           <div style={{ display: "grid", gap: 8 }}>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>
               <div>
-                <label style={{ fontSize: 12, color: "var(--text-muted)" }}>Discount ({currency})</label>
+                <label htmlFor="pos-discount-input" style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                  Discount ({currency})
+                </label>
                 <input
+                  id="pos-discount-input"
                   className="input"
                   type="number"
                   min="0"
                   step="0.01"
                   value={activeSession.discount}
-                  onChange={(e) => updateActiveSession((s) => ({ ...s, discount: e.target.value }))}
+                  onChange={(e) => handleDiscountChange(e.target.value)}
                 />
               </div>
               <div>
