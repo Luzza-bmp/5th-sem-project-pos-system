@@ -323,7 +323,6 @@ def test_m07_parties_devices_and_accounting_boundaries(client):
     )
 
 
-
 def test_m09_search_excludes_archived_products_and_includes_restored(client):
     headers, store_id = _register_and_create_store(client, email="m09@pasaley.np")
     p1 = client.post(
@@ -353,3 +352,39 @@ def test_m09_search_excludes_archived_products_and_includes_restored(client):
     found_ids_after = [item["id"] for item in res_after.json()["products"]]
     assert p1["id"] in found_ids_after
     assert p2["id"] in found_ids_after
+
+
+def test_l07_list_parties_pagination_and_bounds(client):
+    headers, store_id = _register_and_create_store(client, email="l07@pasaley.np")
+    created_ids = []
+    for name in ("Alpha", "Bravo", "Bravo", "Charlie", "Delta"):
+        res = client.post(
+            f"/api/v1/stores/{store_id}/parties",
+            headers=headers,
+            json={"party_type": "customer", "name": name},
+        )
+        assert res.status_code == 201
+        created_ids.append(res.json()["id"])
+
+    page1 = client.get(f"/api/v1/stores/{store_id}/parties?limit=2&offset=0", headers=headers)
+    page2 = client.get(f"/api/v1/stores/{store_id}/parties?limit=2&offset=2", headers=headers)
+    page3 = client.get(f"/api/v1/stores/{store_id}/parties?limit=2&offset=4", headers=headers)
+    assert page1.status_code == 200
+    assert page2.status_code == 200
+    assert page3.status_code == 200
+    assert len(page1.json()) == 2
+    assert len(page2.json()) == 2
+    assert len(page3.json()) == 1
+
+    all_paged = page1.json() + page2.json() + page3.json()
+    assert [p["id"] for p in all_paged] == [
+        p["id"]
+        for p in sorted(all_paged, key=lambda item: (item["name"], item["id"]))
+    ]
+    assert set(p["id"] for p in all_paged) == set(created_ids)
+
+    # Boundary rejections
+    assert client.get(f"/api/v1/stores/{store_id}/parties?limit=0", headers=headers).status_code == 422
+    assert client.get(f"/api/v1/stores/{store_id}/parties?limit=501", headers=headers).status_code == 422
+    assert client.get(f"/api/v1/stores/{store_id}/parties?offset=-1", headers=headers).status_code == 422
+    assert client.get(f"/api/v1/stores/{store_id}/parties?offset=2147483648", headers=headers).status_code == 422

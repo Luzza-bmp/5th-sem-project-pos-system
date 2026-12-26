@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.dependencies import StoreContext, require_permission
 from app.models.party import Party
-from app.schemas.common import require_non_blank, require_non_blank_optional
+from app.schemas.common import PG_INT32_MAX, require_non_blank, require_non_blank_optional
 from app.services.audit_service import log_audit
 
 router = APIRouter(prefix="/stores/{store_id}/parties", tags=["Customers & Suppliers"])
@@ -87,13 +87,15 @@ class PartyOut(BaseModel):
 @router.get("", response_model=list[PartyOut])
 def list_parties(
     party_type: Literal["customer", "supplier"] | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0, le=PG_INT32_MAX),
     ctx: StoreContext = Depends(require_permission("parties:read")),
     db: Session = Depends(get_db),
 ):
     query = db.query(Party).filter(Party.store_id == ctx.store.id)
     if party_type:
         query = query.filter(Party.party_type == party_type)
-    return query.order_by(Party.name.asc()).all()
+    return query.order_by(Party.name.asc(), Party.id.asc()).offset(offset).limit(limit).all()
 
 
 @router.post("", response_model=PartyOut, status_code=status.HTTP_201_CREATED)
