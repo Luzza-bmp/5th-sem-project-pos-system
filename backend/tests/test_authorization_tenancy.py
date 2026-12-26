@@ -450,3 +450,96 @@ def test_owner_disable_and_permanent_remove_rules(client):
         ).status_code
         == 403
     )
+
+
+def test_accept_invite_last_owner_guard(client):
+    owner_token = _register_and_token(client, "invite-sole-owner@shop.np", "Sole Owner")
+    second_token = _register_and_token(client, "invite-second-owner@shop.np", "Second Owner")
+
+    store = client.post(
+        "/api/v1/stores",
+        json={"name": "Invite Last Owner Store"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+
+    # Sole owner invites their own email as cashier and tries to accept it
+    self_invite = client.post(
+        f"/api/v1/stores/{store['id']}/invites",
+        json={"email": "invite-sole-owner@shop.np", "role": "cashier"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert self_invite.status_code == 201
+    self_token = self_invite.json()["invite_token"]
+
+    demote_attempt = client.post(
+        "/api/v1/stores/invites/accept",
+        json={"token": self_token},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert demote_attempt.status_code == 400
+    assert demote_attempt.json()["detail"] == "Store must have at least one active owner"
+
+    # Owner retains owner role and remains active
+    members_after_reject = client.get(
+        f"/api/v1/stores/{store['id']}/members",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+    owner_member = next(m for m in members_after_reject if m["email"] == "invite-sole-owner@shop.np")
+    assert owner_member["role"] == "owner"
+    assert owner_member["is_active"] is True
+
+    # Invite second user and promote them to owner
+    second_invite = client.post(
+        f"/api/v1/stores/{store['id']}/invites",
+        json={"email": "invite-second-owner@shop.np", "role": "manager"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert second_invite.status_code == 201
+    assert (
+        client.post(
+            "/api/v1/stores/invites/accept",
+            json={"token": second_invite.json()["invite_token"]},
+            headers={"Authorization": f"Bearer {second_token}"},
+        ).status_code
+        == 200
+    )
+
+    members = client.get(
+        f"/api/v1/stores/{store['id']}/members",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+    second_member = next(m for m in members if m["email"] == "invite-second-owner@shop.np")
+    assert (
+        client.patch(
+            f"/api/v1/stores/{store['id']}/members/{second_member['id']}",
+            json={"role": "owner", "is_active": True},
+            headers={"Authorization": f"Bearer {owner_token}"},
+        ).status_code
+        == 200
+    )
+
+    # With another active owner present, the same earlier self-invite can now be accepted
+    accepted = client.post(
+        "/api/v1/stores/invites/accept",
+        json={"token": self_token},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert accepted.status_code == 200
+    assert accepted.json()["role"] == "cashier"
+
+    final_members = client.get(
+        f"/api/v1/stores/{store['id']}/members",
+        headers={"Authorization": f"Bearer {second_token}"},
+    ).json()
+    orig_final = next(m for m in final_members if m["email"] == "invite-sole-owner@shop.np")
+    second_final = next(m for m in final_members if m["email"] == "invite-second-owner@shop.np")
+    assert orig_final["role"] == "cashier"
+    assert second_final["role"] == "owner"
+
+    # Re-accepting the now-consumed invite returns 409
+    re_accept = client.post(
+        "/api/v1/stores/invites/accept",
+        json={"token": self_token},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert re_accept.status_code == 409
