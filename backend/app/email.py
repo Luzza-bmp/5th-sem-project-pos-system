@@ -1,7 +1,12 @@
+import logging
 import smtplib
 from email.message import EmailMessage
 
+from fastapi import HTTPException, status
+
 from app.config import settings
+
+logger = logging.getLogger("pasaley.email")
 
 
 def send_email(to_email: str, subject: str, body: str) -> None:
@@ -23,11 +28,23 @@ def send_email(to_email: str, subject: str, body: str) -> None:
     msg["Subject"] = subject
     msg.set_content(body)
 
-    with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10) as server:
-        if settings.SMTP_USE_TLS:
-            server.starttls()
-        server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
-        server.send_message(msg)
+    try:
+        if settings.SMTP_PORT == 465:
+            with smtplib.SMTP_SSL(settings.SMTP_HOST, settings.SMTP_PORT, timeout=15) as server:
+                server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+                server.send_message(msg)
+        else:
+            with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=15) as server:
+                if settings.SMTP_USE_TLS:
+                    server.starttls()
+                server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+                server.send_message(msg)
+    except (smtplib.SMTPException, OSError) as exc:
+        logger.exception("SMTP delivery failed for %s", to_email)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to send verification email. Please check SMTP configuration.",
+        ) from exc
 
 
 def send_verification_email(to_email: str, otp: str) -> None:
