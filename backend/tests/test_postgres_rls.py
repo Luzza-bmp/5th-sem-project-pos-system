@@ -1016,6 +1016,18 @@ def test_rls_operational_writes_by_role_custom_permissions_and_cross_tenant(pg_c
             {"id": uuid.uuid4(), "sid": store_a, "pid": seed_prod_id},
         )
 
+    # Cashier with custom product:write can INSERT restock/adjustment movements (e.g. import-csv, adjust-stock)
+    _set_rls_user(pg_conn, custom_cashier_id)
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.stock_movements (id, store_id, product_id, quantity_change, movement_type, reference_type, balance_after)
+            VALUES (:id, :sid, :pid, 5, 'restock', 'csv_import', 103)
+            """
+        ),
+        {"id": uuid.uuid4(), "sid": store_a, "pid": seed_prod_id},
+    )
+
     _set_rls_user(pg_conn, other_owner_id)
     with pytest.raises(ProgrammingError):
         with pg_conn.begin_nested():

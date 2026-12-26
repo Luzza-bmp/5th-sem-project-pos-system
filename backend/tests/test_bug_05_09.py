@@ -480,6 +480,104 @@ def test_m05_patch_product_rejects_explicit_null_for_non_nullable_fields(client)
     assert body["photo_url"] is None
 
 
+def test_m06_csv_import_bom_stock_movements_bounds_and_caps(client):
+    _, _, headers, store_id, _ = _register_and_create_store(client, "m06csv@pasaley.np")
+
+    # 1. Excel UTF-8 BOM (\ufeff) + valid create with stock_qty > 0 + zero-stock create + invalid bounds
+    bom_csv = (
+        "\ufeffname,sku,unit_price,cost_price,stock_qty,mrp\n"
+        "BOM Tea,BOM-1,55.50,40.00,12,60.00\n"
+        "Zero Stock Item,BOM-0,20.00,10.00,0,\n"
+        "Too Many Stock,BAD-INT,10.00,5.00,2147483648,\n"
+        "Too High Price,BAD-DEC,10000000000.00,5.00,1,\n"
+        "Three Decimals,BAD-3DP,10.125,5.00,1,\n"
+    )
+    res = client.post(
+        f"/api/v1/stores/{store_id}/products/import-csv",
+        headers=headers,
+        json={"csv_text": bom_csv},
+    )
+    assert res.status_code == 200
+    assert res.json()["created"] == 2
+    assert len(res.json()["errors"]) == 3
+
+    # Verify StockMovement recorded for BOM-1 (restock +12) and not for BOM-0 (stock_qty=0)
+    movements = client.get(f"/api/v1/stores/{store_id}/products/movements", headers=headers).json()
+    assert len(movements) == 1
+    assert movements[0]["movement_type"] == "restock"
+    assert movements[0]["delta_qty"] == 12
+    assert movements[0]["balance_after"] == 12
+    assert movements[0]["reference_type"] == "csv_import"
+
+    # 2. CSV update on BOM-1 (12 -> 17) records adjustment +5; update with same qty (0 -> 0) records no movement
+    upd_csv = (
+        "name,sku,unit_price,cost_price,stock_qty\n"
+        "BOM Tea Updated,BOM-1,58.00,42.00,17\n"
+        "Zero Stock Same,BOM-0,22.00,11.00,0\n"
+    )
+    upd_res = client.post(
+        f"/api/v1/stores/{store_id}/products/import-csv",
+        headers=headers,
+        json={"csv_text": upd_csv},
+    )
+    assert upd_res.status_code == 200
+    assert upd_res.json()["updated"] == 2
+    assert upd_res.json()["errors"] == []
+
+    movements_after = client.get(f"/api/v1/stores/{store_id}/products/movements", headers=headers).json()
+    assert len(movements_after) == 2
+    adj_move = next(m for m in movements_after if m["movement_type"] == "adjustment")
+    assert adj_move["delta_qty"] == 5
+    assert adj_move["balance_after"] == 17
+    assert adj_move["reference_type"] == "csv_import"
+
+    # 3. Updating an archived product via SKU returns a row error
+    prods = client.get(f"/api/v1/stores/{store_id}/products", headers=headers).json()
+    bom_zero_id = next(p["id"] for p in prods if p["sku"] == "BOM-0")
+    assert client.delete(f"/api/v1/stores/{store_id}/products/{bom_zero_id}", headers=headers).status_code == 200
+
+    arch_csv = "name,sku,unit_price,cost_price,stock_qty\nZero Stock Archived,BOM-0,22.00,11.00,3\n"
+    arch_res = client.post(
+        f"/api/v1/stores/{store_id}/products/import-csv",
+        headers=headers,
+        json={"csv_text": arch_csv},
+    )
+    assert arch_res.status_code == 200
+    assert arch_res.json()["updated"] == 0
+    assert len(arch_res.json()["errors"]) == 1
+    assert "archived" in arch_res.json()["errors"][0].lower()
+
+    # 4. >5,000 rows returns 422 and commits nothing
+    many_rows = "name,sku,unit_price,cost_price,stock_qty\n" + "".join(
+        f"Item {i},MANY-{i},10.00,5.00,1\n" for i in range(5001)
+    )
+    over_rows = client.post(
+        f"/api/v1/stores/{store_id}/products/import-csv",
+        headers=headers,
+        json={"csv_text": many_rows},
+    )
+    assert over_rows.status_code == 422
+    prods_after_cap = client.get(f"/api/v1/stores/{store_id}/products?limit=500", headers=headers).json()
+    assert all(not (p["sku"] or "").startswith("MANY-") for p in prods_after_cap)
+
+    # 5. >2MB CSV payload returns 422
+    huge_csv = "name,unit_price\n" + ("A" * 2_000_100) + ",10.00\n"
+    over_size = client.post(
+        f"/api/v1/stores/{store_id}/products/import-csv",
+        headers=headers,
+        json={"csv_text": huge_csv},
+    )
+    assert over_size.status_code == 422
+
+    # 6. NUL byte in CSV returns 422 instead of 500
+    nul_csv = client.post(
+        f"/api/v1/stores/{store_id}/products/import-csv",
+        headers=headers,
+        json={"csv_text": "name,unit_price\nBad\x00Name,10.00\n"},
+    )
+    assert nul_csv.status_code == 422
+
+
 def test_m05_non_sku_integrity_error_not_misclassified_as_duplicate_sku(client, monkeypatch):
     from sqlalchemy.exc import IntegrityError
 

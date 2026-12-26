@@ -34,6 +34,11 @@ from app.services.audit_service import create_notification, log_audit
 
 router = APIRouter(prefix="/stores/{store_id}/products", tags=["Products & Inventory"])
 
+MAX_CSV_BYTES = 2 * 1024 * 1024
+MAX_CSV_ROWS = 5_000
+MAX_NUMERIC_12_2 = Decimal("9999999999.99")
+TWO_DECIMALS = Decimal("0.01")
+
 
 def _is_sku_unique_violation(exc: IntegrityError) -> bool:
     orig = getattr(exc, "orig", None)
@@ -387,97 +392,182 @@ def import_products_csv(
     ctx: StoreContext = Depends(require_permission("product:write")),
     db: Session = Depends(get_db),
 ):
-    reader = csv.DictReader(io.StringIO(payload.csv_text.strip()))
+    if len(payload.csv_text.encode("utf-8")) > MAX_CSV_BYTES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"CSV payload exceeds maximum size of {MAX_CSV_BYTES} bytes",
+        )
+    if "\x00" in payload.csv_text:
+        raise HTTPException(
+            status_code=422,
+            detail="CSV content contains invalid NUL bytes",
+        )
+
+    csv_text = payload.csv_text.lstrip("\ufeff").strip()
+    if not csv_text:
+        raise HTTPException(
+            status_code=422,
+            detail="CSV content is empty",
+        )
+
+    reader = csv.DictReader(io.StringIO(csv_text))
+    if reader.fieldnames:
+        reader.fieldnames = [h.lstrip("\ufeff").strip() if h else "" for h in reader.fieldnames]
+
     created = 0
     updated = 0
     errors: list[str] = []
     seen_skus: set[str] = set()
-    max_decimal = Decimal("10000000000")
+    row_count = 0
 
-    for idx, row in enumerate(reader, start=2):
-        name = (row.get("name") or row.get("Name") or "").strip()
-        if not name:
-            errors.append(f"Row {idx}: missing product name")
-            continue
-        if len(name) > 180:
-            errors.append(f"Row {idx} ({name[:30]}): product name exceeds 180 characters")
-            continue
-        try:
-            unit_price = Decimal(str(row.get("unit_price") or row.get("price") or "0").strip())
-            cost_price = Decimal(str(row.get("cost_price") or "0").strip())
-            stock_qty = int(str(row.get("stock_qty") or row.get("stock") or "0").strip())
-            mrp_raw = (row.get("mrp") or "").strip()
-            mrp = Decimal(mrp_raw) if mrp_raw else None
-        except (InvalidOperation, ValueError) as exc:
-            errors.append(f"Row {idx} ({name}): invalid numeric value ({exc})")
-            continue
+    try:
+        for idx, row in enumerate(reader, start=2):
+            row_count += 1
+            if row_count > MAX_CSV_ROWS:
+                db.rollback()
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"CSV exceeds maximum limit of {MAX_CSV_ROWS} rows",
+                )
 
-        if (
-            not unit_price.is_finite()
-            or not cost_price.is_finite()
-            or (mrp is not None and not mrp.is_finite())
-        ):
-            errors.append(f"Row {idx} ({name}): numeric values must be finite")
-            continue
-        if unit_price < 0 or cost_price < 0 or stock_qty < 0 or (mrp is not None and mrp < 0):
-            errors.append(
-                f"Row {idx} ({name}): unit_price, cost_price, mrp, and stock_qty must be non-negative"
-            )
-            continue
-        if (
-            unit_price >= max_decimal
-            or cost_price >= max_decimal
-            or (mrp is not None and mrp >= max_decimal)
-        ):
-            errors.append(f"Row {idx} ({name}): price value exceeds allowed maximum")
-            continue
-
-        sku = (row.get("sku") or "").strip() or None
-        if sku and len(sku) > 64:
-            errors.append(f"Row {idx} ({name}): SKU exceeds 64 characters")
-            continue
-        if sku:
-            if sku in seen_skus:
-                errors.append(f"Row {idx} ({name}): duplicate SKU '{sku}' in CSV")
+            name = (row.get("name") or row.get("Name") or "").strip()
+            if not name:
+                errors.append(f"Row {idx}: missing product name")
                 continue
-            seen_skus.add(sku)
+            if len(name) > 180:
+                errors.append(f"Row {idx} ({name[:30]}): product name exceeds 180 characters")
+                continue
+            try:
+                unit_price = Decimal(str(row.get("unit_price") or row.get("price") or "0").strip())
+                cost_price = Decimal(str(row.get("cost_price") or "0").strip())
+                stock_qty = int(str(row.get("stock_qty") or row.get("stock") or "0").strip())
+                mrp_raw = (row.get("mrp") or "").strip()
+                mrp = Decimal(mrp_raw) if mrp_raw else None
+            except (InvalidOperation, ValueError) as exc:
+                errors.append(f"Row {idx} ({name}): invalid numeric value ({exc})")
+                continue
 
-        category = (row.get("category") or "General").strip() or "General"
-        if len(category) > 80:
-            errors.append(f"Row {idx} ({name}): category exceeds 80 characters")
-            continue
-        unit_type = (row.get("unit_type") or "pcs").strip() or "pcs"
-        if len(unit_type) > 24:
-            errors.append(f"Row {idx} ({name}): unit_type exceeds 24 characters")
-            continue
+            if (
+                not unit_price.is_finite()
+                or not cost_price.is_finite()
+                or (mrp is not None and not mrp.is_finite())
+            ):
+                errors.append(f"Row {idx} ({name}): numeric values must be finite")
+                continue
+            if unit_price < 0 or cost_price < 0 or stock_qty < 0 or (mrp is not None and mrp < 0):
+                errors.append(
+                    f"Row {idx} ({name}): unit_price, cost_price, mrp, and stock_qty must be non-negative"
+                )
+                continue
+            if stock_qty > PG_INT32_MAX:
+                errors.append(f"Row {idx} ({name}): stock_qty exceeds 32-bit integer maximum")
+                continue
+            if (
+                unit_price > MAX_NUMERIC_12_2
+                or cost_price > MAX_NUMERIC_12_2
+                or (mrp is not None and mrp > MAX_NUMERIC_12_2)
+            ):
+                errors.append(f"Row {idx} ({name}): price value exceeds allowed maximum")
+                continue
+            if (
+                unit_price != unit_price.quantize(TWO_DECIMALS)
+                or cost_price != cost_price.quantize(TWO_DECIMALS)
+                or (mrp is not None and mrp != mrp.quantize(TWO_DECIMALS))
+            ):
+                errors.append(f"Row {idx} ({name}): price values may have at most 2 decimal places")
+                continue
 
-        existing = None
-        if sku:
-            existing = db.query(Product).filter(Product.store_id == ctx.store.id, Product.sku == sku).first()
+            unit_price = unit_price.quantize(TWO_DECIMALS)
+            cost_price = cost_price.quantize(TWO_DECIMALS)
+            if mrp is not None:
+                mrp = mrp.quantize(TWO_DECIMALS)
 
-        if existing:
-            existing.name = name
-            existing.category = category
-            existing.unit_type = unit_type
-            existing.unit_price = unit_price
-            existing.cost_price = cost_price
-            existing.stock_qty = stock_qty
-            existing.mrp = mrp
-            updated += 1
-        else:
-            p = Product(
-                store_id=ctx.store.id,
-                name=name,
-                sku=sku,
-                category=category,
-                unit_type=unit_type,
-                unit_price=unit_price,
-                cost_price=cost_price,
-                stock_qty=stock_qty,
-                mrp=mrp,
-            )
-            db.add(p)
-            created += 1
+            sku = (row.get("sku") or "").strip() or None
+            if sku and len(sku) > 64:
+                errors.append(f"Row {idx} ({name}): SKU exceeds 64 characters")
+                continue
+            if sku:
+                if sku in seen_skus:
+                    errors.append(f"Row {idx} ({name}): duplicate SKU '{sku}' in CSV")
+                    continue
+                seen_skus.add(sku)
+
+            category = (row.get("category") or "General").strip() or "General"
+            if len(category) > 80:
+                errors.append(f"Row {idx} ({name}): category exceeds 80 characters")
+                continue
+            unit_type = (row.get("unit_type") or "pcs").strip() or "pcs"
+            if len(unit_type) > 24:
+                errors.append(f"Row {idx} ({name}): unit_type exceeds 24 characters")
+                continue
+
+            existing = None
+            if sku:
+                existing = db.query(Product).filter(Product.store_id == ctx.store.id, Product.sku == sku).first()
+
+            if existing:
+                if not existing.is_active:
+                    errors.append(f"Row {idx} ({name}): SKU '{sku}' belongs to an archived product; restore it first")
+                    continue
+                prev_qty = existing.stock_qty
+                existing.name = name
+                existing.category = category
+                existing.unit_type = unit_type
+                existing.unit_price = unit_price
+                existing.cost_price = cost_price
+                existing.stock_qty = stock_qty
+                existing.mrp = mrp
+                delta = stock_qty - prev_qty
+                if delta != 0:
+                    db.add(
+                        StockMovement(
+                            store_id=ctx.store.id,
+                            product_id=existing.id,
+                            actor_user_id=ctx.user.id,
+                            movement_type="adjustment",
+                            delta_qty=delta,
+                            balance_after=stock_qty,
+                            reference_type="csv_import",
+                            reference_id=existing.id,
+                            note="CSV import stock update",
+                        )
+                    )
+                updated += 1
+            else:
+                p = Product(
+                    store_id=ctx.store.id,
+                    name=name,
+                    sku=sku,
+                    category=category,
+                    unit_type=unit_type,
+                    unit_price=unit_price,
+                    cost_price=cost_price,
+                    stock_qty=stock_qty,
+                    mrp=mrp,
+                )
+                db.add(p)
+                db.flush()
+                if stock_qty > 0:
+                    db.add(
+                        StockMovement(
+                            store_id=ctx.store.id,
+                            product_id=p.id,
+                            actor_user_id=ctx.user.id,
+                            movement_type="restock",
+                            delta_qty=stock_qty,
+                            balance_after=stock_qty,
+                            reference_type="csv_import",
+                            reference_id=p.id,
+                            note="CSV import opening stock",
+                        )
+                    )
+                created += 1
+    except csv.Error as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=422,
+            detail=f"Malformed CSV content: {exc}",
+        ) from exc
 
     log_audit(
         db,

@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.security import validate_http_url, validate_photo_url
 
 PG_INT32_MAX = 2_147_483_647
+MAX_CSV_CHARS = 2_000_000
 NON_NULLABLE_PRODUCT_UPDATE_FIELDS = (
     "name",
     "category",
@@ -160,7 +161,7 @@ class ProductOut(BaseModel):
 
 
 class CsvImportRequest(BaseModel):
-    csv_text: str = Field(min_length=3)
+    csv_text: str = Field(min_length=3, max_length=MAX_CSV_CHARS)
 
 
 class StockCountItemInput(BaseModel):
