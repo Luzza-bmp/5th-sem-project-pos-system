@@ -3,10 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivitySearchPage } from "./ActivitySearchPage";
 
 const mockApiFetch = vi.fn();
-const mockActiveStore = {
+let mockActiveStore: {
+  store_id: string;
+  store_name: string;
+  role: "owner" | "manager" | "cashier";
+  currency_code: string;
+  theme_color: string;
+  permissions?: string[];
+} = {
   store_id: "store-1",
   store_name: "Pasaley Mart",
-  role: "owner" as const,
+  role: "owner",
   currency_code: "NPR",
   theme_color: "#D81B60",
 };
@@ -28,6 +35,13 @@ vi.mock("../api/client", async (importOriginal) => {
 describe("ActivitySearchPage filter & pagination (BUG-22)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockActiveStore = {
+      store_id: "store-1",
+      store_name: "Pasaley Mart",
+      role: "owner",
+      currency_code: "NPR",
+      theme_color: "#D81B60",
+    };
     vi.useFakeTimers();
     mockApiFetch.mockImplementation((path: string) => {
       const url = new URL(`http://localhost${path}`);
@@ -92,5 +106,35 @@ describe("ActivitySearchPage filter & pagination (BUG-22)", () => {
       await vi.advanceTimersByTimeAsync(400);
     });
     expect(mockApiFetch).toHaveBeenCalledTimes(callsBeforeTyping + 1);
+  });
+
+  it("blocks audit fetch and shows permission notice for cashiers without audit:read", async () => {
+    mockActiveStore = {
+      ...mockActiveStore,
+      role: "cashier",
+      permissions: ["product:read", "pos:checkout", "payment:verify", "reports:read", "parties:read"],
+    };
+    render(<ActivitySearchPage />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mockApiFetch).not.toHaveBeenCalled();
+    expect(screen.getByText(/You do not have permission to view the store audit log/i)).toBeInTheDocument();
+  });
+
+  it("fetches audit log for cashiers granted custom audit:read", async () => {
+    mockActiveStore = {
+      ...mockActiveStore,
+      role: "cashier",
+      permissions: ["product:read", "pos:checkout", "reports:read", "audit:read"],
+    };
+    render(<ActivitySearchPage />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mockApiFetch).toHaveBeenCalledWith("/stores/store-1/audit?page=1&limit=15");
+    expect(screen.getByText("Event page 1")).toBeInTheDocument();
   });
 });

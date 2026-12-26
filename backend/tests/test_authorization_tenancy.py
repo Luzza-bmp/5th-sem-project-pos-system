@@ -969,3 +969,28 @@ def test_orders_manage_permission_and_cashier_cancel_draft(client):
     )
 
 
+def test_audit_read_permission_roles_and_custom_grant(client):
+    store, owner_token, manager_token, cashier_token, _mgr_m, cashier_member = _setup_roles_store(client, "h03")
+    store_id = store["id"]
+
+    assert client.get(f"/api/v1/stores/{store_id}/audit", headers={"Authorization": f"Bearer {cashier_token}"}).status_code == 403
+    assert client.get(f"/api/v1/stores/{store_id}/audit", headers={"Authorization": f"Bearer {manager_token}"}).status_code == 200
+    assert client.get(f"/api/v1/stores/{store_id}/audit", headers={"Authorization": f"Bearer {owner_token}"}).status_code == 200
+
+    grant = client.patch(
+        f"/api/v1/stores/{store_id}/members/{cashier_member['id']}",
+        json={"role": "cashier", "is_active": True, "custom_permissions": ["audit:read"]},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert grant.status_code == 200
+    assert client.get(f"/api/v1/stores/{store_id}/audit", headers={"Authorization": f"Bearer {cashier_token}"}).status_code == 200
+
+    revoke = client.patch(
+        f"/api/v1/stores/{store_id}/members/{cashier_member['id']}",
+        json={"role": "cashier", "is_active": True, "custom_permissions": []},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert revoke.status_code == 200
+    assert client.get(f"/api/v1/stores/{store_id}/audit", headers={"Authorization": f"Bearer {cashier_token}"}).status_code == 403
+
+

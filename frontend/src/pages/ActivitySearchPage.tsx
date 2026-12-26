@@ -1,6 +1,6 @@
 import { Activity, ChevronLeft, ChevronRight, Monitor } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { apiFetch, AuditEventItem } from "../api/client";
+import { apiFetch, AuditEventItem, hasPermission } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
 interface AuditPageResponse {
@@ -19,6 +19,7 @@ export function ActivitySearchPage() {
   const [error, setError] = useState<string | null>(null);
 
   const storeId = activeStore?.store_id;
+  const canReadAudit = hasPermission(activeStore, "audit:read");
   const [prevStoreId, setPrevStoreId] = useState(storeId);
   if (storeId !== prevStoreId) {
     setPrevStoreId(storeId);
@@ -26,7 +27,7 @@ export function ActivitySearchPage() {
   }
 
   const loadFeed = useCallback(async (targetPage: number, dev: string) => {
-    if (!storeId) return;
+    if (!storeId || !canReadAudit) return;
     setError(null);
     try {
       const qs = new URLSearchParams({ page: String(targetPage), limit: "15" });
@@ -36,7 +37,7 @@ export function ActivitySearchPage() {
     } catch (e) {
       setError((e as Error).message);
     }
-  }, [storeId]);
+  }, [storeId, canReadAudit]);
 
   useEffect(() => {
     const trimmed = deviceInput.trim();
@@ -53,6 +54,17 @@ export function ActivitySearchPage() {
   }, [loadFeed, page, appliedDevice]);
 
   if (!activeStore) return null;
+
+  if (!canReadAudit) {
+    return (
+      <div className="card" style={{ padding: 24 }}>
+        <h2 style={{ marginTop: 0 }}>Activity Feed & Operational Audit</h2>
+        <div style={{ fontSize: 14, color: "var(--text-muted)" }}>
+          You do not have permission to view the store audit log.
+        </div>
+      </div>
+    );
+  }
 
   const totalPages = data ? Math.max(1, Math.ceil(data.total / data.limit)) : 1;
 

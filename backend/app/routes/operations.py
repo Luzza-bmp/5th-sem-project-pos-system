@@ -105,7 +105,7 @@ def list_audit_events(
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=100),
     device: str | None = Query(default=None),
-    ctx: StoreContext = Depends(require_permission("reports:read")),
+    ctx: StoreContext = Depends(require_permission("audit:read")),
     db: Session = Depends(get_db),
 ):
     query = db.query(AuditEvent).filter(AuditEvent.store_id == ctx.store.id)
