@@ -3,9 +3,21 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.security import validate_http_url, validate_photo_url
+
+PG_INT32_MAX = 2_147_483_647
+NON_NULLABLE_PRODUCT_UPDATE_FIELDS = (
+    "name",
+    "category",
+    "unit_type",
+    "unit_price",
+    "cost_price",
+    "low_stock_threshold",
+    "is_active",
+    "is_downloadable",
+)
 
 
 class ProductCreateRequest(BaseModel):
@@ -15,14 +27,22 @@ class ProductCreateRequest(BaseModel):
     unit_type: str = Field(default="pcs", min_length=1, max_length=24)
     unit_price: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
     cost_price: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=12, decimal_places=2)
-    stock_qty: int = Field(default=0, ge=0)
-    low_stock_threshold: int = Field(default=5, ge=0)
+    stock_qty: int = Field(default=0, ge=0, le=PG_INT32_MAX)
+    low_stock_threshold: int = Field(default=5, ge=0, le=PG_INT32_MAX)
     mrp: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     photo_url: str | None = None
     variants_json: str | None = None
     metadata_json: str | None = None
     is_downloadable: bool = False
     download_url: str | None = None
+
+    @field_validator("name", "category", "unit_type")
+    @classmethod
+    def require_non_blank_text(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("must not be blank")
+        return cleaned
 
     @field_validator("sku")
     @classmethod
@@ -50,7 +70,7 @@ class ProductUpdateRequest(BaseModel):
     unit_type: str | None = Field(default=None, min_length=1, max_length=24)
     unit_price: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     cost_price: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
-    low_stock_threshold: int | None = Field(default=None, ge=0)
+    low_stock_threshold: int | None = Field(default=None, ge=0, le=PG_INT32_MAX)
     is_active: bool | None = None
     mrp: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     photo_url: str | None = None
@@ -58,6 +78,27 @@ class ProductUpdateRequest(BaseModel):
     metadata_json: str | None = None
     is_downloadable: bool | None = None
     download_url: str | None = None
+
+    @field_validator("name", "category", "unit_type")
+    @classmethod
+    def require_non_blank_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("must not be blank")
+        return cleaned
+
+    @model_validator(mode="after")
+    def reject_explicit_nulls(self) -> "ProductUpdateRequest":
+        null_fields = [
+            field
+            for field in NON_NULLABLE_PRODUCT_UPDATE_FIELDS
+            if field in self.model_fields_set and getattr(self, field) is None
+        ]
+        if null_fields:
+            raise ValueError(f"Fields cannot be null: {', '.join(null_fields)}")
+        return self
 
     @field_validator("sku")
     @classmethod

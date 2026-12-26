@@ -4,7 +4,7 @@ import json
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Literal
+from typing import Literal, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_, update
@@ -20,6 +20,7 @@ from app.models.stock_count import StockCount
 from app.models.stock_movement import StockMovement
 from app.models.user import User
 from app.schemas.pos import (
+    PG_INT32_MAX,
     CsvImportRequest,
     ProductCreateRequest,
     ProductOut,
@@ -32,6 +33,30 @@ from app.schemas.pos import (
 from app.services.audit_service import create_notification, log_audit
 
 router = APIRouter(prefix="/stores/{store_id}/products", tags=["Products & Inventory"])
+
+
+def _is_sku_unique_violation(exc: IntegrityError) -> bool:
+    orig = getattr(exc, "orig", None)
+    diag = getattr(orig, "diag", None)
+    if getattr(diag, "constraint_name", None) == "uq_product_store_sku":
+        return True
+    msg = f"{orig or ''} {exc}"
+    if "uq_product_store_sku" in msg:
+        return True
+    return "UNIQUE constraint failed" in msg and "products.sku" in msg
+
+
+def _raise_product_integrity_error(db: Session, exc: IntegrityError) -> NoReturn:
+    db.rollback()
+    if _is_sku_unique_violation(exc):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A product with this SKU already exists in this store.",
+        ) from exc
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="Product violates a database constraint.",
+    ) from exc
 
 
 @router.get("", response_model=list[ProductOut])
@@ -100,11 +125,7 @@ def create_product(
 
         db.commit()
     except IntegrityError as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="A product with this SKU already exists in this store.",
-        ) from exc
+        _raise_product_integrity_error(db, exc)
     db.refresh(product)
     return product
 
@@ -135,11 +156,7 @@ def update_product(
     try:
         db.commit()
     except IntegrityError as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="A product with this SKU already exists in this store.",
-        ) from exc
+        _raise_product_integrity_error(db, exc)
     db.refresh(product)
     return product
 

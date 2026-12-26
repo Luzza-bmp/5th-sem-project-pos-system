@@ -419,3 +419,92 @@ def test_h05_sole_owner_cannot_self_demote_via_invite_accept(client):
     )
     assert accept_res.status_code == 200
     assert accept_res.json()["role"] == "manager"
+
+
+def test_m05_patch_product_rejects_explicit_null_for_non_nullable_fields(client):
+    _, _, headers, store_id, _ = _register_and_create_store(client, "m05null@pasaley.np")
+
+    prod = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={
+            "name": "Rice Bag",
+            "sku": "RICE-01",
+            "category": "Grains",
+            "unit_type": "kg",
+            "unit_price": "120.00",
+            "cost_price": "100.00",
+            "mrp": "135.00",
+            "stock_qty": 5,
+        },
+    )
+    assert prod.status_code == 201
+    pid = prod.json()["id"]
+
+    # Explicit null for every non-nullable field -> 422 (not 409 Duplicate SKU)
+    for field in (
+        "name",
+        "category",
+        "unit_type",
+        "unit_price",
+        "cost_price",
+        "low_stock_threshold",
+        "is_active",
+        "is_downloadable",
+    ):
+        res = client.patch(
+            f"/api/v1/stores/{store_id}/products/{pid}",
+            headers=headers,
+            json={field: None},
+        )
+        assert res.status_code == 422, f"Expected 422 for {field}=null, got {res.status_code}: {res.text}"
+
+    # Whitespace-only name -> 422
+    blank_name = client.patch(
+        f"/api/v1/stores/{store_id}/products/{pid}",
+        headers=headers,
+        json={"name": "   "},
+    )
+    assert blank_name.status_code == 422
+
+    # Explicit null for nullable fields (sku, mrp, photo_url) -> 200
+    clear_nullable = client.patch(
+        f"/api/v1/stores/{store_id}/products/{pid}",
+        headers=headers,
+        json={"sku": None, "mrp": None, "photo_url": None},
+    )
+    assert clear_nullable.status_code == 200
+    body = clear_nullable.json()
+    assert body["sku"] is None
+    assert body["mrp"] is None
+    assert body["photo_url"] is None
+
+
+def test_m05_non_sku_integrity_error_not_misclassified_as_duplicate_sku(client, monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+
+    _, _, headers, store_id, _ = _register_and_create_store(client, "m05nonsku@pasaley.np")
+    prod = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Check Item", "unit_price": "10.00"},
+    )
+    assert prod.status_code == 201
+    pid = prod.json()["id"]
+
+    # Simulate a non-SKU IntegrityError (e.g. CHECK constraint) on commit
+    orig_commit = None
+
+    def _raise_check_integrity(*args, **kwargs):
+        raise IntegrityError("UPDATE products", {}, Exception("CHECK constraint failed: ck_product_price_nonnegative"))
+
+    from sqlalchemy.orm import Session
+
+    monkeypatch.setattr(Session, "commit", _raise_check_integrity)
+    res = client.patch(
+        f"/api/v1/stores/{store_id}/products/{pid}",
+        headers=headers,
+        json={"name": "Updated Name"},
+    )
+    assert res.status_code == 409
+    assert res.json()["detail"] == "Product violates a database constraint."
