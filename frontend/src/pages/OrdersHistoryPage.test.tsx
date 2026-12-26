@@ -3,10 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OrdersHistoryPage } from "./OrdersHistoryPage";
 
 const mockApiFetch = vi.fn();
-const mockActiveStore = {
+let mockActiveStore: {
+  store_id: string;
+  store_name: string;
+  role: "owner" | "manager" | "cashier";
+  currency_code: string;
+  theme_color: string;
+  permissions?: string[];
+} = {
   store_id: "store-1",
   store_name: "Pasaley Mart",
-  role: "owner" as const,
+  role: "owner",
   currency_code: "NPR",
   theme_color: "#D81B60",
 };
@@ -59,6 +66,13 @@ const sampleInvoices = [
 describe("OrdersHistoryPage safety, wrapping, and modal errors", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockActiveStore = {
+      store_id: "store-1",
+      store_name: "Pasaley Mart",
+      role: "owner",
+      currency_code: "NPR",
+      theme_color: "#D81B60",
+    };
     mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
       if (path.startsWith("/stores/store-1/invoices?") && !opts?.method) {
         return Promise.resolve(sampleInvoices);
@@ -131,5 +145,34 @@ describe("OrdersHistoryPage safety, wrapping, and modal errors", () => {
     });
     expect(screen.queryByText("INV-00001")).not.toBeInTheDocument();
     expect(screen.getByText("INV-00002")).toBeInTheDocument();
+  });
+
+  it("hides edit, void, and return actions for cashiers without orders:manage", async () => {
+    mockActiveStore = {
+      ...mockActiveStore,
+      role: "cashier",
+      permissions: ["product:read", "pos:checkout", "payment:verify", "reports:read", "parties:read"],
+    };
+    render(<OrdersHistoryPage />);
+    await screen.findByText("INV-00001");
+
+    expect(screen.getByTitle("View / Print Receipt")).toBeInTheDocument();
+    expect(screen.queryByTitle("Edit Order")).not.toBeInTheDocument();
+    expect(screen.queryByTitle("Void / Cancel Order")).not.toBeInTheDocument();
+    expect(screen.queryByTitle("Process Return")).not.toBeInTheDocument();
+  });
+
+  it("shows edit, void, and return actions for cashiers granted custom orders:manage", async () => {
+    mockActiveStore = {
+      ...mockActiveStore,
+      role: "cashier",
+      permissions: ["product:read", "pos:checkout", "reports:read", "orders:manage"],
+    };
+    render(<OrdersHistoryPage />);
+    await screen.findByText("INV-00001");
+
+    expect(screen.getByTitle("Edit Order")).toBeInTheDocument();
+    expect(screen.getByTitle("Void / Cancel Order")).toBeInTheDocument();
+    expect(screen.getByTitle("Process Return")).toBeInTheDocument();
   });
 });

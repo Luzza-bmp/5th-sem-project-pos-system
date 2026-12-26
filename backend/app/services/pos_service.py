@@ -463,3 +463,69 @@ def void_or_return_invoice(
     db.commit()
     db.refresh(invoice)
     return invoice
+
+
+def cancel_draft_invoice(
+    db: Session,
+    *,
+    store_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    actor_user_id: uuid.UUID,
+) -> Invoice:
+    """Cancel an unpaid draft/pending invoice created by the same cashier during checkout."""
+    # Lock the invoice row before checking status/payments to serialize against concurrent verify_payment.
+    invoice = (
+        db.query(Invoice)
+        .filter(Invoice.id == invoice_id, Invoice.store_id == store_id)
+        .with_for_update()
+        .first()
+    )
+    if invoice is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
+    if invoice.cashier_user_id != actor_user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the cashier who created this draft can cancel it",
+        )
+    if invoice.status != "cancelled":
+        if invoice.status not in {"draft", "pending_payment"}:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Only unpaid draft or pending invoices can be cancelled during checkout",
+            )
+        payments = (
+            db.query(Payment)
+            .filter(Payment.invoice_id == invoice.id, Payment.store_id == store_id)
+            .with_for_update()
+            .all()
+        )
+        if any(p.status == "verified" for p in payments):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot cancel an invoice with a verified payment",
+            )
+        for payment in payments:
+            if payment.status in {"pending", "initiated"}:
+                payment.status = "failed"
+                payment.raw_response = json.dumps({"reason": "draft_cancelled"})
+
+        invoice.status = "cancelled"
+        invoice.return_reason = "Checkout draft cancelled"
+        log_audit(
+            db,
+            store_id=store_id,
+            actor_user_id=actor_user_id,
+            actor_name="POS Cashier",
+            action="invoice.cancelled",
+            entity_type="invoice",
+            entity_id=str(invoice.id),
+            summary=f"Cancelled draft {invoice.invoice_number}",
+        )
+        db.commit()
+
+    return (
+        db.query(Invoice)
+        .options(joinedload(Invoice.items), joinedload(Invoice.payments))
+        .filter(Invoice.id == invoice.id, Invoice.store_id == store_id)
+        .one()
+    )

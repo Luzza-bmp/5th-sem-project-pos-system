@@ -707,3 +707,265 @@ def test_accept_invite_returns_resolved_permissions(client):
         headers={"Authorization": f"Bearer {cashier_token}"},
     ).json()
     assert re_accept.json()["permissions"] == cashier_stores_after[0]["permissions"]
+
+
+def _setup_roles_store(client, prefix: str):
+    owner_token = _register_and_token(client, f"{prefix}-owner@shop.np", "Owner")
+    manager_token = _register_and_token(client, f"{prefix}-mgr@shop.np", "Manager")
+    cashier_token = _register_and_token(client, f"{prefix}-cashier@shop.np", "Cashier")
+
+    store = client.post(
+        "/api/v1/stores",
+        json={"name": f"{prefix} Store"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+
+    for email, role, token in [
+        (f"{prefix}-mgr@shop.np", "manager", manager_token),
+        (f"{prefix}-cashier@shop.np", "cashier", cashier_token),
+    ]:
+        inv = client.post(
+            f"/api/v1/stores/{store['id']}/invites",
+            json={"email": email, "role": role},
+            headers={"Authorization": f"Bearer {owner_token}"},
+        ).json()
+        acc = client.post(
+            "/api/v1/stores/invites/accept",
+            json={"token": inv["invite_token"]},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert acc.status_code == 200
+
+    members = client.get(
+        f"/api/v1/stores/{store['id']}/members",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+    cashier_member = next(m for m in members if m["email"] == f"{prefix}-cashier@shop.np")
+    manager_member = next(m for m in members if m["email"] == f"{prefix}-mgr@shop.np")
+    return store, owner_token, manager_token, cashier_token, manager_member, cashier_member
+
+
+def _create_paid_invoice(client, store_id: str, product_id: str, token: str) -> str:
+    inv = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"items": [{"product_id": product_id, "qty": 1}]},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert inv.status_code == 201
+    inv_id = inv.json()["id"]
+    pay = client.post(
+        f"/api/v1/stores/{store_id}/payments/initiate",
+        json={"invoice_id": inv_id, "provider": "cash"},
+        headers={"Authorization": f"Bearer {token}"},
+    ).json()
+    ver = client.post(
+        f"/api/v1/stores/{store_id}/payments/verify",
+        json={"provider_ref": pay["provider_ref"], "paid_amount": pay["amount"], "simulate_outcome": "success"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert ver.status_code == 200
+    return inv_id
+
+
+def test_orders_manage_permission_and_cashier_cancel_draft(client):
+    store, owner_token, manager_token, cashier_token, _mgr_m, cashier_member = _setup_roles_store(client, "h02")
+    store_id = store["id"]
+    prod = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        json={"name": "Masala Tea", "unit_price": "50.00", "stock_qty": 30},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+
+    paid_inv_id = _create_paid_invoice(client, store_id, prod["id"], cashier_token)
+
+    # Cashier without orders:manage is blocked from edit, void, and return
+    assert (
+        client.patch(
+            f"/api/v1/stores/{store_id}/invoices/{paid_inv_id}",
+            json={"customer_name": "Denied"},
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{paid_inv_id}/void",
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{paid_inv_id}/return",
+            json={"reason": "Test"},
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 403
+    )
+
+    # Cashier CAN cancel their own unpaid draft via /cancel-draft, but NOT a paid invoice or another user's draft
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{paid_inv_id}/cancel-draft",
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 409
+    )
+
+    cashier_draft = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"items": [{"product_id": prod["id"], "qty": 1}]},
+        headers={"Authorization": f"Bearer {cashier_token}"},
+    ).json()
+    init_pay = client.post(
+        f"/api/v1/stores/{store_id}/payments/initiate",
+        json={"invoice_id": cashier_draft["id"], "provider": "esewa_test"},
+        headers={"Authorization": f"Bearer {cashier_token}"},
+    )
+    assert init_pay.status_code == 201
+    owner_draft = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"items": [{"product_id": prod["id"], "qty": 1}]},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+
+    # Cross-store cancel-draft is blocked with 403
+    other_store = client.post(
+        "/api/v1/stores",
+        json={"name": "Other Tenant Store"},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    ).json()
+    assert (
+        client.post(
+            f"/api/v1/stores/{other_store['id']}/invoices/{cashier_draft['id']}/cancel-draft",
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 403
+    )
+
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{owner_draft['id']}/cancel-draft",
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 403
+    )
+    cancel_own = client.post(
+        f"/api/v1/stores/{store_id}/invoices/{cashier_draft['id']}/cancel-draft",
+        headers={"Authorization": f"Bearer {cashier_token}"},
+    )
+    assert cancel_own.status_code == 200
+    assert cancel_own.json()["status"] == "cancelled"
+    assert all(p["status"] == "failed" for p in cancel_own.json()["payments"])
+    # Idempotent repeat
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{cashier_draft['id']}/cancel-draft",
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 200
+    )
+
+    # Verified payment blocks /cancel-draft even if invoice status were still draft/pending_payment
+    ver_draft = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"items": [{"product_id": prod["id"], "qty": 1}]},
+        headers={"Authorization": f"Bearer {cashier_token}"},
+    ).json()
+    ver_pay = client.post(
+        f"/api/v1/stores/{store_id}/payments/initiate",
+        json={"invoice_id": ver_draft["id"], "provider": "cash"},
+        headers={"Authorization": f"Bearer {cashier_token}"},
+    ).json()
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/payments/verify",
+            json={"provider_ref": ver_pay["provider_ref"], "paid_amount": ver_pay["amount"], "simulate_outcome": "success"},
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{ver_draft['id']}/cancel-draft",
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 409
+    )
+
+    # Manager and Owner succeed on edit, void, and return
+    mgr_inv = _create_paid_invoice(client, store_id, prod["id"], cashier_token)
+    assert (
+        client.patch(
+            f"/api/v1/stores/{store_id}/invoices/{mgr_inv}",
+            json={"customer_name": "Mgr Edited"},
+            headers={"Authorization": f"Bearer {manager_token}"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{mgr_inv}/void",
+            headers={"Authorization": f"Bearer {manager_token}"},
+        ).status_code
+        == 200
+    )
+    owner_inv = _create_paid_invoice(client, store_id, prod["id"], cashier_token)
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{owner_inv}/return",
+            json={"reason": "Owner return"},
+            headers={"Authorization": f"Bearer {owner_token}"},
+        ).status_code
+        == 200
+    )
+
+    # Granting custom_permissions=["orders:manage"] to cashier enables edit/void/return; revoking restores 403
+    grant = client.patch(
+        f"/api/v1/stores/{store_id}/members/{cashier_member['id']}",
+        json={"role": "cashier", "is_active": True, "custom_permissions": ["orders:manage"]},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert grant.status_code == 200
+
+    assert (
+        client.patch(
+            f"/api/v1/stores/{store_id}/invoices/{paid_inv_id}",
+            json={"customer_name": "Cashier Edited"},
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{paid_inv_id}/return",
+            json={"reason": "Cashier custom return"},
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 200
+    )
+    cashier_void_inv = _create_paid_invoice(client, store_id, prod["id"], cashier_token)
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{cashier_void_inv}/void",
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 200
+    )
+
+    revoke = client.patch(
+        f"/api/v1/stores/{store_id}/members/{cashier_member['id']}",
+        json={"role": "cashier", "is_active": True, "custom_permissions": []},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert revoke.status_code == 200
+    after_revoke_inv = _create_paid_invoice(client, store_id, prod["id"], cashier_token)
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{after_revoke_inv}/void",
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 403
+    )
+
+
