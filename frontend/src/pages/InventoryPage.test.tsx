@@ -37,13 +37,25 @@ function renderInventory(initialEntries: string[] = ["/inventory"]) {
       mutations: { retry: false },
     },
   });
-  return render(
+  const utils = render(
     <MemoryRouter initialEntries={initialEntries}>
       <QueryClientProvider client={queryClient}>
         <InventoryPage />
       </QueryClientProvider>
     </MemoryRouter>
   );
+  return {
+    ...utils,
+    queryClient,
+    rerenderInventory: (entries: string[] = initialEntries) =>
+      utils.rerender(
+        <MemoryRouter initialEntries={entries}>
+          <QueryClientProvider client={queryClient}>
+            <InventoryPage />
+          </QueryClientProvider>
+        </MemoryRouter>
+      ),
+  };
 }
 
 const sampleProducts = [
@@ -341,5 +353,61 @@ describe("InventoryPage", () => {
       const body = JSON.parse((postCall![1] as RequestInit).body as string);
       expect(body.low_stock_threshold).toBe(12);
     });
+  });
+
+  it("closes modals on store switch, invalidates store caches, and disables CSV import while pending (H-13, H-14, H-15)", async () => {
+    let resolveCsv!: (val: unknown) => void;
+    const csvPromise = new Promise((res) => {
+      resolveCsv = res;
+    });
+
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/stores/store-1/products" && !options?.method) {
+        return Promise.resolve(sampleProducts);
+      }
+      if (path === "/stores/store-2/products" && !options?.method) {
+        return Promise.resolve([]);
+      }
+      if (path === "/stores/store-2/products/import-csv" && options?.method === "POST") {
+        return csvPromise;
+      }
+      return Promise.resolve([]);
+    });
+
+    const { queryClient, rerenderInventory } = renderInventory();
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    await screen.findByText("E2E Coffee");
+    fireEvent.click(screen.getByRole("button", { name: /Edit/i }));
+    expect(screen.getByText("Edit Product")).toBeInTheDocument();
+
+    // Switching stores closes open edit modal
+    mockActiveStore = { ...mockActiveStore, store_id: "store-2", store_name: "Second Store" };
+    rerenderInventory();
+    await waitFor(() => {
+      expect(screen.queryByText("Edit Product")).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /CSV Import/i }));
+    const importBtn = screen.getByRole("button", { name: /Import CSV Products/i });
+    fireEvent.click(importBtn);
+    expect(importBtn).toBeDisabled();
+    fireEvent.click(importBtn);
+
+    const csvCalls = mockApiFetch.mock.calls.filter(
+      ([path, opts]) => path === "/stores/store-2/products/import-csv" && opts?.method === "POST"
+    );
+    expect(csvCalls).toHaveLength(1);
+
+    resolveCsv({ created: 2, updated: 0, errors: [] });
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Import CSV Products/i })).not.toBeDisabled();
+    });
+
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["products", "store-2"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["summary", "store-2"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["analytics", "store-2"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["stock-movements", "store-2"] });
   });
 });

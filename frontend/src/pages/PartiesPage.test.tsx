@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Party, StoreSummary } from "../api/client";
@@ -58,6 +59,27 @@ const sampleParties: Party[] = [
   },
 ];
 
+function renderPartiesPage() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  const utils = render(
+    <QueryClientProvider client={queryClient}>
+      <PartiesPage />
+    </QueryClientProvider>
+  );
+  return {
+    ...utils,
+    queryClient,
+    rerenderPage: () =>
+      utils.rerender(
+        <QueryClientProvider client={queryClient}>
+          <PartiesPage />
+        </QueryClientProvider>
+      ),
+  };
+}
+
 describe("PartiesPage permission gating (H-11)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -83,7 +105,7 @@ describe("PartiesPage permission gating (H-11)", () => {
       permissions: ["parties:read"],
     };
 
-    render(<PartiesPage />);
+    renderPartiesPage();
     await screen.findByText("Himalayan Distributors");
 
     expect(screen.queryByRole("button", { name: /Add Supplier/i })).not.toBeInTheDocument();
@@ -101,7 +123,7 @@ describe("PartiesPage permission gating (H-11)", () => {
       permissions: ["parties:read", "parties:write"],
     };
 
-    render(<PartiesPage />);
+    renderPartiesPage();
     await screen.findByText("Himalayan Distributors");
 
     expect(screen.getByRole("button", { name: /Add Supplier/i })).toBeInTheDocument();
@@ -132,11 +154,94 @@ describe("PartiesPage permission gating (H-11)", () => {
       permissions: [],
     };
 
-    render(<PartiesPage />);
+    renderPartiesPage();
     await screen.findByText("Himalayan Distributors");
 
     expect(screen.getByRole("button", { name: /Add Supplier/i })).toBeInTheDocument();
     expect(screen.getByRole("columnheader", { name: /Actions/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Mark Settled/i })).toBeInTheDocument();
+  });
+
+  it("resets form/list on store switch, invalidates summary, and disables create/settle buttons while pending (H-13, H-14, H-15)", async () => {
+    const store2Parties: Party[] = [
+      { ...sampleParties[0], id: "party-s2-1", store_id: "store-2", name: "Store 2 Supplier" },
+    ];
+    let resolveCreate!: (val: unknown) => void;
+    const createPromise = new Promise((res) => {
+      resolveCreate = res;
+    });
+
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path === "/stores/store-1/parties" && !opts?.method) return Promise.resolve(sampleParties);
+      if (path === "/stores/store-2/parties" && !opts?.method) return Promise.resolve(store2Parties);
+      if (path === "/stores/store-2/parties" && opts?.method === "POST") return createPromise;
+      return Promise.resolve({});
+    });
+
+    mockActiveStore = {
+      store_id: "store-1",
+      store_name: "Pasaley Mart",
+      currency_code: "NPR",
+      role: "owner",
+      theme_color: "#D81B60",
+      permissions: ["parties:read", "parties:write"],
+    };
+
+    const { queryClient, rerenderPage } = renderPartiesPage();
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    await screen.findByText("Himalayan Distributors");
+    fireEvent.change(screen.getByPlaceholderText("Supplier Name"), { target: { value: "Draft Supplier" } });
+
+    // Switch to store-2
+    mockActiveStore = { ...mockActiveStore, store_id: "store-2", store_name: "Store 2" };
+    rerenderPage();
+
+    await screen.findByText("Store 2 Supplier");
+    expect((screen.getByPlaceholderText("Supplier Name") as HTMLInputElement).value).toBe("");
+
+    fireEvent.change(screen.getByPlaceholderText("Supplier Name"), { target: { value: "New S2 Supplier" } });
+    const addBtn = screen.getByRole("button", { name: /Add Supplier/i });
+    fireEvent.click(addBtn);
+    expect(addBtn).toBeDisabled();
+    fireEvent.click(addBtn);
+
+    const postCalls = mockApiFetch.mock.calls.filter(
+      ([p, o]) => p === "/stores/store-2/parties" && (o as RequestInit | undefined)?.method === "POST"
+    );
+    expect(postCalls).toHaveLength(1);
+
+    resolveCreate({ id: "party-s2-2" });
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Add Supplier/i })).not.toBeDisabled();
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["summary", "store-2"] });
+
+    // Verify Mark Settled disables while pending and ignores double-click
+    let resolveSettle!: (val: unknown) => void;
+    const settlePromise = new Promise((res) => {
+      resolveSettle = res;
+    });
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path === "/stores/store-2/parties/party-s2-1" && opts?.method === "PATCH") return settlePromise;
+      if (path === "/stores/store-2/parties" && !opts?.method) return Promise.resolve(store2Parties);
+      return Promise.resolve({});
+    });
+
+    const settleBtn = screen.getByRole("button", { name: /Mark Settled/i });
+    fireEvent.click(settleBtn);
+    expect(settleBtn).toBeDisabled();
+    fireEvent.click(settleBtn);
+
+    const patchCalls = mockApiFetch.mock.calls.filter(
+      ([p, o]) => p === "/stores/store-2/parties/party-s2-1" && (o as RequestInit | undefined)?.method === "PATCH"
+    );
+    expect(patchCalls).toHaveLength(1);
+
+    resolveSettle({ ...store2Parties[0], payable_balance: "0.00" });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Mark Settled/i })).not.toBeDisabled();
+    });
   });
 });

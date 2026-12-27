@@ -1,10 +1,13 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { Plus, Truck, UserCheck } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, hasPermission, Party } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
 export function PartiesPage() {
   const { activeStore } = useAuth();
+  const queryClient = useQueryClient();
+  const loadSeqRef = useRef(0);
   const [parties, setParties] = useState<Party[]>([]);
   const [tab, setTab] = useState<"supplier" | "customer">("supplier");
   const [name, setName] = useState("");
@@ -13,16 +16,36 @@ export function PartiesPage() {
   const [openingBalance, setOpeningBalance] = useState("0");
   const [receivable, setReceivable] = useState("0");
   const [payable, setPayable] = useState("0");
+  const [isCreating, setIsCreating] = useState(false);
+  const [settlingId, setSettlingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const storeId = activeStore?.store_id;
+  const activeStoreIdRef = useRef(storeId);
+  activeStoreIdRef.current = storeId;
+
+  useEffect(() => {
+    setParties([]);
+    setName("");
+    setPhone("");
+    setEmail("");
+    setOpeningBalance("0");
+    setReceivable("0");
+    setPayable("0");
+    setIsCreating(false);
+    setSettlingId(null);
+    setError(null);
+  }, [storeId]);
 
   const loadParties = useCallback(async () => {
     if (!storeId) return;
+    const seq = ++loadSeqRef.current;
     try {
       const data = await apiFetch<Party[]>(`/stores/${storeId}/parties`);
+      if (seq !== loadSeqRef.current) return;
       setParties(data);
     } catch (e) {
+      if (seq !== loadSeqRef.current) return;
       setError((e as Error).message);
     }
   }, [storeId]);
@@ -40,10 +63,12 @@ export function PartiesPage() {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canWriteParties) return;
+    if (!canWriteParties || isCreating) return;
     setError(null);
+    setIsCreating(true);
+    const targetStoreId = activeStore.store_id;
     try {
-      await apiFetch(`/stores/${activeStore.store_id}/parties`, {
+      await apiFetch(`/stores/${targetStoreId}/parties`, {
         method: "POST",
         body: JSON.stringify({
           party_type: tab,
@@ -55,6 +80,8 @@ export function PartiesPage() {
           payable_balance: Number(payable) || 0,
         }),
       });
+      void queryClient.invalidateQueries({ queryKey: ["summary", targetStoreId] });
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setName("");
       setPhone("");
       setEmail("");
@@ -63,20 +90,35 @@ export function PartiesPage() {
       setPayable("0");
       await loadParties();
     } catch (err) {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setError((err as Error).message);
+    } finally {
+      if (activeStoreIdRef.current === targetStoreId) {
+        setIsCreating(false);
+      }
     }
   };
 
   const settleBalance = async (party: Party, field: "receivable_balance" | "payable_balance") => {
-    if (!canWriteParties) return;
+    if (!canWriteParties || settlingId !== null) return;
+    setError(null);
+    setSettlingId(party.id);
+    const targetStoreId = activeStore.store_id;
     try {
-      await apiFetch(`/stores/${activeStore.store_id}/parties/${party.id}`, {
+      await apiFetch(`/stores/${targetStoreId}/parties/${party.id}`, {
         method: "PATCH",
         body: JSON.stringify({ [field]: 0 }),
       });
+      void queryClient.invalidateQueries({ queryKey: ["summary", targetStoreId] });
+      if (activeStoreIdRef.current !== targetStoreId) return;
       await loadParties();
     } catch (err) {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setError((err as Error).message);
+    } finally {
+      if (activeStoreIdRef.current === targetStoreId) {
+        setSettlingId(null);
+      }
     }
   };
 
@@ -145,8 +187,8 @@ export function PartiesPage() {
               <input className="input" type="number" step="0.01" min="0" placeholder="Payable" value={payable} onChange={(e) => setPayable(e.target.value)} />
             </label>
           )}
-          <button className="btn btn-primary" type="submit">
-            <Plus size={15} /> Add {tab === "supplier" ? "Supplier" : "Customer"}
+          <button className="btn btn-primary" type="submit" disabled={isCreating}>
+            <Plus size={15} /> {isCreating ? "Adding..." : `Add ${tab === "supplier" ? "Supplier" : "Customer"}`}
           </button>
         </form>
       )}
@@ -188,9 +230,10 @@ export function PartiesPage() {
                       <button
                         className="btn btn-secondary"
                         style={{ padding: "5px 10px", fontSize: 12 }}
+                        disabled={settlingId !== null}
                         onClick={() => settleBalance(p, tab === "customer" ? "receivable_balance" : "payable_balance")}
                       >
-                        Mark Settled
+                        {settlingId === p.id ? "Settling..." : "Mark Settled"}
                       </button>
                     </td>
                   )}

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, Download, FileSpreadsheet, PackagePlus, Pencil, RotateCcw, Search, Trash2, Upload, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { apiFetch, hasPermission, Product } from "../api/client";
 import { useAuth } from "../context/AuthContext";
@@ -45,6 +45,8 @@ export function InventoryPage() {
   const { activeStore } = useAuth();
   const queryClient = useQueryClient();
   const storeId = activeStore?.store_id ?? "";
+  const activeStoreIdRef = useRef(storeId);
+  activeStoreIdRef.current = storeId;
   const canEdit = hasPermission(activeStore, "product:write");
 
   const [searchParams] = useSearchParams();
@@ -93,6 +95,44 @@ export function InventoryPage() {
   const [editErrorMsg, setEditErrorMsg] = useState<string | null>(null);
   const [showInactive, setShowInactive] = useState(false);
   const [confirmAction, setConfirmAction] = useState<{ type: "archive" | "delete"; product: Product } | null>(null);
+  const [isImportingCsv, setIsImportingCsv] = useState(false);
+
+  const invalidateInventoryQueries = useCallback(
+    (targetStoreId: string = storeId) => {
+      void queryClient.invalidateQueries({ queryKey: ["products", targetStoreId] });
+      void queryClient.invalidateQueries({ queryKey: ["summary", targetStoreId] });
+      void queryClient.invalidateQueries({ queryKey: ["analytics", targetStoreId] });
+      void queryClient.invalidateQueries({ queryKey: ["stock-movements", targetStoreId] });
+    },
+    [queryClient, storeId]
+  );
+
+  useEffect(() => {
+    setName("");
+    setSku("");
+    setCategory("General");
+    setUnitType("pcs");
+    setUnitPrice("");
+    setCostPrice("");
+    setMrp("");
+    setStockQty("0");
+    setLowStockThreshold("5");
+    setPhotoUrl("");
+    setVariantsText("");
+    setMetadataText("");
+    setIsDownloadable(false);
+    setDownloadUrl("");
+    setCsvText(SAMPLE_CSV);
+    setSearchQuery(urlSearch);
+    setEditingProduct(null);
+    setEditErrorMsg(null);
+    setConfirmAction(null);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setCsvResult(null);
+    setShowInactive(false);
+    setIsImportingCsv(false);
+  }, [storeId, urlSearch]);
 
   const { data: products = [] } = useQuery({
     queryKey: ["products", storeId, showInactive],
@@ -139,7 +179,7 @@ export function InventoryPage() {
       setDownloadUrl("");
       setErrorMsg(null);
       setSuccessMsg("Product created.");
-      void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
+      invalidateInventoryQueries();
     },
     onError: (e: Error) => setErrorMsg(e.message),
   });
@@ -197,7 +237,7 @@ export function InventoryPage() {
       closeEditModal();
       setErrorMsg(null);
       setSuccessMsg("Product updated.");
-      void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
+      invalidateInventoryQueries();
     },
     onError: (e: Error) => setEditErrorMsg(e.message),
   });
@@ -212,7 +252,7 @@ export function InventoryPage() {
       setConfirmAction(null);
       setErrorMsg(null);
       setSuccessMsg("Product archived.");
-      void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
+      invalidateInventoryQueries();
     },
     onError: (e: Error) => {
       setConfirmAction(null);
@@ -228,7 +268,7 @@ export function InventoryPage() {
     onSuccess: () => {
       setErrorMsg(null);
       setSuccessMsg("Product restored.");
-      void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
+      invalidateInventoryQueries();
     },
     onError: (e: Error) => setErrorMsg(e.message),
   });
@@ -243,7 +283,7 @@ export function InventoryPage() {
       setConfirmAction(null);
       setErrorMsg(null);
       setSuccessMsg("Product permanently deleted.");
-      void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
+      invalidateInventoryQueries();
     },
     onError: (e: Error) => {
       setConfirmAction(null);
@@ -255,20 +295,29 @@ export function InventoryPage() {
   const handleEditPhotoFile = (e: React.ChangeEvent<HTMLInputElement>) => readPhotoDataUrl(e, setEditPhotoUrl);
 
   const handleCsvImport = async () => {
+    if (isImportingCsv) return;
     setErrorMsg(null);
     setCsvResult(null);
+    setIsImportingCsv(true);
+    const targetStoreId = storeId;
     try {
       const res = await apiFetch<{ created: number; updated: number; errors: string[] }>(
-        `/stores/${storeId}/products/import-csv`,
+        `/stores/${targetStoreId}/products/import-csv`,
         {
           method: "POST",
           body: JSON.stringify({ csv_text: csvText }),
         }
       );
+      invalidateInventoryQueries(targetStoreId);
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setCsvResult(`Imported: ${res.created} created, ${res.updated} updated, ${res.errors.length} errors.`);
-      void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
     } catch (err) {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setErrorMsg((err as Error).message);
+    } finally {
+      if (activeStoreIdRef.current === targetStoreId) {
+        setIsImportingCsv(false);
+      }
     }
   };
 
@@ -318,6 +367,7 @@ export function InventoryPage() {
               style={{ padding: 18, display: "grid", gap: 10 }}
               onSubmit={(e) => {
                 e.preventDefault();
+                if (createMutation.isPending) return;
                 createMutation.mutate();
               }}
             >
@@ -586,8 +636,8 @@ export function InventoryPage() {
             onChange={(e) => setCsvText(e.target.value)}
             style={{ fontFamily: "monospace", fontSize: 12 }}
           />
-          <button className="btn btn-primary" style={{ width: "fit-content" }} onClick={handleCsvImport}>
-            <Upload size={14} /> Import CSV Products
+          <button className="btn btn-primary" style={{ width: "fit-content" }} onClick={handleCsvImport} disabled={isImportingCsv}>
+            <Upload size={14} /> {isImportingCsv ? "Importing..." : "Import CSV Products"}
           </button>
         </div>
       )}
@@ -600,6 +650,7 @@ export function InventoryPage() {
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => {
               e.preventDefault();
+              if (updateMutation.isPending) return;
               updateMutation.mutate();
             }}
           >

@@ -1,10 +1,13 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { Landmark, Plus, Wallet } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, CashAccount, FinancialEntry, FinancialStatement, hasPermission, LedgerCategory } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
 export function AccountingPage() {
   const { activeStore } = useAuth();
+  const queryClient = useQueryClient();
+  const loadSeqRef = useRef(0);
   const [tab, setTab] = useState<"entries" | "accounts" | "categories" | "statement">("entries");
   const [categories, setCategories] = useState<LedgerCategory[]>([]);
   const [accounts, setAccounts] = useState<CashAccount[]>([]);
@@ -24,14 +27,48 @@ export function AccountingPage() {
   const [newCatName, setNewCatName] = useState("");
   const [newCatKind, setNewCatKind] = useState<"income" | "expense">("expense");
 
+  const [isSubmittingEntry, setIsSubmittingEntry] = useState(false);
+  const [isSubmittingAccount, setIsSubmittingAccount] = useState(false);
+  const [isSubmittingCategory, setIsSubmittingCategory] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const storeId = activeStore?.store_id;
+  const activeStoreIdRef = useRef(storeId);
+  activeStoreIdRef.current = storeId;
   const canReadAccounting = hasPermission(activeStore, "accounting:read");
   const canWriteAccounting = hasPermission(activeStore, "accounting:write");
 
+  const invalidateAccountingQueries = useCallback(
+    (targetStoreId: string) => {
+      void queryClient.invalidateQueries({ queryKey: ["summary", targetStoreId] });
+      void queryClient.invalidateQueries({ queryKey: ["analytics", targetStoreId] });
+      void queryClient.invalidateQueries({ queryKey: ["products", targetStoreId] });
+      void queryClient.invalidateQueries({ queryKey: ["stock-movements", targetStoreId] });
+    },
+    [queryClient]
+  );
+
+  useEffect(() => {
+    setCategories([]);
+    setAccounts([]);
+    setEntries([]);
+    setStatement(null);
+    setCategoryId("");
+    setAccountId("");
+    setAmount("");
+    setDescription("");
+    setNewAccName("");
+    setNewAccBalance("0");
+    setNewCatName("");
+    setIsSubmittingEntry(false);
+    setIsSubmittingAccount(false);
+    setIsSubmittingCategory(false);
+    setError(null);
+  }, [storeId]);
+
   const loadAll = useCallback(async () => {
     if (!storeId || !canReadAccounting) return;
+    const seq = ++loadSeqRef.current;
     try {
       const [cats, accs, ents, stmt] = await Promise.all([
         apiFetch<LedgerCategory[]>(`/stores/${storeId}/accounting/categories`),
@@ -39,12 +76,15 @@ export function AccountingPage() {
         apiFetch<FinancialEntry[]>(`/stores/${storeId}/accounting/entries`),
         apiFetch<FinancialStatement>(`/stores/${storeId}/accounting/statement`),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setCategories(cats);
       setAccounts(accs);
       setEntries(ents);
       setStatement(stmt);
-      if (accs.length > 0) setAccountId((prev) => prev || accs[0].id);
+      setAccountId((prev) => (accs.some((a) => a.id === prev) ? prev : accs[0]?.id ?? ""));
+      setCategoryId((prev) => (cats.some((c) => c.id === prev) ? prev : ""));
     } catch (e) {
+      if (seq !== loadSeqRef.current) return;
       setError((e as Error).message);
     }
   }, [storeId, canReadAccounting]);
@@ -68,10 +108,12 @@ export function AccountingPage() {
 
   const handleAddEntry = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canWriteAccounting) return;
+    if (!canWriteAccounting || isSubmittingEntry) return;
     setError(null);
+    setIsSubmittingEntry(true);
+    const targetStoreId = activeStore.store_id;
     try {
-      await apiFetch(`/stores/${activeStore.store_id}/accounting/entries`, {
+      await apiFetch(`/stores/${targetStoreId}/accounting/entries`, {
         method: "POST",
         body: JSON.stringify({
           entry_type: entryType,
@@ -81,19 +123,29 @@ export function AccountingPage() {
           description,
         }),
       });
+      invalidateAccountingQueries(targetStoreId);
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setAmount("");
       setDescription("");
       await loadAll();
     } catch (err) {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setError((err as Error).message);
+    } finally {
+      if (activeStoreIdRef.current === targetStoreId) {
+        setIsSubmittingEntry(false);
+      }
     }
   };
 
   const handleAddAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canWriteAccounting) return;
+    if (!canWriteAccounting || isSubmittingAccount) return;
+    setError(null);
+    setIsSubmittingAccount(true);
+    const targetStoreId = activeStore.store_id;
     try {
-      await apiFetch(`/stores/${activeStore.store_id}/accounting/accounts`, {
+      await apiFetch(`/stores/${targetStoreId}/accounting/accounts`, {
         method: "POST",
         body: JSON.stringify({
           name: newAccName,
@@ -101,26 +153,42 @@ export function AccountingPage() {
           balance: Number(newAccBalance) || 0,
         }),
       });
+      invalidateAccountingQueries(targetStoreId);
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setNewAccName("");
       setNewAccBalance("0");
       await loadAll();
     } catch (err) {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setError((err as Error).message);
+    } finally {
+      if (activeStoreIdRef.current === targetStoreId) {
+        setIsSubmittingAccount(false);
+      }
     }
   };
 
   const handleAddCategory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canWriteAccounting) return;
+    if (!canWriteAccounting || isSubmittingCategory) return;
+    setError(null);
+    setIsSubmittingCategory(true);
+    const targetStoreId = activeStore.store_id;
     try {
-      await apiFetch(`/stores/${activeStore.store_id}/accounting/categories`, {
+      await apiFetch(`/stores/${targetStoreId}/accounting/categories`, {
         method: "POST",
         body: JSON.stringify({ name: newCatName, kind: newCatKind }),
       });
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setNewCatName("");
       await loadAll();
     } catch (err) {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setError((err as Error).message);
+    } finally {
+      if (activeStoreIdRef.current === targetStoreId) {
+        setIsSubmittingCategory(false);
+      }
     }
   };
 
@@ -185,8 +253,8 @@ export function AccountingPage() {
               </select>
               <input className="input" type="number" step="0.01" min="0.01" placeholder="Amount" value={amount} onChange={(e) => setAmount(e.target.value)} required />
               <input className="input" placeholder="Description" value={description} onChange={(e) => setDescription(e.target.value)} required />
-              <button className="btn btn-primary" type="submit">
-                <Plus size={15} /> Record
+              <button className="btn btn-primary" type="submit" disabled={isSubmittingEntry}>
+                <Plus size={15} /> {isSubmittingEntry ? "Recording..." : "Record"}
               </button>
             </form>
           )}
@@ -240,8 +308,8 @@ export function AccountingPage() {
                 <option value="bank">Bank</option>
               </select>
               <input className="input" style={{ width: 140 }} type="number" step="0.01" placeholder="Opening Balance" value={newAccBalance} onChange={(e) => setNewAccBalance(e.target.value)} />
-              <button className="btn btn-primary" type="submit">
-                <Wallet size={15} /> Add Account
+              <button className="btn btn-primary" type="submit" disabled={isSubmittingAccount}>
+                <Wallet size={15} /> {isSubmittingAccount ? "Adding..." : "Add Account"}
               </button>
             </form>
           )}
@@ -268,8 +336,8 @@ export function AccountingPage() {
                 <option value="expense">Expense</option>
                 <option value="income">Income</option>
               </select>
-              <button className="btn btn-primary" type="submit">
-                Add Category
+              <button className="btn btn-primary" type="submit" disabled={isSubmittingCategory}>
+                {isSubmittingCategory ? "Adding..." : "Add Category"}
               </button>
             </form>
           )}

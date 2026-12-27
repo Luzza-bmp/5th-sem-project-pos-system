@@ -1,5 +1,6 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, ClipboardCheck, History, PackageX, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, hasPermission, Product, StockCount, StockMovement } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
@@ -25,6 +26,9 @@ function movementTypeBadgeClass(type: string): string {
 
 export function StockOperationsPage() {
   const { activeStore } = useAuth();
+  const queryClient = useQueryClient();
+  const loadDataSeqRef = useRef(0);
+  const movementsSeqRef = useRef(0);
   const [products, setProducts] = useState<Product[]>([]);
   const [counts, setCounts] = useState<StockCount[]>([]);
   const [tab, setTab] = useState<"alerts" | "adjust" | "count" | "history">("alerts");
@@ -38,10 +42,43 @@ export function StockOperationsPage() {
   const [hasMoreMovements, setHasMoreMovements] = useState(false);
   const [filterProductId, setFilterProductId] = useState("");
   const [filterType, setFilterType] = useState("");
+  const [isAdjusting, setIsAdjusting] = useState(false);
+  const [isSavingCount, setIsSavingCount] = useState(false);
+  const [reconcilingId, setReconcilingId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const storeId = activeStore?.store_id;
+  const activeStoreIdRef = useRef(storeId);
+  activeStoreIdRef.current = storeId;
+
+  const invalidateStockQueries = useCallback(
+    (targetStoreId: string) => {
+      void queryClient.invalidateQueries({ queryKey: ["summary", targetStoreId] });
+      void queryClient.invalidateQueries({ queryKey: ["analytics", targetStoreId] });
+      void queryClient.invalidateQueries({ queryKey: ["products", targetStoreId] });
+      void queryClient.invalidateQueries({ queryKey: ["stock-movements", targetStoreId] });
+    },
+    [queryClient]
+  );
+
+  useEffect(() => {
+    setProducts([]);
+    setCounts([]);
+    setMovements([]);
+    setHasMoreMovements(false);
+    setAdjustProductId("");
+    setAdjustDelta("0");
+    setAdjustNote("");
+    setCountedMap({});
+    setFilterProductId("");
+    setFilterType("");
+    setIsAdjusting(false);
+    setIsSavingCount(false);
+    setReconcilingId(null);
+    setMessage(null);
+    setError(null);
+  }, [storeId]);
 
   const productNameMap = useMemo(() => {
     const map: Record<string, string> = {};
@@ -53,22 +90,23 @@ export function StockOperationsPage() {
 
   const loadData = useCallback(async () => {
     if (!storeId) return;
+    const seq = ++loadDataSeqRef.current;
     try {
       const [prods, sc] = await Promise.all([
         apiFetch<Product[]>(`/stores/${storeId}/products`),
         apiFetch<StockCount[]>(`/stores/${storeId}/products/stock-counts`),
       ]);
+      if (seq !== loadDataSeqRef.current) return;
       setProducts(prods);
       setCounts(sc);
-      if (prods.length > 0) {
-        setAdjustProductId((prev) => prev || prods[0].id);
-      }
+      setAdjustProductId((prev) => (prods.some((p) => p.id === prev) ? prev : prods[0]?.id ?? ""));
       const initial: Record<string, number> = {};
       prods.forEach((p) => {
         initial[p.id] = p.stock_qty;
       });
       setCountedMap(initial);
     } catch (e) {
+      if (seq !== loadDataSeqRef.current) return;
       setError((e as Error).message);
     }
   }, [storeId]);
@@ -80,6 +118,7 @@ export function StockOperationsPage() {
   const loadMovements = useCallback(
     async (offset: number, append: boolean) => {
       if (!storeId) return;
+      const seq = ++movementsSeqRef.current;
       setMovementsLoading(true);
       try {
         const params = new URLSearchParams({
@@ -90,12 +129,16 @@ export function StockOperationsPage() {
         if (filterType) params.set("movement_type", filterType);
 
         const rows = await apiFetch<StockMovement[]>(`/stores/${storeId}/products/movements?${params.toString()}`);
+        if (seq !== movementsSeqRef.current) return;
         setMovements((prev) => (append ? [...prev, ...rows] : rows));
         setHasMoreMovements(rows.length === MOVEMENT_PAGE_SIZE);
       } catch (e) {
+        if (seq !== movementsSeqRef.current) return;
         setError((e as Error).message);
       } finally {
-        setMovementsLoading(false);
+        if (seq === movementsSeqRef.current) {
+          setMovementsLoading(false);
+        }
       }
     },
     [storeId, filterProductId, filterType]
@@ -114,55 +157,81 @@ export function StockOperationsPage() {
 
   const handleAdjust = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canWriteStock) return;
+    if (!canWriteStock || isAdjusting || !adjustProductId) return;
     setError(null);
     setMessage(null);
+    setIsAdjusting(true);
+    const targetStoreId = activeStore.store_id;
     try {
-      await apiFetch(`/stores/${activeStore.store_id}/products/${adjustProductId}/adjust-stock`, {
+      await apiFetch(`/stores/${targetStoreId}/products/${adjustProductId}/adjust-stock`, {
         method: "POST",
         body: JSON.stringify({ delta_qty: Number(adjustDelta), note: adjustNote }),
       });
+      invalidateStockQueries(targetStoreId);
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setMessage("Stock adjusted successfully.");
       setAdjustDelta("0");
       setAdjustNote("");
       await Promise.all([loadData(), loadMovements(0, false)]);
     } catch (err) {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setError((err as Error).message);
+    } finally {
+      if (activeStoreIdRef.current === targetStoreId) {
+        setIsAdjusting(false);
+      }
     }
   };
 
   const handleCreateCount = async () => {
-    if (!canWriteStock) return;
+    if (!canWriteStock || isSavingCount || products.length === 0) return;
     setError(null);
     setMessage(null);
+    setIsSavingCount(true);
+    const targetStoreId = activeStore.store_id;
     try {
       const items = products.map((p) => ({
         product_id: p.id,
         counted_qty: countedMap[p.id] ?? p.stock_qty,
       }));
-      await apiFetch(`/stores/${activeStore.store_id}/products/stock-counts`, {
+      await apiFetch(`/stores/${targetStoreId}/products/stock-counts`, {
         method: "POST",
         body: JSON.stringify({ title: countTitle, items }),
       });
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setMessage("Physical stock count saved.");
       await loadData();
     } catch (err) {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setError((err as Error).message);
+    } finally {
+      if (activeStoreIdRef.current === targetStoreId) {
+        setIsSavingCount(false);
+      }
     }
   };
 
   const handleReconcile = async (countId: string) => {
-    if (!canWriteStock) return;
+    if (!canWriteStock || reconcilingId !== null) return;
     setError(null);
     setMessage(null);
+    setReconcilingId(countId);
+    const targetStoreId = activeStore.store_id;
     try {
-      await apiFetch(`/stores/${activeStore.store_id}/products/stock-counts/${countId}/reconcile`, {
+      await apiFetch(`/stores/${targetStoreId}/products/stock-counts/${countId}/reconcile`, {
         method: "POST",
       });
+      invalidateStockQueries(targetStoreId);
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setMessage("Stock count reconciled and inventory updated.");
       await Promise.all([loadData(), loadMovements(0, false)]);
     } catch (err) {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setError((err as Error).message);
+    } finally {
+      if (activeStoreIdRef.current === targetStoreId) {
+        setReconcilingId(null);
+      }
     }
   };
 
@@ -260,8 +329,8 @@ export function StockOperationsPage() {
             required
             minLength={2}
           />
-          <button className="btn btn-primary" type="submit">
-            <RefreshCw size={15} /> Apply Adjustment
+          <button className="btn btn-primary" type="submit" disabled={isAdjusting || !adjustProductId}>
+            <RefreshCw size={15} /> {isAdjusting ? "Applying..." : "Apply Adjustment"}
           </button>
         </form>
       )}
@@ -278,8 +347,8 @@ export function StockOperationsPage() {
                   onChange={(e) => setCountTitle(e.target.value)}
                   placeholder="Stock count session title"
                 />
-                <button className="btn btn-primary" onClick={handleCreateCount} disabled={products.length === 0}>
-                  <ClipboardCheck size={15} /> Save Physical Count
+                <button className="btn btn-primary" onClick={handleCreateCount} disabled={products.length === 0 || isSavingCount}>
+                  <ClipboardCheck size={15} /> {isSavingCount ? "Saving..." : "Save Physical Count"}
                 </button>
               </div>
               <table className="table">
@@ -351,8 +420,8 @@ export function StockOperationsPage() {
                   </div>
                   {sc.status === "open" ? (
                     canWriteStock ? (
-                      <button className="btn btn-primary" onClick={() => handleReconcile(sc.id)}>
-                        <CheckCircle2 size={14} /> Reconcile Stock
+                      <button className="btn btn-primary" onClick={() => handleReconcile(sc.id)} disabled={reconcilingId !== null}>
+                        <CheckCircle2 size={14} /> {reconcilingId === sc.id ? "Reconciling..." : "Reconcile Stock"}
                       </button>
                     ) : (
                       <span className="badge badge-neutral">Open</span>

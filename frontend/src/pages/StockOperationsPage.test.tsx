@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StockMovement, StoreSummary } from "../api/client";
@@ -93,6 +94,27 @@ const sampleMovements: StockMovement[] = [
   },
 ];
 
+function renderStockPage() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  const utils = render(
+    <QueryClientProvider client={queryClient}>
+      <StockOperationsPage />
+    </QueryClientProvider>
+  );
+  return {
+    ...utils,
+    queryClient,
+    rerenderPage: () =>
+      utils.rerender(
+        <QueryClientProvider client={queryClient}>
+          <StockOperationsPage />
+        </QueryClientProvider>
+      ),
+  };
+}
+
 describe("StockOperationsPage Movement History", () => {
   beforeEach(() => {
     mockApiFetch.mockReset();
@@ -120,7 +142,7 @@ describe("StockOperationsPage Movement History", () => {
       return Promise.resolve([]);
     });
 
-    render(<StockOperationsPage />);
+    renderStockPage();
 
     fireEvent.click(screen.getByRole("button", { name: /Movement History/i }));
 
@@ -142,7 +164,7 @@ describe("StockOperationsPage Movement History", () => {
       return Promise.resolve([]);
     });
 
-    render(<StockOperationsPage />);
+    renderStockPage();
     fireEvent.click(screen.getByRole("button", { name: /Movement History/i }));
     await screen.findByText("Initial opening stock");
 
@@ -204,7 +226,7 @@ describe("StockOperationsPage Movement History", () => {
       return Promise.resolve([]);
     });
 
-    render(<StockOperationsPage />);
+    renderStockPage();
     fireEvent.click(screen.getByRole("button", { name: /Movement History/i }));
 
     const loadMoreBtn = await screen.findByRole("button", { name: /Load More/i });
@@ -225,7 +247,7 @@ describe("StockOperationsPage Movement History", () => {
       return Promise.resolve([]);
     });
 
-    render(<StockOperationsPage />);
+    renderStockPage();
     fireEvent.click(screen.getByRole("button", { name: /Movement History/i }));
 
     await screen.findByText("No stock movements found.");
@@ -270,7 +292,7 @@ describe("StockOperationsPage permission gating (H-11)", () => {
       permissions: ["product:read", "pos:checkout"],
     };
 
-    render(<StockOperationsPage />);
+    renderStockPage();
     await screen.findByRole("button", { name: /Stock Indicators/i });
 
     expect(screen.queryByRole("button", { name: /Stock Adjustments/i })).not.toBeInTheDocument();
@@ -293,7 +315,7 @@ describe("StockOperationsPage permission gating (H-11)", () => {
       permissions: ["product:read", "product:write"],
     };
 
-    render(<StockOperationsPage />);
+    renderStockPage();
     await screen.findByRole("button", { name: /Stock Indicators/i });
 
     expect(screen.getByRole("button", { name: /Stock Adjustments/i })).toBeInTheDocument();
@@ -314,7 +336,7 @@ describe("StockOperationsPage permission gating (H-11)", () => {
       permissions: [],
     };
 
-    render(<StockOperationsPage />);
+    renderStockPage();
     await screen.findByRole("button", { name: /Stock Indicators/i });
 
     expect(screen.getByRole("button", { name: /Stock Adjustments/i })).toBeInTheDocument();
@@ -323,5 +345,100 @@ describe("StockOperationsPage permission gating (H-11)", () => {
     await screen.findByText("Monthly Audit");
     expect(screen.getByRole("button", { name: /Save Physical Count/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Reconcile Stock/i })).toBeInTheDocument();
+  });
+
+  it("resets store-scoped state on store switch, invalidates caches, and disables submit buttons while pending (H-13, H-14, H-15)", async () => {
+    const store2Products = [
+      {
+        ...sampleProducts[0],
+        id: "prod-s2-1",
+        store_id: "store-2",
+        name: "Store 2 Sugar",
+      },
+    ];
+    let resolveAdjust!: (val: unknown) => void;
+    const adjustPromise = new Promise((res) => {
+      resolveAdjust = res;
+    });
+
+    let resolveReconcile!: (val: unknown) => void;
+    const reconcilePromise = new Promise((res) => {
+      resolveReconcile = res;
+    });
+    const openCount = { id: "cnt-s2-1", store_id: "store-2", title: "S2 Count", status: "open", created_at: "2026-12-15T10:00:00Z" };
+
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path === "/stores/store-1/products") return Promise.resolve(sampleProducts);
+      if (path === "/stores/store-1/products/stock-counts") return Promise.resolve([]);
+      if (path.startsWith("/stores/store-1/products/movements")) return Promise.resolve(sampleMovements);
+      if (path === "/stores/store-2/products") return Promise.resolve(store2Products);
+      if (path === "/stores/store-2/products/stock-counts") return Promise.resolve([openCount]);
+      if (path.startsWith("/stores/store-2/products/movements")) return Promise.resolve([]);
+      if (path === "/stores/store-2/products/prod-s2-1/adjust-stock" && opts?.method === "POST") {
+        return adjustPromise;
+      }
+      if (path === "/stores/store-2/products/stock-counts/cnt-s2-1/reconcile" && opts?.method === "POST") {
+        return reconcilePromise;
+      }
+      return Promise.resolve([]);
+    });
+
+    const { queryClient, rerenderPage } = renderStockPage();
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    fireEvent.click(screen.getByRole("button", { name: /Stock Adjustments/i }));
+    await screen.findByText(/E2E Coffee \(Current:/);
+    const select = screen.getByRole("combobox") as HTMLSelectElement;
+    expect(select.value).toBe("prod-1");
+
+    // Switch to store-2: adjustProductId must reset to store-2's product
+    mockActiveStore = { ...mockActiveStore, store_id: "store-2", store_name: "Second Store" };
+    rerenderPage();
+
+    await screen.findByText(/Store 2 Sugar \(Current:/);
+    expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("prod-s2-1");
+
+    // Submit adjustment and verify button is disabled while pending and double-click is ignored
+    fireEvent.change(screen.getByPlaceholderText(/Delta quantity/i), { target: { value: "5" } });
+    fireEvent.change(screen.getByPlaceholderText(/Reason \/ Note/i), { target: { value: "Restock" } });
+
+    const submitBtn = screen.getByRole("button", { name: /Apply Adjustment/i });
+    fireEvent.click(submitBtn);
+    expect(submitBtn).toBeDisabled();
+    fireEvent.click(submitBtn);
+
+    const adjustCalls = mockApiFetch.mock.calls.filter(
+      ([p, o]) => p === "/stores/store-2/products/prod-s2-1/adjust-stock" && (o as RequestInit | undefined)?.method === "POST"
+    );
+    expect(adjustCalls).toHaveLength(1);
+
+    resolveAdjust({ status: "ok" });
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Apply Adjustment/i })).not.toBeDisabled();
+    });
+
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["summary", "store-2"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["analytics", "store-2"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["products", "store-2"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["stock-movements", "store-2"] });
+
+    // Verify Reconcile Stock disables while pending and ignores double-click
+    fireEvent.click(screen.getByRole("button", { name: /Physical Stock Count/i }));
+    const reconcileBtn = await screen.findByRole("button", { name: /Reconcile Stock/i });
+    fireEvent.click(reconcileBtn);
+    expect(reconcileBtn).toBeDisabled();
+    fireEvent.click(reconcileBtn);
+
+    const reconcileCalls = mockApiFetch.mock.calls.filter(
+      ([p, o]) =>
+        p === "/stores/store-2/products/stock-counts/cnt-s2-1/reconcile" && (o as RequestInit | undefined)?.method === "POST"
+    );
+    expect(reconcileCalls).toHaveLength(1);
+
+    resolveReconcile({ status: "reconciled" });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Reconcile Stock/i })).not.toBeDisabled();
+    });
   });
 });

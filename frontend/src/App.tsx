@@ -66,10 +66,12 @@ function AppShell() {
 
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState<string | null>(null);
+  const [isUnlocking, setIsUnlocking] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SearchResults | null>(null);
   const [showSearchDropdown, setShowSearchDropdown] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [isMarkingRead, setIsMarkingRead] = useState(false);
   const [showNotifDrawer, setShowNotifDrawer] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -166,19 +168,30 @@ function AppShell() {
   }, [searchQuery, activeStoreId]);
 
   const markAllRead = async () => {
-    if (!activeStore) return;
-    await apiFetch(`/stores/${activeStore.store_id}/notifications/read-all`, { method: "POST" });
-    setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+    if (!activeStore || isMarkingRead) return;
+    setIsMarkingRead(true);
+    try {
+      await apiFetch(`/stores/${activeStore.store_id}/notifications/read-all`, { method: "POST" });
+      setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+    } catch {
+      // Ignore transient mark-read failure
+    } finally {
+      setIsMarkingRead(false);
+    }
   };
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isUnlocking) return;
     setPinError(null);
+    setIsUnlocking(true);
     try {
       await unlockApp(pinInput);
       setPinInput("");
     } catch (err) {
       setPinError((err as Error).message);
+    } finally {
+      setIsUnlocking(false);
     }
   };
 
@@ -222,8 +235,8 @@ function AppShell() {
               style={{ textAlign: "center", fontSize: 18, letterSpacing: 6, marginBottom: 12 }}
             />
             <div style={{ display: "flex", gap: 8 }}>
-              <button className="btn btn-primary" type="submit" style={{ flex: 1 }}>
-                Unlock
+              <button className="btn btn-primary" type="submit" disabled={isUnlocking} style={{ flex: 1 }}>
+                {isUnlocking ? "Unlocking..." : "Unlock"}
               </button>
               <button className="btn btn-secondary" type="button" onClick={() => void handleLogout()}>
                 Sign Out
@@ -478,7 +491,7 @@ function AppShell() {
                 <div className="search-dropdown notif-dropdown" style={{ right: 0, left: "auto", width: 320 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "4px 6px 8px" }}>
                     <strong style={{ fontSize: 13 }}>Notifications</strong>
-                    <button className="btn btn-secondary" style={{ padding: "3px 8px", fontSize: 11 }} onClick={markAllRead}>
+                    <button className="btn btn-secondary" style={{ padding: "3px 8px", fontSize: 11 }} onClick={markAllRead} disabled={isMarkingRead}>
                       Mark all read
                     </button>
                   </div>

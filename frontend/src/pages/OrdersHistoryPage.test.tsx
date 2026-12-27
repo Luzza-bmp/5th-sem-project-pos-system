@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OrdersHistoryPage } from "./OrdersHistoryPage";
@@ -63,6 +64,27 @@ const sampleInvoices = [
   },
 ];
 
+function renderOrdersPage() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  const utils = render(
+    <QueryClientProvider client={queryClient}>
+      <OrdersHistoryPage />
+    </QueryClientProvider>
+  );
+  return {
+    ...utils,
+    queryClient,
+    rerenderPage: () =>
+      utils.rerender(
+        <QueryClientProvider client={queryClient}>
+          <OrdersHistoryPage />
+        </QueryClientProvider>
+      ),
+  };
+}
+
 describe("OrdersHistoryPage safety, wrapping, and modal errors", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -92,7 +114,7 @@ describe("OrdersHistoryPage safety, wrapping, and modal errors", () => {
   });
 
   it("renders table cells with nowrap and opens receipt safely when custom_items_json is corrupt (BUG-24, BUG-25)", async () => {
-    render(<OrdersHistoryPage />);
+    renderOrdersPage();
 
     const billCell = await screen.findByText("INV-00001");
     expect(billCell).toHaveStyle({ whiteSpace: "nowrap" });
@@ -104,7 +126,7 @@ describe("OrdersHistoryPage safety, wrapping, and modal errors", () => {
   });
 
   it("renders edit and return errors inside their modals (BUG-26)", async () => {
-    render(<OrdersHistoryPage />);
+    renderOrdersPage();
 
     await screen.findByText("INV-00001");
 
@@ -136,7 +158,7 @@ describe("OrdersHistoryPage safety, wrapping, and modal errors", () => {
       },
     ]);
 
-    render(<OrdersHistoryPage />);
+    renderOrdersPage();
     await screen.findByText("INV-00001");
     expect(screen.getByText("INV-00002")).toBeInTheDocument();
 
@@ -153,7 +175,7 @@ describe("OrdersHistoryPage safety, wrapping, and modal errors", () => {
       role: "cashier",
       permissions: ["product:read", "pos:checkout", "payment:verify", "reports:read", "parties:read"],
     };
-    render(<OrdersHistoryPage />);
+    renderOrdersPage();
     await screen.findByText("INV-00001");
 
     expect(screen.getByTitle("View / Print Receipt")).toBeInTheDocument();
@@ -168,11 +190,102 @@ describe("OrdersHistoryPage safety, wrapping, and modal errors", () => {
       role: "cashier",
       permissions: ["product:read", "pos:checkout", "reports:read", "orders:manage"],
     };
-    render(<OrdersHistoryPage />);
+    renderOrdersPage();
     await screen.findByText("INV-00001");
 
     expect(screen.getByTitle("Edit Order")).toBeInTheDocument();
     expect(screen.getByTitle("Void / Cancel Order")).toBeInTheDocument();
     expect(screen.getByTitle("Process Return")).toBeInTheDocument();
+  });
+
+  it("resets modals/filters on store switch, invalidates caches, and disables Save Changes while pending (H-13, H-14, H-15)", async () => {
+    const store2Invoice = {
+      ...sampleInvoices[0],
+      id: "inv-s2-1",
+      store_id: "store-2",
+      invoice_number: "INV-S2-001",
+    };
+    let resolvePatch!: (val: unknown) => void;
+    const patchPromise = new Promise((res) => {
+      resolvePatch = res;
+    });
+
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path.startsWith("/stores/store-1/invoices?") && !opts?.method) {
+        return Promise.resolve(sampleInvoices);
+      }
+      if (path.startsWith("/stores/store-2/invoices?") && !opts?.method) {
+        return Promise.resolve([store2Invoice]);
+      }
+      if (path === "/stores/store-2/invoices/inv-s2-1" && opts?.method === "PATCH") {
+        return patchPromise;
+      }
+      return Promise.resolve({});
+    });
+
+    const { queryClient, rerenderPage } = renderOrdersPage();
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    await screen.findByText("INV-00001");
+    fireEvent.click(screen.getByTitle("Edit Order"));
+    expect(screen.getByText(/Edit Order INV-00001/)).toBeInTheDocument();
+
+    // Switch to store-2: modal closes and store-2 invoices load
+    mockActiveStore = { ...mockActiveStore, store_id: "store-2", store_name: "Store 2" };
+    rerenderPage();
+
+    await screen.findByText("INV-S2-001");
+    expect(screen.queryByText(/Edit Order INV-00001/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTitle("Edit Order"));
+    const saveBtn = screen.getByRole("button", { name: "Save Changes" });
+    fireEvent.click(saveBtn);
+    expect(saveBtn).toBeDisabled();
+    fireEvent.click(saveBtn);
+
+    const patchCalls = mockApiFetch.mock.calls.filter(
+      ([p, o]) => p === "/stores/store-2/invoices/inv-s2-1" && (o as RequestInit | undefined)?.method === "PATCH"
+    );
+    expect(patchCalls).toHaveLength(1);
+
+    resolvePatch({ ...store2Invoice });
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Edit Order INV-S2-001/)).not.toBeInTheDocument();
+    });
+
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["summary", "store-2"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["analytics", "store-2"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["products", "store-2"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["stock-movements", "store-2"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["invoices", "store-2"] });
+
+    // Verify Confirm Return disables while pending and ignores double-click
+    let resolveReturn!: (val: unknown) => void;
+    const returnPromise = new Promise((res) => {
+      resolveReturn = res;
+    });
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path === "/stores/store-2/invoices/inv-s2-1/return" && opts?.method === "POST") return returnPromise;
+      if (path.startsWith("/stores/store-2/invoices?") && !opts?.method) return Promise.resolve([store2Invoice]);
+      return Promise.resolve({});
+    });
+
+    fireEvent.click(screen.getByTitle("Process Return"));
+    fireEvent.change(screen.getByPlaceholderText("Reason for product return..."), { target: { value: "Damaged" } });
+    const confirmReturnBtn = screen.getByRole("button", { name: "Confirm Return" });
+    fireEvent.click(confirmReturnBtn);
+    expect(confirmReturnBtn).toBeDisabled();
+    fireEvent.click(confirmReturnBtn);
+
+    const returnCalls = mockApiFetch.mock.calls.filter(
+      ([p, o]) => p === "/stores/store-2/invoices/inv-s2-1/return" && (o as RequestInit | undefined)?.method === "POST"
+    );
+    expect(returnCalls).toHaveLength(1);
+
+    resolveReturn({ ...store2Invoice, status: "refunded" });
+    await waitFor(() => {
+      expect(screen.queryByText(/Return Order INV-S2-001/)).not.toBeInTheDocument();
+    });
   });
 });

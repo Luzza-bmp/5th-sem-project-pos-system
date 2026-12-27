@@ -1,5 +1,6 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { Ban, Edit3, Printer, RotateCcw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, hasPermission, Invoice } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
@@ -32,6 +33,8 @@ function parseCustomItems(raw: string | null | undefined): ParsedCustomItem[] {
 
 export function OrdersHistoryPage() {
   const { activeStore } = useAuth();
+  const queryClient = useQueryClient();
+  const loadSeqRef = useRef(0);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [filterStatus, setFilterStatus] = useState<string>("all");
   const [filterType, setFilterType] = useState<string>("all");
@@ -44,16 +47,51 @@ export function OrdersHistoryPage() {
   const [returnReason, setReturnReason] = useState("");
   const [returnError, setReturnError] = useState<string | null>(null);
   const [receiptInvoice, setReceiptInvoice] = useState<Invoice | null>(null);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [isReturning, setIsReturning] = useState(false);
+  const [voidingId, setVoidingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const storeId = activeStore?.store_id;
+  const activeStoreIdRef = useRef(storeId);
+  activeStoreIdRef.current = storeId;
+
+  const invalidateOrderQueries = useCallback(
+    (targetStoreId: string) => {
+      void queryClient.invalidateQueries({ queryKey: ["summary", targetStoreId] });
+      void queryClient.invalidateQueries({ queryKey: ["analytics", targetStoreId] });
+      void queryClient.invalidateQueries({ queryKey: ["products", targetStoreId] });
+      void queryClient.invalidateQueries({ queryKey: ["stock-movements", targetStoreId] });
+      void queryClient.invalidateQueries({ queryKey: ["invoices", targetStoreId] });
+    },
+    [queryClient]
+  );
+
+  useEffect(() => {
+    setInvoices([]);
+    setFilterStatus("all");
+    setFilterType("all");
+    setEditing(null);
+    setEditError(null);
+    setReturning(null);
+    setReturnReason("");
+    setReturnError(null);
+    setReceiptInvoice(null);
+    setIsSavingEdit(false);
+    setIsReturning(false);
+    setVoidingId(null);
+    setError(null);
+  }, [storeId]);
 
   const loadOrders = useCallback(async () => {
     if (!storeId) return;
+    const seq = ++loadSeqRef.current;
     try {
       const data = await apiFetch<Invoice[]>(`/stores/${storeId}/invoices?limit=150`);
+      if (seq !== loadSeqRef.current) return;
       setInvoices(data);
     } catch (e) {
+      if (seq !== loadSeqRef.current) return;
       setError((e as Error).message);
     }
   }, [storeId]);
@@ -74,10 +112,12 @@ export function OrdersHistoryPage() {
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editing) return;
+    if (!editing || isSavingEdit) return;
     setEditError(null);
+    setIsSavingEdit(true);
+    const targetStoreId = activeStore.store_id;
     try {
-      await apiFetch(`/stores/${activeStore.store_id}/invoices/${editing.id}`, {
+      await apiFetch(`/stores/${targetStoreId}/invoices/${editing.id}`, {
         method: "PATCH",
         body: JSON.stringify({
           customer_name: editCustomer,
@@ -85,40 +125,66 @@ export function OrdersHistoryPage() {
           notes: editNotes,
         }),
       });
+      invalidateOrderQueries(targetStoreId);
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setEditing(null);
       setEditError(null);
       await loadOrders();
     } catch (err) {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setEditError((err as Error).message);
+    } finally {
+      if (activeStoreIdRef.current === targetStoreId) {
+        setIsSavingEdit(false);
+      }
     }
   };
 
   const handleVoid = async (inv: Invoice) => {
+    if (voidingId !== null) return;
     if (!confirm(`Void order ${inv.invoice_number}? Stock will be restored if already paid.`)) return;
     setError(null);
+    setVoidingId(inv.id);
+    const targetStoreId = activeStore.store_id;
     try {
-      await apiFetch(`/stores/${activeStore.store_id}/invoices/${inv.id}/void`, { method: "POST" });
+      await apiFetch(`/stores/${targetStoreId}/invoices/${inv.id}/void`, { method: "POST" });
+      invalidateOrderQueries(targetStoreId);
+      if (activeStoreIdRef.current !== targetStoreId) return;
       await loadOrders();
     } catch (err) {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setError((err as Error).message);
+    } finally {
+      if (activeStoreIdRef.current === targetStoreId) {
+        setVoidingId(null);
+      }
     }
   };
 
   const handleReturn = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!returning) return;
+    if (!returning || isReturning) return;
     setReturnError(null);
+    setIsReturning(true);
+    const targetStoreId = activeStore.store_id;
     try {
-      await apiFetch(`/stores/${activeStore.store_id}/invoices/${returning.id}/return`, {
+      await apiFetch(`/stores/${targetStoreId}/invoices/${returning.id}/return`, {
         method: "POST",
         body: JSON.stringify({ reason: returnReason }),
       });
+      invalidateOrderQueries(targetStoreId);
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setReturning(null);
       setReturnReason("");
       setReturnError(null);
       await loadOrders();
     } catch (err) {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setReturnError((err as Error).message);
+    } finally {
+      if (activeStoreIdRef.current === targetStoreId) {
+        setIsReturning(false);
+      }
     }
   };
 
@@ -231,6 +297,7 @@ export function OrdersHistoryPage() {
                             className="btn btn-secondary"
                             style={{ padding: "5px 8px", fontSize: 12 }}
                             onClick={() => handleVoid(inv)}
+                            disabled={voidingId !== null}
                             title="Void / Cancel Order"
                           >
                             <Ban size={13} />
@@ -311,8 +378,8 @@ export function OrdersHistoryPage() {
                 >
                   Cancel
                 </button>
-                <button type="submit" className="btn btn-primary">
-                  Save Changes
+                <button type="submit" className="btn btn-primary" disabled={isSavingEdit}>
+                  {isSavingEdit ? "Saving..." : "Save Changes"}
                 </button>
               </div>
             </div>
@@ -352,8 +419,8 @@ export function OrdersHistoryPage() {
               >
                 Cancel
               </button>
-              <button type="submit" className="btn btn-primary">
-                Confirm Return
+              <button type="submit" className="btn btn-primary" disabled={isReturning}>
+                {isReturning ? "Returning..." : "Confirm Return"}
               </button>
             </div>
           </form>

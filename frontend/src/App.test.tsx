@@ -63,6 +63,8 @@ vi.mock("./pages/AiRestockPage", () => ({
 describe("AppShell popovers (BUG-20)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockAuthState.isLocked = false;
+    mockAuthState.unlockApp = vi.fn();
     mockAuthState.activeStore = {
       store_id: "store-1",
       store_name: "Pasaley Mart",
@@ -281,5 +283,39 @@ describe("AppShell popovers (BUG-20)", () => {
     );
     expect(screen.getByRole("link", { name: /AI Assistant/i })).toBeInTheDocument();
     expect(screen.getByText("AI Restock Page")).toBeInTheDocument();
+  });
+
+  it("disables App Lock Unlock button while PIN verification is pending and prevents double-submit (H-15)", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let rejectUnlock!: (err: Error) => void;
+    mockAuthState.isLocked = true;
+    mockAuthState.unlockApp = vi.fn(
+      () =>
+        new Promise<void>((_res, rej) => {
+          rejectUnlock = rej;
+        })
+    );
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>
+    );
+
+    fireEvent.change(screen.getByPlaceholderText("Enter PIN"), { target: { value: "1234" } });
+    const unlockBtn = screen.getByRole("button", { name: /^Unlock$/i });
+    fireEvent.click(unlockBtn);
+
+    expect(unlockBtn).toBeDisabled();
+    fireEvent.click(unlockBtn);
+    expect(mockAuthState.unlockApp).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      rejectUnlock(new Error("Invalid PIN"));
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText("Invalid PIN")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Unlock$/i })).not.toBeDisabled();
   });
 });

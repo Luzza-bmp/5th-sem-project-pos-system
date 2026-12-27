@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StoreSummary } from "../api/client";
@@ -25,6 +26,27 @@ vi.mock("../api/client", async (importOriginal) => {
     apiFetch: (...args: unknown[]) => mockApiFetch(...args),
   };
 });
+
+function renderAccountingPage() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  const utils = render(
+    <QueryClientProvider client={queryClient}>
+      <AccountingPage />
+    </QueryClientProvider>
+  );
+  return {
+    ...utils,
+    queryClient,
+    rerenderPage: () =>
+      utils.rerender(
+        <QueryClientProvider client={queryClient}>
+          <AccountingPage />
+        </QueryClientProvider>
+      ),
+  };
+}
 
 describe("AccountingPage (BUG-16)", () => {
   beforeEach(() => {
@@ -72,7 +94,7 @@ describe("AccountingPage (BUG-16)", () => {
   });
 
   it("resets categoryId when switching entryType between Expense and Income", async () => {
-    render(<AccountingPage />);
+    renderAccountingPage();
 
     await screen.findByText("Rent & Utilities");
 
@@ -109,7 +131,7 @@ describe("AccountingPage (BUG-16)", () => {
       permissions: ["product:read", "pos:checkout"],
     };
 
-    render(<AccountingPage />);
+    renderAccountingPage();
     expect(screen.getByText(/You do not have permission to view store accounting records/i)).toBeInTheDocument();
     expect(mockApiFetch).not.toHaveBeenCalled();
   });
@@ -124,7 +146,7 @@ describe("AccountingPage (BUG-16)", () => {
       permissions: ["accounting:read"],
     };
 
-    render(<AccountingPage />);
+    renderAccountingPage();
     await screen.findByText(/No income or expense entries recorded yet/i);
     expect(screen.queryByRole("button", { name: /^Record$/i })).not.toBeInTheDocument();
 
@@ -147,7 +169,7 @@ describe("AccountingPage (BUG-16)", () => {
       permissions: ["accounting:read", "accounting:write"],
     };
 
-    const { unmount } = render(<AccountingPage />);
+    const { unmount } = renderAccountingPage();
     await screen.findByText("Rent & Utilities");
     expect(screen.getByRole("button", { name: /^Record$/i })).toBeInTheDocument();
 
@@ -168,8 +190,85 @@ describe("AccountingPage (BUG-16)", () => {
       permissions: [],
     };
 
-    render(<AccountingPage />);
+    renderAccountingPage();
     await screen.findByText("Rent & Utilities");
     expect(screen.getByRole("button", { name: /^Record$/i })).toBeInTheDocument();
+  });
+
+  it("resets accountId/categoryId on store switch, invalidates caches, and disables Record while pending (H-13, H-14, H-15)", async () => {
+    let resolveEntry!: (val: unknown) => void;
+    const entryPromise = new Promise((res) => {
+      resolveEntry = res;
+    });
+
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path === "/stores/store-1/accounting/categories") {
+        return Promise.resolve([{ id: "cat-1", store_id: "store-1", name: "Rent", kind: "expense", description: null }]);
+      }
+      if (path === "/stores/store-1/accounting/accounts") {
+        return Promise.resolve([{ id: "acc-1", store_id: "store-1", name: "Drawer 1", account_type: "cash", balance: "100.00", is_default: true }]);
+      }
+      if (path === "/stores/store-2/accounting/categories") {
+        return Promise.resolve([{ id: "cat-2", store_id: "store-2", name: "Utilities S2", kind: "expense", description: null }]);
+      }
+      if (path === "/stores/store-2/accounting/accounts") {
+        return Promise.resolve([{ id: "acc-2", store_id: "store-2", name: "Bank S2", account_type: "bank", balance: "500.00", is_default: true }]);
+      }
+      if (path === "/stores/store-2/accounting/entries" && opts?.method === "POST") {
+        return entryPromise;
+      }
+      if (path.endsWith("/accounting/entries")) return Promise.resolve([]);
+      if (path.endsWith("/accounting/statement")) {
+        return Promise.resolve({
+          currency_code: "NPR",
+          income: { pos_sales: 0, other_income: 0, total_income: 0 },
+          expenses: { pos_purchases: 0, operating_expenses: 0, total_expenses: 0 },
+          net_profit: 0,
+          balance_sheet: { cash_and_bank: 0, accounts_receivable: 0, accounts_payable: 0, net_position: 0 },
+        });
+      }
+      return Promise.resolve([]);
+    });
+
+    const { queryClient, rerenderPage } = renderAccountingPage();
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    await screen.findByText("Rent");
+    const [, catSelect1, accSelect1] = screen.getAllByRole("combobox") as HTMLSelectElement[];
+    fireEvent.change(catSelect1, { target: { value: "cat-1" } });
+    expect(catSelect1.value).toBe("cat-1");
+    expect(accSelect1.value).toBe("acc-1");
+
+    // Switch to store-2
+    mockActiveStore = { ...mockActiveStore, store_id: "store-2", store_name: "Store 2" };
+    rerenderPage();
+
+    await screen.findByText("Utilities S2");
+    const [, catSelect2, accSelect2] = screen.getAllByRole("combobox") as HTMLSelectElement[];
+    expect(catSelect2.value).toBe("");
+    expect(accSelect2.value).toBe("acc-2");
+
+    fireEvent.change(screen.getByPlaceholderText("Amount"), { target: { value: "50" } });
+    fireEvent.change(screen.getByPlaceholderText("Description"), { target: { value: "Power bill" } });
+    const recordBtn = screen.getByRole("button", { name: /^Record$/i });
+    fireEvent.click(recordBtn);
+    expect(recordBtn).toBeDisabled();
+    fireEvent.click(recordBtn);
+
+    const postCalls = mockApiFetch.mock.calls.filter(
+      ([p, o]) => p === "/stores/store-2/accounting/entries" && (o as RequestInit | undefined)?.method === "POST"
+    );
+    expect(postCalls).toHaveLength(1);
+
+    resolveEntry({ id: "ent-2" });
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /^Record$/i })).not.toBeDisabled();
+    });
+
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["summary", "store-2"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["analytics", "store-2"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["products", "store-2"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["stock-movements", "store-2"] });
   });
 });
