@@ -929,6 +929,14 @@ def test_rls_mark_invoice_pending_payment_cashier_and_restrictions(pg_conn):
 
 
 def test_rls_payments_hardening_and_finalize_verified_invoice(pg_conn):
+    if (
+        pg_conn.execute(
+            text("SELECT to_regprocedure('public.finalize_verified_invoice(uuid, uuid)')")
+        ).scalar()
+        is None
+    ):
+        pytest.skip("Migration a3d1f8c2e4b9 has not been applied to the target PostgreSQL database yet")
+
     from app.security import hash_token
 
     owner_a, store_a, _, _ = _provision_tenant(pg_conn, "fin-owner-a")
@@ -1036,6 +1044,16 @@ def test_rls_payments_hardening_and_finalize_verified_invoice(pg_conn):
                 text("UPDATE public.payments SET status = 'verified' WHERE id = :pid"),
                 {"pid": pay_sale},
             )
+
+    # Sensitive payment fields (amount, invoice_id, store_id, provider_ref, verified_at) cannot be updated directly
+    for col_stmt in (
+        "UPDATE public.payments SET amount = 1.00 WHERE id = :pid",
+        "UPDATE public.payments SET provider_ref = 'SPOOF' WHERE id = :pid",
+        "UPDATE public.payments SET verified_at = NOW() WHERE id = :pid",
+    ):
+        with pytest.raises(Exception):
+            with pg_conn.begin_nested():
+                pg_conn.execute(text(col_stmt), {"pid": pay_sale})
 
     # 2. mark_payment_verified + finalize_verified_invoice succeed for sale and deduct stock once
     pg_conn.execute(text("SELECT public.mark_payment_verified(:sid, :pid, NULL)"), {"sid": store_a, "pid": pay_sale})

@@ -28,7 +28,11 @@ def upgrade() -> None:
             """
         )
 
-        # 2. Tighten payments RLS so pasaley_app cannot directly INSERT or UPDATE to verified/successful/refunded.
+        # 2. Restrict direct UPDATE on payments to only status and raw_response (protects amount, invoice_id, store_id, provider_ref, verified_at).
+        op.execute("REVOKE UPDATE ON TABLE public.payments FROM pasaley_app")
+        op.execute("GRANT UPDATE (status, raw_response) ON TABLE public.payments TO pasaley_app")
+
+        # 3. Tighten payments RLS so pasaley_app cannot directly INSERT or UPDATE to verified/successful/refunded.
         op.execute("DROP POLICY IF EXISTS payments_insert_members ON public.payments")
         op.execute(
             """
@@ -39,6 +43,7 @@ def upgrade() -> None:
             WITH CHECK (
                 public.is_active_store_member(store_id)
                 AND status IN ('pending', 'initiated')
+                AND verified_at IS NULL
             );
             """
         )
@@ -137,8 +142,8 @@ def upgrade() -> None:
                         USING ERRCODE = 'P0001';
                 END IF;
 
-                IF v_payment_amount < v_invoice_total THEN
-                    RAISE EXCEPTION 'Payment amount % does not cover invoice total %',
+                IF v_payment_amount <> v_invoice_total THEN
+                    RAISE EXCEPTION 'Payment amount % must exactly equal invoice total %',
                         v_payment_amount, v_invoice_total
                         USING ERRCODE = 'P0003';
                 END IF;
@@ -246,8 +251,8 @@ def upgrade() -> None:
                         USING ERRCODE = 'P0001';
                 END IF;
 
-                IF v_verified_amount < v_invoice_total THEN
-                    RAISE EXCEPTION 'Verified payment amount % does not cover invoice total %',
+                IF v_verified_amount <> v_invoice_total THEN
+                    RAISE EXCEPTION 'Verified payment amount % must exactly equal invoice total %',
                         v_verified_amount, v_invoice_total
                         USING ERRCODE = 'P0003';
                 END IF;
@@ -396,3 +401,5 @@ def downgrade() -> None:
             WITH CHECK (public.is_active_store_member(store_id));
             """
         )
+
+        op.execute("GRANT SELECT, INSERT, UPDATE ON TABLE public.payments TO pasaley_app")

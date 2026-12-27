@@ -682,3 +682,74 @@ def verify_payment(
     db.refresh(payment)
     db.refresh(invoice)
     return payment, invoice
+
+
+def check_payment_status(
+    db: Session,
+    *,
+    store_id: uuid.UUID,
+    actor_user_id: uuid.UUID,
+    payment_id: uuid.UUID,
+) -> tuple[str, Payment, Invoice | None, str | None]:
+    """
+    Poll/check a payment through the single authoritative verify_payment() path.
+
+    Returns (check_status, payment, finalized_invoice_or_none, detail).
+    """
+    payment = (
+        db.query(Payment)
+        .filter(Payment.id == payment_id, Payment.store_id == store_id)
+        .with_for_update()
+        .first()
+    )
+    if payment is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment not found")
+
+    if payment.status == "verified":
+        invoice = (
+            db.query(Invoice)
+            .filter(Invoice.id == payment.invoice_id, Invoice.store_id == store_id)
+            .first()
+        )
+        if invoice is not None and invoice.status == "paid":
+            return "verified", payment, invoice, "Payment verified and invoice finalized"
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Payment is verified but invoice is not finalized",
+        )
+
+    if payment.status in {"failed", "expired"}:
+        return payment.status, payment, None, f"Payment {payment.status}"
+
+    if not payment.provider_ref:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Payment is missing provider reference",
+        )
+
+    try:
+        verified_payment, finalized_invoice = verify_payment(
+            db,
+            store_id=store_id,
+            actor_user_id=actor_user_id,
+            payload=PaymentVerifyRequest(
+                provider_ref=payment.provider_ref,
+                paid_amount=payment.amount,
+            ),
+        )
+        return "verified", verified_payment, finalized_invoice, "Payment verified and invoice finalized"
+    except HTTPException as exc:
+        if exc.status_code in {502, 504}:
+            raise
+
+        db.expire(payment)
+        refreshed = (
+            db.query(Payment)
+            .filter(Payment.id == payment_id, Payment.store_id == store_id)
+            .one()
+        )
+        if refreshed.status in {"expired", "failed"}:
+            return refreshed.status, refreshed, None, str(exc.detail)
+        if exc.status_code == status.HTTP_409_CONFLICT and refreshed.status in {"initiated", "pending"}:
+            return "pending", refreshed, None, str(exc.detail)
+        raise

@@ -371,4 +371,245 @@ describe("PosCheckoutPage tax calculation", () => {
     });
     expect(screen.getByText(/Cart 1 \(1\)/)).toBeInTheDocument();
   });
+
+  it("polls POST /payments/{id}/check for Khalti, recovers from transient error, and shows receipt only after finalized invoice", async () => {
+    let checkAttempt = 0;
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path.includes("/products")) {
+        return Promise.resolve([
+          {
+            id: "prod-1",
+            store_id: "store-1",
+            name: "Organic Tea",
+            sku: "TEA-01",
+            category: "Beverages",
+            unit_type: "pcs",
+            unit_price: "150.00",
+            cost_price: "90.00",
+            stock_qty: 10,
+            low_stock_threshold: 2,
+            is_active: true,
+            created_at: "2026-12-01T00:00:00Z",
+          },
+        ]);
+      }
+      if (path.endsWith("/invoices") && opts?.method === "POST") {
+        return Promise.resolve({
+          id: "inv-kh-1",
+          store_id: "store-1",
+          invoice_number: "INV-KH-01",
+          customer_name: null,
+          status: "draft",
+          subtotal: "150.00",
+          discount: "0.00",
+          tax_rate: "0.00",
+          tax_amount: "0.00",
+          is_tax_inclusive: false,
+          total: "150.00",
+          finalized_at: null,
+          created_at: "2026-12-01T00:00:00Z",
+          items: [],
+          payments: [],
+        });
+      }
+      if (path.endsWith("/payments/initiate")) {
+        return Promise.resolve({
+          id: "pay-kh-1",
+          store_id: "store-1",
+          invoice_id: "inv-kh-1",
+          provider: "khalti_test",
+          provider_ref: "PIDX_UI_1",
+          amount: "150.00",
+          status: "initiated",
+          qr_payload: "https://test-pay.khalti.com/?pidx=PIDX_UI_1",
+          checkout_url: "https://test-pay.khalti.com/?pidx=PIDX_UI_1",
+          expires_at: "2026-12-01T00:15:00Z",
+          verified_at: null,
+          created_at: "2026-12-01T00:00:00Z",
+        });
+      }
+      if (path.endsWith("/payments/pay-kh-1/check") && opts?.method === "POST") {
+        checkAttempt += 1;
+        if (checkAttempt === 1) {
+          return Promise.resolve({
+            status: "pending",
+            payment: {
+              id: "pay-kh-1",
+              store_id: "store-1",
+              invoice_id: "inv-kh-1",
+              provider: "khalti_test",
+              provider_ref: "PIDX_UI_1",
+              amount: "150.00",
+              status: "initiated",
+              qr_payload: "https://test-pay.khalti.com/?pidx=PIDX_UI_1",
+              checkout_url: "https://test-pay.khalti.com/?pidx=PIDX_UI_1",
+              expires_at: "2026-12-01T00:15:00Z",
+              verified_at: null,
+              created_at: "2026-12-01T00:00:00Z",
+            },
+            invoice: null,
+            detail: "Khalti payment is still pending",
+          });
+        }
+        if (checkAttempt === 2) {
+          return Promise.reject(new Error("Gateway timeout"));
+        }
+        return Promise.resolve({
+          status: "verified",
+          payment: {
+            id: "pay-kh-1",
+            store_id: "store-1",
+            invoice_id: "inv-kh-1",
+            provider: "khalti_test",
+            provider_ref: "PIDX_UI_1",
+            amount: "150.00",
+            status: "verified",
+            qr_payload: "https://test-pay.khalti.com/?pidx=PIDX_UI_1",
+            checkout_url: "https://test-pay.khalti.com/?pidx=PIDX_UI_1",
+            expires_at: "2026-12-01T00:15:00Z",
+            verified_at: "2026-12-01T00:01:00Z",
+            created_at: "2026-12-01T00:00:00Z",
+          },
+          invoice: {
+            id: "inv-kh-1",
+            store_id: "store-1",
+            invoice_number: "INV-KH-01",
+            customer_name: null,
+            status: "paid",
+            subtotal: "150.00",
+            discount: "0.00",
+            tax_rate: "0.00",
+            tax_amount: "0.00",
+            is_tax_inclusive: false,
+            total: "150.00",
+            finalized_at: "2026-12-01T00:01:00Z",
+            created_at: "2026-12-01T00:00:00Z",
+            items: [],
+            payments: [],
+          },
+          detail: "Payment verified and invoice finalized",
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    renderPage();
+    fireEvent.click(await screen.findByText("Organic Tea"));
+    fireEvent.change(screen.getByDisplayValue("Cash"), { target: { value: "khalti_test" } });
+    fireEvent.click(screen.getByRole("button", { name: /Checkout & Pay/i }));
+
+    await screen.findByText("Pay with Khalti");
+    expect(screen.getByRole("link", { name: /Open Khalti checkout/i })).toHaveAttribute(
+      "href",
+      "https://test-pay.khalti.com/?pidx=PIDX_UI_1"
+    );
+    expect(screen.queryByText(/Receipt #INV-KH-01/i)).not.toBeInTheDocument();
+
+    // Attempt 1 returned pending -> receipt must NOT appear yet
+    await waitFor(() => expect(checkAttempt).toBeGreaterThanOrEqual(1));
+    expect(screen.queryByText(/Receipt #INV-KH-01/i)).not.toBeInTheDocument();
+
+    // Trigger Attempt 2 (transient gateway error) -> modal stays open
+    fireEvent.click(screen.getByRole("button", { name: /Check Payment Status/i }));
+    await screen.findByText(/Temporary connection issue while checking Khalti/i);
+    expect(screen.queryByText(/Receipt #INV-KH-01/i)).not.toBeInTheDocument();
+
+    // Trigger Attempt 3 (verified + finalized invoice) -> receipt appears
+    fireEvent.click(screen.getByRole("button", { name: /Check Payment Status/i }));
+    await screen.findByText(/Receipt #INV-KH-01/i);
+    expect(screen.queryByText("Pay with Khalti")).not.toBeInTheDocument();
+  });
+
+  it("stops Khalti polling and does not show receipt when check returns failed", async () => {
+    let checkCalls = 0;
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path.includes("/products")) {
+        return Promise.resolve([
+          {
+            id: "prod-1",
+            store_id: "store-1",
+            name: "Organic Tea",
+            sku: "TEA-01",
+            category: "Beverages",
+            unit_type: "pcs",
+            unit_price: "150.00",
+            cost_price: "90.00",
+            stock_qty: 10,
+            low_stock_threshold: 2,
+            is_active: true,
+            created_at: "2026-12-01T00:00:00Z",
+          },
+        ]);
+      }
+      if (path.endsWith("/invoices") && opts?.method === "POST") {
+        return Promise.resolve({
+          id: "inv-kh-fail",
+          store_id: "store-1",
+          invoice_number: "INV-KH-FAIL",
+          customer_name: null,
+          status: "draft",
+          subtotal: "150.00",
+          discount: "0.00",
+          tax_rate: "0.00",
+          tax_amount: "0.00",
+          is_tax_inclusive: false,
+          total: "150.00",
+          finalized_at: null,
+          created_at: "2026-12-01T00:00:00Z",
+          items: [],
+          payments: [],
+        });
+      }
+      if (path.endsWith("/payments/initiate")) {
+        return Promise.resolve({
+          id: "pay-kh-fail",
+          store_id: "store-1",
+          invoice_id: "inv-kh-fail",
+          provider: "khalti_test",
+          provider_ref: "PIDX_UI_FAIL",
+          amount: "150.00",
+          status: "initiated",
+          qr_payload: "https://test-pay.khalti.com/?pidx=PIDX_UI_FAIL",
+          checkout_url: "https://test-pay.khalti.com/?pidx=PIDX_UI_FAIL",
+          expires_at: "2026-12-01T00:15:00Z",
+          verified_at: null,
+          created_at: "2026-12-01T00:00:00Z",
+        });
+      }
+      if (path.endsWith("/payments/pay-kh-fail/check") && opts?.method === "POST") {
+        checkCalls += 1;
+        return Promise.resolve({
+          status: "failed",
+          payment: {
+            id: "pay-kh-fail",
+            store_id: "store-1",
+            invoice_id: "inv-kh-fail",
+            provider: "khalti_test",
+            provider_ref: "PIDX_UI_FAIL",
+            amount: "150.00",
+            status: "failed",
+            qr_payload: "https://test-pay.khalti.com/?pidx=PIDX_UI_FAIL",
+            checkout_url: "https://test-pay.khalti.com/?pidx=PIDX_UI_FAIL",
+            expires_at: "2026-12-01T00:15:00Z",
+            verified_at: null,
+            created_at: "2026-12-01T00:00:00Z",
+          },
+          invoice: null,
+          detail: "Khalti payment was canceled by user",
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    renderPage();
+    fireEvent.click(await screen.findByText("Organic Tea"));
+    fireEvent.change(screen.getByDisplayValue("Cash"), { target: { value: "khalti_test" } });
+    fireEvent.click(screen.getByRole("button", { name: /Checkout & Pay/i }));
+
+    await screen.findByText("Payment failed");
+    expect(screen.getByText("Khalti payment was canceled by user")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Check Payment Status/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Receipt #INV-KH-FAIL/i)).not.toBeInTheDocument();
+    expect(checkCalls).toBe(1);
+  });
 });

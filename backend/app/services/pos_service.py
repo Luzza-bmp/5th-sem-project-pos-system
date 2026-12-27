@@ -303,6 +303,11 @@ def finalize_invoice(
                                 message=f"{updated_product.name} is at {updated_product.stock_qty} {updated_product.unit_type}.",
                             )
         else:
+            if invoice.order_type not in {"sale", "purchase"}:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Unsupported invoice order_type '{invoice.order_type}'",
+                )
             for item in sorted(invoice.items, key=lambda i: str(i.product_id)):
                 if invoice.order_type == "purchase":
                     stmt = (

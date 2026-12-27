@@ -12,6 +12,7 @@ from app.config import KHALTI_SANDBOX_LOOKUP_URL, Settings
 from app.models.invoice import Invoice
 from app.models.payment import Payment
 from app.models.product import Product
+from app.models.stock_movement import StockMovement
 from app.schemas.pos import PaymentInitiateRequest, PaymentVerifyRequest
 from app.services import payment_service
 from app.services.payment_service import initiate_payment, verify_payment
@@ -124,6 +125,15 @@ def test_khalti_verify_success_uses_stored_pidx_and_finalizes_stock(client, db_s
 
     prod = db_session.query(Product).filter(Product.id == product_id).one()
     assert prod.stock_qty == 3
+    movements = (
+        db_session.query(StockMovement)
+        .filter(StockMovement.reference_id == invoice_id)
+        .all()
+    )
+    assert len(movements) == 1
+    assert movements[0].movement_type == "sale"
+    assert movements[0].delta_qty == -2
+    assert movements[0].balance_after == 3
 
 
 def test_khalti_verify_rejects_client_simulate_outcome_when_real_khalti_enabled(client, db_session, monkeypatch):
@@ -462,6 +472,12 @@ def test_khalti_verify_rolls_back_verified_status_if_finalization_fails(client, 
     assert persisted_payment.status == "initiated"
     assert persisted_invoice.status == "pending_payment"
     assert db_session.query(Product).filter(Product.id == product_id).one().stock_qty == 1
+    assert (
+        db_session.query(StockMovement)
+        .filter(StockMovement.reference_id == invoice_id)
+        .count()
+        == 0
+    )
 
 
 def test_khalti_verify_uses_for_update_and_postgres_finalize_function(monkeypatch):
@@ -594,6 +610,15 @@ def test_khalti_verify_purchase_order_increases_stock_and_repeated_finalize_is_i
     )
     assert finalized_inv.status == "paid"
     assert db_session.query(Product).filter(Product.id == uuid.UUID(product["id"])).one().stock_qty == 9
+    movements = (
+        db_session.query(StockMovement)
+        .filter(StockMovement.reference_id == uuid.UUID(invoice["id"]))
+        .all()
+    )
+    assert len(movements) == 1
+    assert movements[0].movement_type == "restock"
+    assert movements[0].delta_qty == 4
+    assert movements[0].balance_after == 9
 
     # Repeated finalization must be idempotent and never increase/deduct stock again
     finalize_invoice(
@@ -603,6 +628,39 @@ def test_khalti_verify_purchase_order_increases_stock_and_repeated_finalize_is_i
         actor_user_id=user_id,
     )
     assert db_session.query(Product).filter(Product.id == uuid.UUID(product["id"])).one().stock_qty == 9
+
+
+def test_finalize_invoice_rejects_unsupported_order_type_and_preserves_stock(
+    client, db_session, monkeypatch
+):
+    _, store_id, user_id, product_id, invoice_id, _ = _setup_initiated_khalti_payment(
+        client, db_session, monkeypatch, price="100.00", stock_qty=5, buy_qty=2, pidx="PIDX_BAD_TYPE"
+    )
+    inv = db_session.query(Invoice).filter(Invoice.id == invoice_id).one()
+    inv.order_type = "return"
+    db_session.commit()
+
+    monkeypatch.setattr(
+        payment_service.httpx,
+        "post",
+        lambda *args, **kwargs: _mock_httpx_response(
+            200,
+            {"pidx": "PIDX_BAD_TYPE", "total_amount": 20000, "status": "Completed"},
+        ),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        verify_payment(
+            db_session,
+            store_id=store_id,
+            actor_user_id=user_id,
+            payload=PaymentVerifyRequest(provider_ref="PIDX_BAD_TYPE", paid_amount=Decimal("200.00")),
+        )
+    assert exc_info.value.status_code == 409
+    db_session.expire_all()
+    assert db_session.query(Product).filter(Product.id == product_id).one().stock_qty == 5
+    assert db_session.query(Invoice).filter(Invoice.id == invoice_id).one().status == "pending_payment"
+    assert db_session.query(StockMovement).filter(StockMovement.reference_id == invoice_id).count() == 0
 
 
 def test_khalti_verify_rejects_second_payment_on_already_paid_invoice(client, db_session, monkeypatch):
@@ -663,7 +721,202 @@ def test_migration_a3d1f8c2e4b9_contains_hardened_sql_and_correct_columns():
     assert "SET stock = stock - v_item.qty" in sql
     assert "updated_at = pg_catalog.now()" in sql
     assert "IF v_order_type NOT IN ('sale', 'purchase') THEN" in sql
-    assert "IF v_verified_amount < v_invoice_total THEN" in sql
+    assert "IF v_verified_amount <> v_invoice_total THEN" in sql
+    assert "IF v_payment_amount <> v_invoice_total THEN" in sql
+    assert "REVOKE UPDATE ON TABLE public.payments FROM pasaley_app" in sql
+    assert "GRANT UPDATE (status, raw_response) ON TABLE public.payments TO pasaley_app" in sql
     assert "uq_payments_one_verified_per_invoice" in sql
     assert "public.mark_payment_verified" in sql
     assert "AND status IN ('pending', 'initiated')" in sql
+
+
+def test_payment_check_endpoint_handles_pending_completed_duplicate_and_read_only_get(
+    client, db_session, monkeypatch
+):
+    from app.routes import payments as payments_route
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": f"kchk-{uuid.uuid4().hex[:6]}@shop.np", "full_name": "Check Owner", "password": "Password123!"},
+    )
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    store = client.post("/api/v1/stores", json={"name": "Check Mart"}, headers=headers).json()
+    product = client.post(
+        f"/api/v1/stores/{store['id']}/products",
+        json={"name": "Khalti Tea", "unit_price": "150.00", "stock_qty": 6},
+        headers=headers,
+    ).json()
+    invoice = client.post(
+        f"/api/v1/stores/{store['id']}/invoices",
+        json={"items": [{"product_id": product["id"], "qty": 2}]},
+        headers=headers,
+    ).json()
+
+    cfg = _make_khalti_settings(allow_sim=False)
+    monkeypatch.setattr(payment_service, "get_settings", lambda: cfg)
+    monkeypatch.setattr(
+        payment_service.httpx,
+        "post",
+        lambda *args, **kwargs: _mock_httpx_response(
+            200,
+            {"pidx": "PIDX_CHK_1", "payment_url": "https://test-pay.khalti.com/?pidx=PIDX_CHK_1"},
+        ),
+    )
+    init_res = client.post(
+        f"/api/v1/stores/{store['id']}/payments/initiate",
+        json={"invoice_id": invoice["id"], "provider": "khalti_test"},
+        headers=headers,
+    )
+    assert init_res.status_code == 201
+    pay_id = init_res.json()["id"]
+    assert init_res.json()["checkout_url"] == "https://test-pay.khalti.com/?pidx=PIDX_CHK_1"
+
+    # GET /{payment_id} must be strictly read-only and never call Khalti Lookup
+    get_calls = 0
+
+    def _fail_if_called(*args, **kwargs):
+        nonlocal get_calls
+        get_calls += 1
+        raise AssertionError("GET endpoint must not call Khalti")
+
+    monkeypatch.setattr(payment_service.httpx, "post", _fail_if_called)
+    get_res = client.get(f"/api/v1/stores/{store['id']}/payments/{pay_id}", headers=headers)
+    assert get_res.status_code == 200
+    assert get_res.json()["status"] == "initiated"
+    assert get_calls == 0
+
+    # 1. Pending lookup -> 200 with status="pending", invoice=None, stock untouched
+    monkeypatch.setattr(
+        payment_service.httpx,
+        "post",
+        lambda *args, **kwargs: _mock_httpx_response(
+            200,
+            {"pidx": "PIDX_CHK_1", "total_amount": 30000, "status": "Pending"},
+        ),
+    )
+    pending_res = client.post(f"/api/v1/stores/{store['id']}/payments/{pay_id}/check", headers=headers)
+    assert pending_res.status_code == 200
+    assert pending_res.json()["status"] == "pending"
+    assert pending_res.json()["invoice"] is None
+    assert pending_res.json()["payment"]["status"] == "initiated"
+    assert db_session.query(Product).filter(Product.id == uuid.UUID(product["id"])).one().stock_qty == 6
+
+    # 2. Temporary timeout -> 504, payment stays initiated for retry
+    monkeypatch.setattr(
+        payment_service.httpx,
+        "post",
+        lambda *args, **kwargs: (_ for _ in ()).throw(httpx.ReadTimeout("timeout")),
+    )
+    to_res = client.post(f"/api/v1/stores/{store['id']}/payments/{pay_id}/check", headers=headers)
+    assert to_res.status_code == 504
+    db_session.expire_all()
+    assert db_session.query(Payment).filter(Payment.id == uuid.UUID(pay_id)).one().status == "initiated"
+
+    # 3. Completed lookup -> verifies payment, finalizes invoice, deducts stock once
+    lookup_count = 0
+
+    def _completed_lookup(*args, **kwargs):
+        nonlocal lookup_count
+        lookup_count += 1
+        return _mock_httpx_response(
+            200,
+            {"pidx": "PIDX_CHK_1", "total_amount": 30000, "status": "Completed"},
+        )
+
+    monkeypatch.setattr(payment_service.httpx, "post", _completed_lookup)
+    ok_res = client.post(f"/api/v1/stores/{store['id']}/payments/{pay_id}/check", headers=headers)
+    assert ok_res.status_code == 200
+    assert ok_res.json()["status"] == "verified"
+    assert ok_res.json()["payment"]["status"] == "verified"
+    assert ok_res.json()["invoice"]["status"] == "paid"
+    assert db_session.query(Product).filter(Product.id == uuid.UUID(product["id"])).one().stock_qty == 4
+
+    # 4. Duplicate /check poll is idempotent and does not call Khalti or deduct stock again
+    dup_res = client.post(f"/api/v1/stores/{store['id']}/payments/{pay_id}/check", headers=headers)
+    assert dup_res.status_code == 200
+    assert dup_res.json()["status"] == "verified"
+    assert dup_res.json()["invoice"]["status"] == "paid"
+    assert lookup_count == 1
+    assert db_session.query(Product).filter(Product.id == uuid.UUID(product["id"])).one().stock_qty == 4
+
+
+def test_payment_check_endpoint_returns_terminal_failed_and_expired_states(client, db_session, monkeypatch):
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": f"kterm-{uuid.uuid4().hex[:6]}@shop.np", "full_name": "Term Owner", "password": "Password123!"},
+    )
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    store = client.post("/api/v1/stores", json={"name": "Term Mart"}, headers=headers).json()
+    product = client.post(
+        f"/api/v1/stores/{store['id']}/products",
+        json={"name": "Khalti Coffee", "unit_price": "100.00", "stock_qty": 5},
+        headers=headers,
+    ).json()
+
+    cfg = _make_khalti_settings(allow_sim=False)
+    monkeypatch.setattr(payment_service, "get_settings", lambda: cfg)
+
+    # Canceled payment
+    inv1 = client.post(
+        f"/api/v1/stores/{store['id']}/invoices",
+        json={"items": [{"product_id": product["id"], "qty": 1}]},
+        headers=headers,
+    ).json()
+    monkeypatch.setattr(
+        payment_service.httpx,
+        "post",
+        lambda *args, **kwargs: _mock_httpx_response(
+            200,
+            {"pidx": "PIDX_TERM_CAN", "payment_url": "https://test-pay.khalti.com/?pidx=PIDX_TERM_CAN"},
+        ),
+    )
+    pay1 = client.post(
+        f"/api/v1/stores/{store['id']}/payments/initiate",
+        json={"invoice_id": inv1["id"], "provider": "khalti_test"},
+        headers=headers,
+    ).json()
+    monkeypatch.setattr(
+        payment_service.httpx,
+        "post",
+        lambda *args, **kwargs: _mock_httpx_response(
+            200,
+            {"pidx": "PIDX_TERM_CAN", "total_amount": 10000, "status": "User canceled"},
+        ),
+    )
+    can_res = client.post(f"/api/v1/stores/{store['id']}/payments/{pay1['id']}/check", headers=headers)
+    assert can_res.status_code == 200
+    assert can_res.json()["status"] == "failed"
+    assert can_res.json()["invoice"] is None
+
+    # Expired payment
+    inv2 = client.post(
+        f"/api/v1/stores/{store['id']}/invoices",
+        json={"items": [{"product_id": product["id"], "qty": 1}]},
+        headers=headers,
+    ).json()
+    monkeypatch.setattr(
+        payment_service.httpx,
+        "post",
+        lambda *args, **kwargs: _mock_httpx_response(
+            200,
+            {"pidx": "PIDX_TERM_EXP", "payment_url": "https://test-pay.khalti.com/?pidx=PIDX_TERM_EXP"},
+        ),
+    )
+    pay2 = client.post(
+        f"/api/v1/stores/{store['id']}/payments/initiate",
+        json={"invoice_id": inv2["id"], "provider": "khalti_test"},
+        headers=headers,
+    ).json()
+    monkeypatch.setattr(
+        payment_service.httpx,
+        "post",
+        lambda *args, **kwargs: _mock_httpx_response(
+            200,
+            {"pidx": "PIDX_TERM_EXP", "total_amount": 10000, "status": "Expired"},
+        ),
+    )
+    exp_res = client.post(f"/api/v1/stores/{store['id']}/payments/{pay2['id']}/check", headers=headers)
+    assert exp_res.status_code == 200
+    assert exp_res.json()["status"] == "expired"
+    assert exp_res.json()["invoice"] is None
+    assert db_session.query(Product).filter(Product.id == uuid.UUID(product["id"])).one().stock_qty == 5

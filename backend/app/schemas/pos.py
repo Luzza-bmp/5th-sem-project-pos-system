@@ -221,6 +221,7 @@ class PaymentOut(BaseModel):
     amount: Decimal
     status: str
     qr_payload: str | None
+    checkout_url: str | None = None
     expires_at: datetime
     verified_at: datetime | None
     created_at: datetime
@@ -263,3 +264,10 @@ class PaymentVerifyRequest(BaseModel):
     paid_amount: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
     provider_token: str | None = None
     simulate_outcome: Literal["success", "failed", "timeout"] | None = None
+
+
+class PaymentCheckResponse(BaseModel):
+    status: Literal["pending", "verified", "failed", "expired"]
+    payment: PaymentOut
+    invoice: InvoiceOut | None = None
+    detail: str | None = None
