@@ -25,7 +25,31 @@ function toHexByte(value: number): string {
     .toUpperCase();
 }
 
-/** Apply primary, hover, soft, and focus CSS theme variables to the document root. */
+/** Compute WCAG 2.1 relative luminance (0..1) for a hex color. */
+function srgbChannelToLinear(channel255: number): number {
+  const c = channel255 / 255;
+  return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+/** Compute WCAG 2.1 relative luminance (0..1) for a hex color. */
+export function getRelativeLuminance(hex?: string | null): number {
+  const normalized = normalizeHexColor(hex);
+  const r = parseInt(normalized.slice(1, 3), 16);
+  const g = parseInt(normalized.slice(3, 5), 16);
+  const b = parseInt(normalized.slice(5, 7), 16);
+  return (
+    0.2126 * srgbChannelToLinear(r) +
+    0.7152 * srgbChannelToLinear(g) +
+    0.0722 * srgbChannelToLinear(b)
+  );
+}
+
+/** Return dark or light foreground text color for legible contrast on a primary background. */
+export function getContrastTextColor(hex?: string | null): "#18181B" | "#FFFFFF" {
+  return getRelativeLuminance(hex) > 0.45 ? "#18181B" : "#FFFFFF";
+}
+
+/** Apply primary, hover, soft, focus, and foreground CSS theme variables to the document root. */
 export function applyThemeColor(hex?: string | null): void {
   const primary = normalizeHexColor(hex);
   const r = parseInt(primary.slice(1, 3), 16);
@@ -35,12 +59,14 @@ export function applyThemeColor(hex?: string | null): void {
   const hover = `#${toHexByte(r * 0.85)}${toHexByte(g * 0.85)}${toHexByte(b * 0.85)}`;
   const soft = `rgba(${r}, ${g}, ${b}, 0.12)`;
   const focus = `rgba(${r}, ${g}, ${b}, 0.18)`;
+  const foreground = getContrastTextColor(primary);
 
   const rootStyle = document.documentElement.style;
   rootStyle.setProperty("--primary", primary);
   rootStyle.setProperty("--primary-hover", hover);
   rootStyle.setProperty("--primary-soft", soft);
   rootStyle.setProperty("--primary-focus", focus);
+  rootStyle.setProperty("--primary-foreground", foreground);
 }
 
 /** Read the persisted guest theme color from localStorage safely. */
