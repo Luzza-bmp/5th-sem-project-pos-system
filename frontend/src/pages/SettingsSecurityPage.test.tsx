@@ -182,4 +182,74 @@ describe("SettingsSecurityPage store profile fields", () => {
       );
     });
   });
+
+  it("blocks enabling Application Lock without a PIN and rejects non-4-to-6-digit PINs (M-13)", async () => {
+    render(<SettingsSecurityPage />);
+
+    fireEvent.change(screen.getByLabelText("Current Password for PIN"), {
+      target: { value: "StrongPass123" },
+    });
+    const checkbox = screen.getByLabelText("Enable Application Lock") as HTMLInputElement;
+    fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: /Save PIN Settings/i }));
+    expect(await screen.findByText("Please enter a 4-6 digit PIN to enable Application Lock.")).toBeInTheDocument();
+    expect(mockApiFetch).not.toHaveBeenCalledWith("/auth/pin", expect.anything());
+
+    fireEvent.change(screen.getByPlaceholderText("Set new 4-6 digit PIN"), {
+      target: { value: "12ab" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Save PIN Settings/i }));
+    expect(await screen.findByText("PIN must be 4 to 6 digits.")).toBeInTheDocument();
+    expect(mockApiFetch).not.toHaveBeenCalledWith("/auth/pin", expect.anything());
+  });
+
+  it("syncs appLockEnabled checkbox to backend response and shows error if backend keeps it disabled (M-13)", async () => {
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path === "/auth/pin") {
+        return Promise.resolve({ ...mockUser, app_lock_enabled: false });
+      }
+      return Promise.resolve({});
+    });
+
+    render(<SettingsSecurityPage />);
+
+    fireEvent.change(screen.getByLabelText("Current Password for PIN"), {
+      target: { value: "StrongPass123" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Set new 4-6 digit PIN"), {
+      target: { value: "4321" },
+    });
+    const checkbox = screen.getByLabelText("Enable Application Lock") as HTMLInputElement;
+    fireEvent.click(checkbox);
+    fireEvent.click(screen.getByRole("button", { name: /Save PIN Settings/i }));
+
+    expect(await screen.findByText("Application Lock could not be enabled without a PIN.")).toBeInTheDocument();
+    expect(checkbox.checked).toBe(false);
+  });
+
+  it("keeps appLockEnabled checked and shows success when backend returns app_lock_enabled: true (M-13)", async () => {
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path === "/auth/pin") {
+        return Promise.resolve({ ...mockUser, app_lock_enabled: true });
+      }
+      return Promise.resolve({});
+    });
+
+    render(<SettingsSecurityPage />);
+
+    fireEvent.change(screen.getByLabelText("Current Password for PIN"), {
+      target: { value: "StrongPass123" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Set new 4-6 digit PIN"), {
+      target: { value: "4321" },
+    });
+    const checkbox = screen.getByLabelText("Enable Application Lock") as HTMLInputElement;
+    fireEvent.click(checkbox);
+    fireEvent.click(screen.getByRole("button", { name: /Save PIN Settings/i }));
+
+    expect(await screen.findByText("PIN & App Lock preferences updated.")).toBeInTheDocument();
+    expect(checkbox.checked).toBe(true);
+  });
 });

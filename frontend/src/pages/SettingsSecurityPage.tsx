@@ -1,6 +1,6 @@
 import { KeyRound, Lock, Palette, Save, Store as StoreIcon } from "lucide-react";
 import { useEffect, useState } from "react";
-import { apiFetch } from "../api/client";
+import { apiFetch, User } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { THEME_PRESETS, applyThemeColor } from "../utils/theme";
 import { safeHttpUrl } from "../utils/url";
@@ -25,6 +25,7 @@ export function SettingsSecurityPage() {
   const [pin, setPin] = useState("");
   const [pinCurrentPassword, setPinCurrentPassword] = useState("");
   const [appLockEnabled, setAppLockEnabled] = useState(Boolean(user?.app_lock_enabled));
+  const [isSavingPin, setIsSavingPin] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -121,23 +122,42 @@ export function SettingsSecurityPage() {
 
   const handleSavePin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingPin) return;
     setError(null);
     setMessage(null);
+    const trimmedPin = pin.trim();
+    if (trimmedPin && !/^\d{4,6}$/.test(trimmedPin)) {
+      setError("PIN must be 4 to 6 digits.");
+      return;
+    }
+    if (appLockEnabled && !user.app_lock_enabled && !trimmedPin) {
+      setError("Please enter a 4-6 digit PIN to enable Application Lock.");
+      return;
+    }
+    setIsSavingPin(true);
     try {
-      await apiFetch("/auth/pin", {
+      const updatedUser = await apiFetch<User>("/auth/pin", {
         method: "POST",
         body: JSON.stringify({
-          pin: pin || undefined,
+          pin: trimmedPin || undefined,
           app_lock_enabled: appLockEnabled,
           current_password: pinCurrentPassword,
         }),
       });
+      const actualEnabled = Boolean(updatedUser?.app_lock_enabled);
+      setAppLockEnabled(actualEnabled);
       setPin("");
       setPinCurrentPassword("");
       await refreshSession();
-      setMessage("PIN & App Lock preferences updated.");
+      if (appLockEnabled && !actualEnabled) {
+        setError("Application Lock could not be enabled without a PIN.");
+      } else {
+        setMessage("PIN & App Lock preferences updated.");
+      }
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setIsSavingPin(false);
     }
   };
 
@@ -295,8 +315,8 @@ export function SettingsSecurityPage() {
               Enable Application Lock
             </label>
             <div style={{ display: "flex", gap: 8 }}>
-              <button className="btn btn-primary" type="submit">
-                Save PIN Settings
+              <button className="btn btn-primary" type="submit" disabled={isSavingPin}>
+                {isSavingPin ? "Saving..." : "Save PIN Settings"}
               </button>
               {user.app_lock_enabled && (
                 <button className="btn btn-secondary" type="button" onClick={lockApp}>
