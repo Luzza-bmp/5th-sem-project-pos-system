@@ -90,7 +90,7 @@ export function InvoicesReportsPage() {
   const maxTrendSale = report?.trends.reduce((m, t) => Math.max(m, t.sales), 1) ?? 1;
 
   return (
-    <div style={{ display: "grid", gap: 18 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 18 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
         <div>
           <h2 style={{ margin: 0 }}>Reports & Analytics</h2>
@@ -188,29 +188,46 @@ export function InvoicesReportsPage() {
           </div>
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(300px, 100%), 1fr))", gap: 16 }}>
-            <div className="card" style={{ padding: 18 }}>
+            <div className="card" style={{ padding: 18, minWidth: 0 }}>
               <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}>
                 <TrendingUp size={17} /> Sales Trend
               </div>
               {report.trends.length === 0 ? (
                 <div style={{ fontSize: 13, color: "var(--text-muted)" }}>No paid sales in this period.</div>
               ) : (
-                <div style={{ display: "flex", alignItems: "flex-end", gap: 8, height: 160, paddingTop: 12 }}>
-                  {report.trends.map((t) => (
-                    <div key={t.date} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 4 }}>
+                <div
+                  data-testid="sales-trend-scroll"
+                  style={{ overflowX: "auto", paddingBottom: 6, WebkitOverflowScrolling: "touch" }}
+                >
+                  <div style={{ display: "flex", alignItems: "flex-end", gap: 8, height: 160, paddingTop: 12, minWidth: "100%" }}>
+                    {report.trends.map((t) => (
                       <div
-                        title={`${t.date}: ${currency} ${t.sales.toFixed(2)}`}
+                        key={t.date}
                         style={{
-                          width: "100%",
-                          maxWidth: 34,
-                          height: `${Math.max(10, (t.sales / maxTrendSale) * 120)}px`,
-                          background: "var(--primary)",
-                          borderRadius: "6px 6px 0 0",
+                          flex: "1 0 36px",
+                          minWidth: 36,
+                          display: "flex",
+                          flexDirection: "column",
+                          alignItems: "center",
+                          gap: 4,
                         }}
-                      />
-                      <div style={{ fontSize: 10, color: "var(--text-muted)" }}>{t.date.slice(5)}</div>
-                    </div>
-                  ))}
+                      >
+                        <div
+                          title={`${t.date}: ${currency} ${t.sales.toFixed(2)}`}
+                          style={{
+                            width: "100%",
+                            maxWidth: 34,
+                            height: `${Math.max(10, (t.sales / maxTrendSale) * 120)}px`,
+                            background: "var(--primary)",
+                            borderRadius: "6px 6px 0 0",
+                          }}
+                        />
+                        <div style={{ fontSize: 10, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
+                          {t.date.slice(5)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>

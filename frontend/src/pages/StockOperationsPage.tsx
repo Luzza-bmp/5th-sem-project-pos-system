@@ -58,6 +58,7 @@ export function StockOperationsPage() {
       void queryClient.invalidateQueries({ queryKey: ["analytics", targetStoreId] });
       void queryClient.invalidateQueries({ queryKey: ["products", targetStoreId] });
       void queryClient.invalidateQueries({ queryKey: ["stock-movements", targetStoreId] });
+      void queryClient.invalidateQueries({ queryKey: ["notifications", targetStoreId] });
     },
     [queryClient]
   );
@@ -254,7 +255,7 @@ export function StockOperationsPage() {
   };
 
   return (
-    <div style={{ display: "grid", gap: 16 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16 }}>
       <div>
         <h2 style={{ margin: 0 }}>Stock Operations</h2>
         <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
@@ -284,7 +285,7 @@ export function StockOperationsPage() {
       {message && <div className="badge badge-success">{message}</div>}
 
       {activeTab === "alerts" && (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 16 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(280px, 100%), 1fr))", gap: 16 }}>
           <div className="card" style={{ padding: 18 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, color: "var(--danger)", marginBottom: 12 }}>
               <PackageX size={18} /> Out of Stock ({outOfStock.length})
@@ -368,13 +369,13 @@ export function StockOperationsPage() {
       )}
 
       {activeTab === "count" && (
-        <div style={{ display: "grid", gap: 16 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16 }}>
           {canWriteStock ? (
-            <div className="card" style={{ padding: 18 }}>
+            <div className="card" style={{ padding: 18, minWidth: 0 }}>
               <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 14, flexWrap: "wrap" }}>
                 <input
                   className="input"
-                  style={{ maxWidth: 300 }}
+                  style={{ flex: "1 1 200px", maxWidth: 300, width: "100%" }}
                   value={countTitle}
                   onChange={(e) => setCountTitle(e.target.value)}
                   placeholder="Stock count session title"
@@ -383,44 +384,46 @@ export function StockOperationsPage() {
                   <ClipboardCheck size={15} /> {isSavingCount ? "Saving..." : "Save Physical Count"}
                 </button>
               </div>
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Product</th>
-                    <th>System Qty</th>
-                    <th>Counted Qty</th>
-                    <th>Variance</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {products.map((p) => {
-                    const counted = countedMap[p.id] ?? p.stock_qty;
-                    const variance = counted - p.stock_qty;
-                    return (
-                      <tr key={p.id}>
-                        <td style={{ fontWeight: 600 }}>{p.name}</td>
-                        <td>{p.stock_qty}</td>
-                        <td style={{ width: 130 }}>
-                          <input
-                            type="number"
-                            min={0}
-                            className="input"
-                            value={counted}
-                            onChange={(e) =>
-                              setCountedMap((prev) => ({ ...prev, [p.id]: Math.max(0, Number(e.target.value) || 0) }))
-                            }
-                          />
-                        </td>
-                        <td>
-                          <span className={`badge ${variance === 0 ? "badge-neutral" : variance > 0 ? "badge-success" : "badge-danger"}`}>
-                            {variance > 0 ? `+${variance}` : variance}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Product</th>
+                      <th>System Qty</th>
+                      <th>Counted Qty</th>
+                      <th>Variance</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {products.map((p) => {
+                      const counted = countedMap[p.id] ?? p.stock_qty;
+                      const variance = counted - p.stock_qty;
+                      return (
+                        <tr key={p.id}>
+                          <td style={{ fontWeight: 600 }}>{p.name}</td>
+                          <td>{p.stock_qty}</td>
+                          <td style={{ width: 130 }}>
+                            <input
+                              type="number"
+                              min={0}
+                              className="input"
+                              value={counted}
+                              onChange={(e) =>
+                                setCountedMap((prev) => ({ ...prev, [p.id]: Math.max(0, Number(e.target.value) || 0) }))
+                              }
+                            />
+                          </td>
+                          <td>
+                            <span className={`badge ${variance === 0 ? "badge-neutral" : variance > 0 ? "badge-success" : "badge-danger"}`}>
+                              {variance > 0 ? `+${variance}` : variance}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           ) : (
             <div className="card" style={{ padding: 16, fontSize: 13, color: "var(--text-muted)" }}>
@@ -428,7 +431,7 @@ export function StockOperationsPage() {
             </div>
           )}
 
-          <div className="card" style={{ padding: 18 }}>
+          <div className="card" style={{ padding: 18, minWidth: 0 }}>
             <h3 style={{ marginTop: 0 }}>Saved Stock Count Sessions</h3>
             {counts.length === 0 ? (
               <div style={{ color: "var(--text-muted)", fontSize: 13 }}>No stock counts recorded yet.</div>
@@ -440,6 +443,8 @@ export function StockOperationsPage() {
                     display: "flex",
                     justifyContent: "space-between",
                     alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: 10,
                     padding: "10px 0",
                     borderBottom: "1px solid var(--border)",
                   }}

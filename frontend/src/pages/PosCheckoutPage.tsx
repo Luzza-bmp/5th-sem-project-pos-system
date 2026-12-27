@@ -191,6 +191,7 @@ export function PosCheckoutPage() {
     void queryClient.invalidateQueries({ queryKey: ["invoices", storeId] });
     void queryClient.invalidateQueries({ queryKey: ["summary", storeId] });
     void queryClient.invalidateQueries({ queryKey: ["analytics", storeId] });
+    void queryClient.invalidateQueries({ queryKey: ["notifications", storeId] });
   };
 
   const checkoutMutation = useMutation({
@@ -449,7 +450,7 @@ export function PosCheckoutPage() {
   const currency = activeStore?.currency_code ?? "NPR";
 
   return (
-    <div style={{ display: "grid", gap: 14 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 14 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
           {sessions.map((s) => (
@@ -463,7 +464,7 @@ export function PosCheckoutPage() {
                 borderRadius: 10,
                 cursor: "pointer",
                 background: s.id === activeSession.id ? "var(--primary)" : "var(--surface)",
-                color: s.id === activeSession.id ? "#fff" : "var(--text)",
+                color: s.id === activeSession.id ? "var(--primary-foreground)" : "var(--text)",
                 border: "1px solid var(--border)",
                 fontSize: 13,
                 fontWeight: 600,
@@ -489,7 +490,7 @@ export function PosCheckoutPage() {
           </button>
         </div>
 
-        <div style={{ display: "flex", gap: 6 }}>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
           <button
             className={`btn ${activeSession.orderType === "sale" ? "btn-primary" : "btn-secondary"}`}
             onClick={() => switchOrderType("sale")}
@@ -512,7 +513,7 @@ export function PosCheckoutPage() {
 
       <div className="grid-pos">
         <section className="card" style={{ padding: 20 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 16 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, marginBottom: 16 }}>
             <div>
               <h2 style={{ margin: 0, fontSize: 18 }}>
                 {activeSession.orderType === "sale" ? "Product Catalog (Sale)" : "Restock Catalog (Purchase)"}
@@ -521,7 +522,7 @@ export function PosCheckoutPage() {
                 Click an item to add to {activeSession.label}.
               </div>
             </div>
-            <div style={{ position: "relative", width: 260 }}>
+            <div style={{ position: "relative", flex: "1 1 200px", maxWidth: 260, width: "100%", minWidth: 0 }}>
               <Search size={16} style={{ position: "absolute", left: 11, top: 11, color: "var(--text-muted)" }} />
               <input
                 className="input"
@@ -627,8 +628,8 @@ export function PosCheckoutPage() {
                       borderRadius: 10,
                     }}
                   >
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                      <div style={{ fontWeight: 600, fontSize: 13 }}>{line.product.name}</div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                      <div style={{ fontWeight: 600, fontSize: 13, minWidth: 0 }}>{line.product.name}</div>
                       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                         <button className="btn btn-secondary" style={{ padding: "4px 7px" }} onClick={() => adjustQty(line.product.id, -1)}>
                           <Minus size={12} />

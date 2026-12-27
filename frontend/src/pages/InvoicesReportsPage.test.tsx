@@ -97,4 +97,45 @@ describe("InvoicesReportsPage (BUG-19)", () => {
       expect(screen.getByText("Session expired")).toBeInTheDocument();
     });
   });
+
+  it("renders Sales Trend bars inside a horizontally scrollable container (M-12)", async () => {
+    const trends = Array.from({ length: 14 }, (_, idx) => ({
+      date: `2026-12-${String(idx + 1).padStart(2, "0")}`,
+      sales: (idx + 1) * 100,
+      orders: idx + 1,
+    }));
+    mockApiFetch.mockResolvedValueOnce({
+      period: "monthly",
+      currency_code: "NPR",
+      kpis: {
+        total_sales: 10500,
+        total_purchases: 0,
+        total_orders: 14,
+        paid_orders: 14,
+        cancelled_orders: 0,
+        returned_orders: 0,
+        total_discounts: 0,
+        average_order_value: 750,
+        inventory_value: 0,
+        low_stock_count: 0,
+        out_of_stock_count: 0,
+      },
+      profit_breakdown: {
+        gross_sales: 10500,
+        cogs: 0,
+        gross_profit: 10500,
+        other_income: 0,
+        operating_expenses: 0,
+        net_profit: 10500,
+      },
+      trends,
+      payment_breakdown: [],
+      recent_orders: [],
+    });
+
+    renderReports();
+    const scrollContainer = await screen.findByTestId("sales-trend-scroll");
+    expect(scrollContainer).toHaveStyle({ overflowX: "auto" });
+    expect(screen.getByText("12-14")).toBeInTheDocument();
+  });
 });

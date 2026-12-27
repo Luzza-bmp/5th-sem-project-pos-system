@@ -508,4 +508,14 @@ describe("StockOperationsPage permission gating (H-11)", () => {
     expect(await screen.findByText("Please select a product to adjust.")).toBeInTheDocument();
     expect(mockApiFetch.mock.calls.filter(([p]) => String(p).includes("/adjust-stock"))).toHaveLength(0);
   });
+
+  it("wraps Physical Stock Count table inside .table-wrap for mobile horizontal scroll (M-12)", async () => {
+    const { container } = renderStockPage();
+    fireEvent.click(screen.getByRole("button", { name: /Physical Stock Count/i }));
+
+    await screen.findByText("E2E Coffee");
+    const tableWrap = container.querySelector(".table-wrap");
+    expect(tableWrap).not.toBeNull();
+    expect(tableWrap!.querySelector("table.table")).not.toBeNull();
+  });
 });
