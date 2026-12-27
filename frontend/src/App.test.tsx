@@ -56,6 +56,10 @@ vi.mock("./pages/PosCheckoutPage", () => ({
   PosCheckoutPage: () => <div>POS Page</div>,
 }));
 
+vi.mock("./pages/AiRestockPage", () => ({
+  AiRestockPage: () => <div>AI Restock Page</div>,
+}));
+
 describe("AppShell popovers (BUG-20)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -92,6 +96,7 @@ describe("AppShell popovers (BUG-20)", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    window.history.pushState({}, "", "/");
     cleanup();
   });
 
@@ -224,5 +229,57 @@ describe("AppShell popovers (BUG-20)", () => {
       await Promise.resolve();
     });
     expect(notifBtn).not.toHaveTextContent("1");
+  });
+
+  it("gates AI Assistant nav link and /ai-restock route by ai:propose permission", () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    window.history.pushState({}, "", "/ai-restock");
+
+    // Default cashier without ai:propose: nav link hidden & route redirects to /
+    mockAuthState.activeStore = {
+      ...mockAuthState.activeStore,
+      role: "cashier",
+      permissions: ["product:read", "pos:checkout"],
+    };
+    const { unmount } = render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>
+    );
+    expect(screen.queryByRole("link", { name: /AI Assistant/i })).not.toBeInTheDocument();
+    expect(screen.queryByText("AI Restock Page")).not.toBeInTheDocument();
+    expect(screen.getByText("POS Page")).toBeInTheDocument();
+    unmount();
+
+    // Cashier with custom ai:propose: nav link shown & /ai-restock accessible
+    window.history.pushState({}, "", "/ai-restock");
+    mockAuthState.activeStore = {
+      ...mockAuthState.activeStore,
+      role: "cashier",
+      permissions: ["product:read", "ai:propose"],
+    };
+    const { unmount: unmount2 } = render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>
+    );
+    expect(screen.getByRole("link", { name: /AI Assistant/i })).toBeInTheDocument();
+    expect(screen.getByText("AI Restock Page")).toBeInTheDocument();
+    unmount2();
+
+    // Owner (even with permissions: []): nav link shown & /ai-restock accessible
+    window.history.pushState({}, "", "/ai-restock");
+    mockAuthState.activeStore = {
+      ...mockAuthState.activeStore,
+      role: "owner",
+      permissions: [],
+    };
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>
+    );
+    expect(screen.getByRole("link", { name: /AI Assistant/i })).toBeInTheDocument();
+    expect(screen.getByText("AI Restock Page")).toBeInTheDocument();
   });
 });

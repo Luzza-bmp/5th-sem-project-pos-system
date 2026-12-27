@@ -1,6 +1,6 @@
 import { Plus, Truck, UserCheck } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { apiFetch, Party } from "../api/client";
+import { apiFetch, hasPermission, Party } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
 export function PartiesPage() {
@@ -33,12 +33,14 @@ export function PartiesPage() {
 
   if (!activeStore) return null;
 
+  const canWriteParties = hasPermission(activeStore, "parties:write");
   const filtered = parties.filter((p) => p.party_type === tab);
   const totalReceivable = parties.reduce((s, p) => s + Number(p.receivable_balance), 0);
   const totalPayable = parties.reduce((s, p) => s + Number(p.payable_balance), 0);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canWriteParties) return;
     setError(null);
     try {
       await apiFetch(`/stores/${activeStore.store_id}/parties`, {
@@ -66,6 +68,7 @@ export function PartiesPage() {
   };
 
   const settleBalance = async (party: Party, field: "receivable_balance" | "payable_balance") => {
+    if (!canWriteParties) return;
     try {
       await apiFetch(`/stores/${activeStore.store_id}/parties/${party.id}`, {
         method: "PATCH",
@@ -113,38 +116,40 @@ export function PartiesPage() {
 
       {error && <div className="badge badge-danger">{error}</div>}
 
-      <form className="card" style={{ padding: 16, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 10, alignItems: "end" }} onSubmit={handleCreate}>
-        <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
-          {tab === "supplier" ? "Supplier Name" : "Customer Name"}
-          <input className="input" placeholder={`${tab === "supplier" ? "Supplier" : "Customer"} Name`} value={name} onChange={(e) => setName(e.target.value)} required />
-        </label>
-        <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
-          Phone
-          <input className="input" placeholder="Phone" value={phone} onChange={(e) => setPhone(e.target.value)} />
-        </label>
-        <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
-          Email
-          <input className="input" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} />
-        </label>
-        <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
-          Opening Balance
-          <input className="input" type="number" step="0.01" placeholder="Opening Balance" value={openingBalance} onChange={(e) => setOpeningBalance(e.target.value)} />
-        </label>
-        {tab === "customer" ? (
+      {canWriteParties && (
+        <form className="card" style={{ padding: 16, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 10, alignItems: "end" }} onSubmit={handleCreate}>
           <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
-            Receivable
-            <input className="input" type="number" step="0.01" min="0" placeholder="Receivable" value={receivable} onChange={(e) => setReceivable(e.target.value)} />
+            {tab === "supplier" ? "Supplier Name" : "Customer Name"}
+            <input className="input" placeholder={`${tab === "supplier" ? "Supplier" : "Customer"} Name`} value={name} onChange={(e) => setName(e.target.value)} required />
           </label>
-        ) : (
           <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
-            Payable
-            <input className="input" type="number" step="0.01" min="0" placeholder="Payable" value={payable} onChange={(e) => setPayable(e.target.value)} />
+            Phone
+            <input className="input" placeholder="Phone" value={phone} onChange={(e) => setPhone(e.target.value)} />
           </label>
-        )}
-        <button className="btn btn-primary" type="submit">
-          <Plus size={15} /> Add {tab === "supplier" ? "Supplier" : "Customer"}
-        </button>
-      </form>
+          <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+            Email
+            <input className="input" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} />
+          </label>
+          <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+            Opening Balance
+            <input className="input" type="number" step="0.01" placeholder="Opening Balance" value={openingBalance} onChange={(e) => setOpeningBalance(e.target.value)} />
+          </label>
+          {tab === "customer" ? (
+            <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+              Receivable
+              <input className="input" type="number" step="0.01" min="0" placeholder="Receivable" value={receivable} onChange={(e) => setReceivable(e.target.value)} />
+            </label>
+          ) : (
+            <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+              Payable
+              <input className="input" type="number" step="0.01" min="0" placeholder="Payable" value={payable} onChange={(e) => setPayable(e.target.value)} />
+            </label>
+          )}
+          <button className="btn btn-primary" type="submit">
+            <Plus size={15} /> Add {tab === "supplier" ? "Supplier" : "Customer"}
+          </button>
+        </form>
+      )}
 
       <div className="card" style={{ padding: 0, overflowX: "auto" }}>
         <table className="table">
@@ -154,13 +159,13 @@ export function PartiesPage() {
               <th>Contact</th>
               <th>Opening Balance</th>
               <th>{tab === "customer" ? "Receivable" : "Payable"}</th>
-              <th>Actions</th>
+              {canWriteParties && <th>Actions</th>}
             </tr>
           </thead>
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={5} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
+                <td colSpan={canWriteParties ? 5 : 4} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
                   No {tab}s added yet.
                 </td>
               </tr>
@@ -178,15 +183,17 @@ export function PartiesPage() {
                     {activeStore.currency_code}{" "}
                     {Number(tab === "customer" ? p.receivable_balance : p.payable_balance).toFixed(2)}
                   </td>
-                  <td>
-                    <button
-                      className="btn btn-secondary"
-                      style={{ padding: "5px 10px", fontSize: 12 }}
-                      onClick={() => settleBalance(p, tab === "customer" ? "receivable_balance" : "payable_balance")}
-                    >
-                      Mark Settled
-                    </button>
-                  </td>
+                  {canWriteParties && (
+                    <td>
+                      <button
+                        className="btn btn-secondary"
+                        style={{ padding: "5px 10px", fontSize: 12 }}
+                        onClick={() => settleBalance(p, tab === "customer" ? "receivable_balance" : "payable_balance")}
+                      >
+                        Mark Settled
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))
             )}

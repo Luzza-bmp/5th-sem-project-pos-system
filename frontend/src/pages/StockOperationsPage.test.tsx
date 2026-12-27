@@ -1,13 +1,13 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { StockMovement } from "../api/client";
+import { StockMovement, StoreSummary } from "../api/client";
 import { StockOperationsPage } from "./StockOperationsPage";
 
 const mockApiFetch = vi.fn();
-const mockActiveStore = {
+let mockActiveStore: StoreSummary = {
   store_id: "store-1",
   store_name: "Test Store",
-  role: "owner" as const,
+  role: "owner",
   currency_code: "NPR",
   theme_color: "#d97706",
   permissions: ["product:read", "product:write"],
@@ -96,6 +96,16 @@ const sampleMovements: StockMovement[] = [
 describe("StockOperationsPage Movement History", () => {
   beforeEach(() => {
     mockApiFetch.mockReset();
+    mockActiveStore = {
+      store_id: "store-1",
+      store_name: "Test Store",
+      role: "owner",
+      currency_code: "NPR",
+      theme_color: "#d97706",
+      permissions: ["product:read", "product:write"],
+      setup_completed: true,
+      tax_rate: 0,
+    };
   });
 
   afterEach(() => {
@@ -219,5 +229,99 @@ describe("StockOperationsPage Movement History", () => {
     fireEvent.click(screen.getByRole("button", { name: /Movement History/i }));
 
     await screen.findByText("No stock movements found.");
+  });
+});
+
+describe("StockOperationsPage permission gating (H-11)", () => {
+  const sampleCounts = [
+    {
+      id: "count-1",
+      store_id: "store-1",
+      title: "Monthly Audit",
+      status: "open" as const,
+      items_json: "[]",
+      notes: null,
+      reconciled_at: null,
+      created_at: "2026-12-15T10:00:00Z",
+    },
+  ];
+
+  beforeEach(() => {
+    mockApiFetch.mockReset();
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path === "/stores/store-1/products") return Promise.resolve(sampleProducts);
+      if (path === "/stores/store-1/products/stock-counts") return Promise.resolve(sampleCounts);
+      if (path.startsWith("/stores/store-1/products/movements")) return Promise.resolve(sampleMovements);
+      return Promise.resolve([]);
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("hides Stock Adjustments tab and count write actions for cashier without product:write", async () => {
+    mockActiveStore = {
+      store_id: "store-1",
+      store_name: "Test Store",
+      role: "cashier",
+      currency_code: "NPR",
+      theme_color: "#d97706",
+      permissions: ["product:read", "pos:checkout"],
+    };
+
+    render(<StockOperationsPage />);
+    await screen.findByRole("button", { name: /Stock Indicators/i });
+
+    expect(screen.queryByRole("button", { name: /Stock Adjustments/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Physical Stock Count/i }));
+    await screen.findByText("Monthly Audit");
+    expect(screen.getByText(/Read-only access: product:write permission is required/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Save Physical Count/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Reconcile Stock/i })).not.toBeInTheDocument();
+    expect(screen.getByText("Open")).toBeInTheDocument();
+  });
+
+  it("shows Stock Adjustments tab and count write actions for cashier with custom product:write", async () => {
+    mockActiveStore = {
+      store_id: "store-1",
+      store_name: "Test Store",
+      role: "cashier",
+      currency_code: "NPR",
+      theme_color: "#d97706",
+      permissions: ["product:read", "product:write"],
+    };
+
+    render(<StockOperationsPage />);
+    await screen.findByRole("button", { name: /Stock Indicators/i });
+
+    expect(screen.getByRole("button", { name: /Stock Adjustments/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Physical Stock Count/i }));
+    await screen.findByText("Monthly Audit");
+    expect(screen.getByRole("button", { name: /Save Physical Count/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Reconcile Stock/i })).toBeInTheDocument();
+  });
+
+  it("shows Stock Adjustments tab and count write actions for owner even when permissions is empty", async () => {
+    mockActiveStore = {
+      store_id: "store-1",
+      store_name: "Test Store",
+      role: "owner",
+      currency_code: "NPR",
+      theme_color: "#d97706",
+      permissions: [],
+    };
+
+    render(<StockOperationsPage />);
+    await screen.findByRole("button", { name: /Stock Indicators/i });
+
+    expect(screen.getByRole("button", { name: /Stock Adjustments/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Physical Stock Count/i }));
+    await screen.findByText("Monthly Audit");
+    expect(screen.getByRole("button", { name: /Save Physical Count/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Reconcile Stock/i })).toBeInTheDocument();
   });
 });

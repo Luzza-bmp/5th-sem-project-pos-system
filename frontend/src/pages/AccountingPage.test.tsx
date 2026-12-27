@@ -1,18 +1,20 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { StoreSummary } from "../api/client";
 import { AccountingPage } from "./AccountingPage";
 
 const mockApiFetch = vi.fn();
+let mockActiveStore: StoreSummary = {
+  store_id: "store-1",
+  store_name: "Pasaley Mart",
+  currency_code: "NPR",
+  role: "owner",
+  theme_color: "#D81B60",
+};
 
 vi.mock("../context/AuthContext", () => ({
   useAuth: () => ({
-    activeStore: {
-      store_id: "store-1",
-      store_name: "Pasaley Mart",
-      currency_code: "NPR",
-      role: "owner" as const,
-      theme_color: "#D81B60",
-    },
+    activeStore: mockActiveStore,
   }),
 }));
 
@@ -27,6 +29,13 @@ vi.mock("../api/client", async (importOriginal) => {
 describe("AccountingPage (BUG-16)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockActiveStore = {
+      store_id: "store-1",
+      store_name: "Pasaley Mart",
+      currency_code: "NPR",
+      role: "owner",
+      theme_color: "#D81B60",
+    };
     mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
       if (path.endsWith("/accounting/categories") && !opts?.method) {
         return Promise.resolve([
@@ -88,5 +97,79 @@ describe("AccountingPage (BUG-16)", () => {
       expect(body.entry_type).toBe("income");
       expect(body.category_id).toBeNull();
     });
+  });
+
+  it("blocks access without accounting:read and does not fetch accounting endpoints", () => {
+    mockActiveStore = {
+      store_id: "store-1",
+      store_name: "Pasaley Mart",
+      currency_code: "NPR",
+      role: "cashier",
+      theme_color: "#D81B60",
+      permissions: ["product:read", "pos:checkout"],
+    };
+
+    render(<AccountingPage />);
+    expect(screen.getByText(/You do not have permission to view store accounting records/i)).toBeInTheDocument();
+    expect(mockApiFetch).not.toHaveBeenCalled();
+  });
+
+  it("hides write forms across entries, accounts, and categories for cashier with accounting:read only", async () => {
+    mockActiveStore = {
+      store_id: "store-1",
+      store_name: "Pasaley Mart",
+      currency_code: "NPR",
+      role: "cashier",
+      theme_color: "#D81B60",
+      permissions: ["accounting:read"],
+    };
+
+    render(<AccountingPage />);
+    await screen.findByText(/No income or expense entries recorded yet/i);
+    expect(screen.queryByRole("button", { name: /^Record$/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Cash Accounts/i }));
+    await screen.findByText("Main Cash Drawer");
+    expect(screen.queryByRole("button", { name: /Add Account/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Categories/i }));
+    await screen.findByText("Rent & Utilities");
+    expect(screen.queryByRole("button", { name: /Add Category/i })).not.toBeInTheDocument();
+  });
+
+  it("shows write forms for cashier with custom accounting:write and for owner", async () => {
+    mockActiveStore = {
+      store_id: "store-1",
+      store_name: "Pasaley Mart",
+      currency_code: "NPR",
+      role: "cashier",
+      theme_color: "#D81B60",
+      permissions: ["accounting:read", "accounting:write"],
+    };
+
+    const { unmount } = render(<AccountingPage />);
+    await screen.findByText("Rent & Utilities");
+    expect(screen.getByRole("button", { name: /^Record$/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Cash Accounts/i }));
+    expect(screen.getByRole("button", { name: /Add Account/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Categories/i }));
+    expect(screen.getByRole("button", { name: /Add Category/i })).toBeInTheDocument();
+
+    unmount();
+
+    mockActiveStore = {
+      store_id: "store-1",
+      store_name: "Pasaley Mart",
+      currency_code: "NPR",
+      role: "owner",
+      theme_color: "#D81B60",
+      permissions: [],
+    };
+
+    render(<AccountingPage />);
+    await screen.findByText("Rent & Utilities");
+    expect(screen.getByRole("button", { name: /^Record$/i })).toBeInTheDocument();
   });
 });

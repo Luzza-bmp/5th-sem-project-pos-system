@@ -310,7 +310,7 @@ function AppShell() {
           <NavLink to="/reports" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
             <BarChart3 size={17} /> Reports & Analytics
           </NavLink>
-          {activeStore.role !== "cashier" && (
+          {hasPermission(activeStore, "ai:propose") && (
             <NavLink to="/ai-restock" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
               <Sparkles size={17} /> AI Assistant
             </NavLink>
@@ -536,7 +536,10 @@ function AppShell() {
             <Route path="/staff" element={<StaffSettingsPage />} />
             <Route path="/accounting" element={<AccountingPage />} />
             <Route path="/reports" element={<InvoicesReportsPage />} />
-            <Route path="/ai-restock" element={<AiRestockPage />} />
+            <Route
+              path="/ai-restock"
+              element={hasPermission(activeStore, "ai:propose") ? <AiRestockPage /> : <Navigate to="/" replace />}
+            />
             <Route path="/activity" element={<ActivitySearchPage />} />
             <Route path="/sync" element={<SyncDevicesPage />} />
             <Route path="/settings" element={<SettingsSecurityPage />} />

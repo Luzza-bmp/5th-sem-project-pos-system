@@ -1,6 +1,6 @@
 import { Landmark, Plus, Wallet } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { apiFetch, CashAccount, FinancialEntry, FinancialStatement, LedgerCategory } from "../api/client";
+import { apiFetch, CashAccount, FinancialEntry, FinancialStatement, hasPermission, LedgerCategory } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
 export function AccountingPage() {
@@ -27,9 +27,11 @@ export function AccountingPage() {
   const [error, setError] = useState<string | null>(null);
 
   const storeId = activeStore?.store_id;
+  const canReadAccounting = hasPermission(activeStore, "accounting:read");
+  const canWriteAccounting = hasPermission(activeStore, "accounting:write");
 
   const loadAll = useCallback(async () => {
-    if (!storeId) return;
+    if (!storeId || !canReadAccounting) return;
     try {
       const [cats, accs, ents, stmt] = await Promise.all([
         apiFetch<LedgerCategory[]>(`/stores/${storeId}/accounting/categories`),
@@ -45,7 +47,7 @@ export function AccountingPage() {
     } catch (e) {
       setError((e as Error).message);
     }
-  }, [storeId]);
+  }, [storeId, canReadAccounting]);
 
   useEffect(() => {
     void loadAll();
@@ -53,8 +55,20 @@ export function AccountingPage() {
 
   if (!activeStore) return null;
 
+  if (!canReadAccounting) {
+    return (
+      <div className="card" style={{ padding: 24 }}>
+        <h2 style={{ marginTop: 0 }}>Cash &amp; Accounting</h2>
+        <div style={{ fontSize: 14, color: "var(--text-muted)" }}>
+          You do not have permission to view store accounting records.
+        </div>
+      </div>
+    );
+  }
+
   const handleAddEntry = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canWriteAccounting) return;
     setError(null);
     try {
       await apiFetch(`/stores/${activeStore.store_id}/accounting/entries`, {
@@ -77,6 +91,7 @@ export function AccountingPage() {
 
   const handleAddAccount = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canWriteAccounting) return;
     try {
       await apiFetch(`/stores/${activeStore.store_id}/accounting/accounts`, {
         method: "POST",
@@ -96,6 +111,7 @@ export function AccountingPage() {
 
   const handleAddCategory = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canWriteAccounting) return;
     try {
       await apiFetch(`/stores/${activeStore.store_id}/accounting/categories`, {
         method: "POST",
@@ -136,42 +152,44 @@ export function AccountingPage() {
 
       {tab === "entries" && (
         <div style={{ display: "grid", gap: 16 }}>
-          <form className="card" style={{ padding: 16, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }} onSubmit={handleAddEntry}>
-            <select
-              className="select"
-              value={entryType}
-              onChange={(e) => {
-                setEntryType(e.target.value as "income" | "expense");
-                setCategoryId("");
-              }}
-            >
-              <option value="expense">Expense</option>
-              <option value="income">Income</option>
-            </select>
-            <select className="select" value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
-              <option value="">Select Category</option>
-              {categories
-                .filter((c) => c.kind === entryType)
-                .map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
+          {canWriteAccounting && (
+            <form className="card" style={{ padding: 16, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }} onSubmit={handleAddEntry}>
+              <select
+                className="select"
+                value={entryType}
+                onChange={(e) => {
+                  setEntryType(e.target.value as "income" | "expense");
+                  setCategoryId("");
+                }}
+              >
+                <option value="expense">Expense</option>
+                <option value="income">Income</option>
+              </select>
+              <select className="select" value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+                <option value="">Select Category</option>
+                {categories
+                  .filter((c) => c.kind === entryType)
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+              </select>
+              <select className="select" value={accountId} onChange={(e) => setAccountId(e.target.value)}>
+                <option value="">Cash Account</option>
+                {accounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name} ({Number(a.balance).toFixed(0)})
                   </option>
                 ))}
-            </select>
-            <select className="select" value={accountId} onChange={(e) => setAccountId(e.target.value)}>
-              <option value="">Cash Account</option>
-              {accounts.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name} ({Number(a.balance).toFixed(0)})
-                </option>
-              ))}
-            </select>
-            <input className="input" type="number" step="0.01" min="0.01" placeholder="Amount" value={amount} onChange={(e) => setAmount(e.target.value)} required />
-            <input className="input" placeholder="Description" value={description} onChange={(e) => setDescription(e.target.value)} required />
-            <button className="btn btn-primary" type="submit">
-              <Plus size={15} /> Record
-            </button>
-          </form>
+              </select>
+              <input className="input" type="number" step="0.01" min="0.01" placeholder="Amount" value={amount} onChange={(e) => setAmount(e.target.value)} required />
+              <input className="input" placeholder="Description" value={description} onChange={(e) => setDescription(e.target.value)} required />
+              <button className="btn btn-primary" type="submit">
+                <Plus size={15} /> Record
+              </button>
+            </form>
+          )}
 
           <div className="card" style={{ padding: 0, overflowX: "auto" }}>
             <table className="table">
@@ -214,17 +232,19 @@ export function AccountingPage() {
 
       {tab === "accounts" && (
         <div style={{ display: "grid", gap: 16 }}>
-          <form className="card" style={{ padding: 16, display: "flex", gap: 10, flexWrap: "wrap" }} onSubmit={handleAddAccount}>
-            <input className="input" style={{ flex: "1 1 200px" }} placeholder="Account Name (e.g., Petty Cash)" value={newAccName} onChange={(e) => setNewAccName(e.target.value)} required />
-            <select className="select" style={{ width: 130 }} value={newAccType} onChange={(e) => setNewAccType(e.target.value as "cash" | "bank")}>
-              <option value="cash">Cash</option>
-              <option value="bank">Bank</option>
-            </select>
-            <input className="input" style={{ width: 140 }} type="number" step="0.01" placeholder="Opening Balance" value={newAccBalance} onChange={(e) => setNewAccBalance(e.target.value)} />
-            <button className="btn btn-primary" type="submit">
-              <Wallet size={15} /> Add Account
-            </button>
-          </form>
+          {canWriteAccounting && (
+            <form className="card" style={{ padding: 16, display: "flex", gap: 10, flexWrap: "wrap" }} onSubmit={handleAddAccount}>
+              <input className="input" style={{ flex: "1 1 200px" }} placeholder="Account Name (e.g., Petty Cash)" value={newAccName} onChange={(e) => setNewAccName(e.target.value)} required />
+              <select className="select" style={{ width: 130 }} value={newAccType} onChange={(e) => setNewAccType(e.target.value as "cash" | "bank")}>
+                <option value="cash">Cash</option>
+                <option value="bank">Bank</option>
+              </select>
+              <input className="input" style={{ width: 140 }} type="number" step="0.01" placeholder="Opening Balance" value={newAccBalance} onChange={(e) => setNewAccBalance(e.target.value)} />
+              <button className="btn btn-primary" type="submit">
+                <Wallet size={15} /> Add Account
+              </button>
+            </form>
+          )}
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 }}>
             {accounts.map((a) => (
               <div key={a.id} className="card" style={{ padding: 18 }}>
@@ -241,16 +261,18 @@ export function AccountingPage() {
 
       {tab === "categories" && (
         <div style={{ display: "grid", gap: 16 }}>
-          <form className="card" style={{ padding: 16, display: "flex", gap: 10, flexWrap: "wrap" }} onSubmit={handleAddCategory}>
-            <input className="input" style={{ flex: "1 1 220px" }} placeholder="Category Name" value={newCatName} onChange={(e) => setNewCatName(e.target.value)} required />
-            <select className="select" style={{ width: 140 }} value={newCatKind} onChange={(e) => setNewCatKind(e.target.value as "income" | "expense")}>
-              <option value="expense">Expense</option>
-              <option value="income">Income</option>
-            </select>
-            <button className="btn btn-primary" type="submit">
-              Add Category
-            </button>
-          </form>
+          {canWriteAccounting && (
+            <form className="card" style={{ padding: 16, display: "flex", gap: 10, flexWrap: "wrap" }} onSubmit={handleAddCategory}>
+              <input className="input" style={{ flex: "1 1 220px" }} placeholder="Category Name" value={newCatName} onChange={(e) => setNewCatName(e.target.value)} required />
+              <select className="select" style={{ width: 140 }} value={newCatKind} onChange={(e) => setNewCatKind(e.target.value as "income" | "expense")}>
+                <option value="expense">Expense</option>
+                <option value="income">Income</option>
+              </select>
+              <button className="btn btn-primary" type="submit">
+                Add Category
+              </button>
+            </form>
+          )}
           <div className="grid-2">
             <div className="card" style={{ padding: 16 }}>
               <h4 style={{ marginTop: 0, color: "var(--success)" }}>Income Categories</h4>

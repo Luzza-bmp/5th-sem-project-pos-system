@@ -172,6 +172,27 @@ describe("DashboardPage", () => {
     expect(screen.queryByRole("button", { name: /Receive Stock/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Record Expense/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /AI Restock/i })).not.toBeInTheDocument();
+
+    cleanup();
+
+    mockActiveStore = {
+      store_id: "store-1",
+      store_name: "Pasaley Mart",
+      theme_color: "#D81B60",
+      currency_code: "NPR",
+      role: "cashier",
+      permissions: ["product:read", "pos:checkout", "ai:propose"],
+    };
+
+    renderDashboard();
+
+    await waitFor(() => {
+      expect(screen.getByText("NPR 1850.00")).toBeInTheDocument();
+    });
+
+    expect(screen.getByRole("button", { name: /AI Restock/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Receive Stock/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Record Expense/i })).not.toBeInTheDocument();
   });
 
   it("navigates to expected routes when clicking quick actions", async () => {

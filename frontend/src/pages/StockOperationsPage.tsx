@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, ClipboardCheck, History, PackageX, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { apiFetch, Product, StockCount, StockMovement } from "../api/client";
+import { apiFetch, hasPermission, Product, StockCount, StockMovement } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
 const MOVEMENT_PAGE_SIZE = 50;
@@ -107,11 +107,14 @@ export function StockOperationsPage() {
 
   if (!activeStore) return null;
 
+  const canWriteStock = hasPermission(activeStore, "product:write");
+  const activeTab = !canWriteStock && tab === "adjust" ? "alerts" : tab;
   const outOfStock = products.filter((p) => p.stock_qty === 0);
   const lowStock = products.filter((p) => p.stock_qty > 0 && p.stock_qty <= p.low_stock_threshold);
 
   const handleAdjust = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canWriteStock) return;
     setError(null);
     setMessage(null);
     try {
@@ -129,6 +132,7 @@ export function StockOperationsPage() {
   };
 
   const handleCreateCount = async () => {
+    if (!canWriteStock) return;
     setError(null);
     setMessage(null);
     try {
@@ -148,6 +152,7 @@ export function StockOperationsPage() {
   };
 
   const handleReconcile = async (countId: string) => {
+    if (!canWriteStock) return;
     setError(null);
     setMessage(null);
     try {
@@ -171,16 +176,18 @@ export function StockOperationsPage() {
       </div>
 
       <div className="tabs">
-        <button className={`tab-btn ${tab === "alerts" ? "active" : ""}`} onClick={() => setTab("alerts")}>
+        <button className={`tab-btn ${activeTab === "alerts" ? "active" : ""}`} onClick={() => setTab("alerts")}>
           Stock Indicators ({outOfStock.length + lowStock.length})
         </button>
-        <button className={`tab-btn ${tab === "adjust" ? "active" : ""}`} onClick={() => setTab("adjust")}>
-          Stock Adjustments
-        </button>
-        <button className={`tab-btn ${tab === "count" ? "active" : ""}`} onClick={() => setTab("count")}>
+        {canWriteStock && (
+          <button className={`tab-btn ${activeTab === "adjust" ? "active" : ""}`} onClick={() => setTab("adjust")}>
+            Stock Adjustments
+          </button>
+        )}
+        <button className={`tab-btn ${activeTab === "count" ? "active" : ""}`} onClick={() => setTab("count")}>
           Physical Stock Count
         </button>
-        <button className={`tab-btn ${tab === "history" ? "active" : ""}`} onClick={() => setTab("history")}>
+        <button className={`tab-btn ${activeTab === "history" ? "active" : ""}`} onClick={() => setTab("history")}>
           <History size={14} style={{ marginRight: 6, verticalAlign: "text-bottom" }} />
           Movement History
         </button>
@@ -189,7 +196,7 @@ export function StockOperationsPage() {
       {error && <div className="badge badge-danger">{error}</div>}
       {message && <div className="badge badge-success">{message}</div>}
 
-      {tab === "alerts" && (
+      {activeTab === "alerts" && (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 16 }}>
           <div className="card" style={{ padding: 18 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, color: "var(--danger)", marginBottom: 12 }}>
@@ -227,7 +234,7 @@ export function StockOperationsPage() {
         </div>
       )}
 
-      {tab === "adjust" && (
+      {activeTab === "adjust" && canWriteStock && (
         <form className="card" style={{ padding: 20, maxWidth: 520, display: "grid", gap: 12 }} onSubmit={handleAdjust}>
           <h3 style={{ margin: 0 }}>Manual Stock Adjustment</h3>
           <select className="select" value={adjustProductId} onChange={(e) => setAdjustProductId(e.target.value)}>
@@ -259,60 +266,66 @@ export function StockOperationsPage() {
         </form>
       )}
 
-      {tab === "count" && (
+      {activeTab === "count" && (
         <div style={{ display: "grid", gap: 16 }}>
-          <div className="card" style={{ padding: 18 }}>
-            <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 14, flexWrap: "wrap" }}>
-              <input
-                className="input"
-                style={{ maxWidth: 300 }}
-                value={countTitle}
-                onChange={(e) => setCountTitle(e.target.value)}
-                placeholder="Stock count session title"
-              />
-              <button className="btn btn-primary" onClick={handleCreateCount} disabled={products.length === 0}>
-                <ClipboardCheck size={15} /> Save Physical Count
-              </button>
+          {canWriteStock ? (
+            <div className="card" style={{ padding: 18 }}>
+              <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 14, flexWrap: "wrap" }}>
+                <input
+                  className="input"
+                  style={{ maxWidth: 300 }}
+                  value={countTitle}
+                  onChange={(e) => setCountTitle(e.target.value)}
+                  placeholder="Stock count session title"
+                />
+                <button className="btn btn-primary" onClick={handleCreateCount} disabled={products.length === 0}>
+                  <ClipboardCheck size={15} /> Save Physical Count
+                </button>
+              </div>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th>System Qty</th>
+                    <th>Counted Qty</th>
+                    <th>Variance</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {products.map((p) => {
+                    const counted = countedMap[p.id] ?? p.stock_qty;
+                    const variance = counted - p.stock_qty;
+                    return (
+                      <tr key={p.id}>
+                        <td style={{ fontWeight: 600 }}>{p.name}</td>
+                        <td>{p.stock_qty}</td>
+                        <td style={{ width: 130 }}>
+                          <input
+                            type="number"
+                            min={0}
+                            className="input"
+                            value={counted}
+                            onChange={(e) =>
+                              setCountedMap((prev) => ({ ...prev, [p.id]: Math.max(0, Number(e.target.value) || 0) }))
+                            }
+                          />
+                        </td>
+                        <td>
+                          <span className={`badge ${variance === 0 ? "badge-neutral" : variance > 0 ? "badge-success" : "badge-danger"}`}>
+                            {variance > 0 ? `+${variance}` : variance}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Product</th>
-                  <th>System Qty</th>
-                  <th>Counted Qty</th>
-                  <th>Variance</th>
-                </tr>
-              </thead>
-              <tbody>
-                {products.map((p) => {
-                  const counted = countedMap[p.id] ?? p.stock_qty;
-                  const variance = counted - p.stock_qty;
-                  return (
-                    <tr key={p.id}>
-                      <td style={{ fontWeight: 600 }}>{p.name}</td>
-                      <td>{p.stock_qty}</td>
-                      <td style={{ width: 130 }}>
-                        <input
-                          type="number"
-                          min={0}
-                          className="input"
-                          value={counted}
-                          onChange={(e) =>
-                            setCountedMap((prev) => ({ ...prev, [p.id]: Math.max(0, Number(e.target.value) || 0) }))
-                          }
-                        />
-                      </td>
-                      <td>
-                        <span className={`badge ${variance === 0 ? "badge-neutral" : variance > 0 ? "badge-success" : "badge-danger"}`}>
-                          {variance > 0 ? `+${variance}` : variance}
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          ) : (
+            <div className="card" style={{ padding: 16, fontSize: 13, color: "var(--text-muted)" }}>
+              Read-only access: product:write permission is required to record or reconcile physical stock counts.
+            </div>
+          )}
 
           <div className="card" style={{ padding: 18 }}>
             <h3 style={{ marginTop: 0 }}>Saved Stock Count Sessions</h3>
@@ -337,9 +350,13 @@ export function StockOperationsPage() {
                     </div>
                   </div>
                   {sc.status === "open" ? (
-                    <button className="btn btn-primary" onClick={() => handleReconcile(sc.id)}>
-                      <CheckCircle2 size={14} /> Reconcile Stock
-                    </button>
+                    canWriteStock ? (
+                      <button className="btn btn-primary" onClick={() => handleReconcile(sc.id)}>
+                        <CheckCircle2 size={14} /> Reconcile Stock
+                      </button>
+                    ) : (
+                      <span className="badge badge-neutral">Open</span>
+                    )
                   ) : (
                     <span className="badge badge-success">Reconciled</span>
                   )}
@@ -350,7 +367,7 @@ export function StockOperationsPage() {
         </div>
       )}
 
-      {tab === "history" && (
+      {activeTab === "history" && (
         <div style={{ display: "grid", gap: 16 }}>
           <div className="card" style={{ padding: 16, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
             <select

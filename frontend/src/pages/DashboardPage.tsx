@@ -71,7 +71,7 @@ export function DashboardPage() {
   const currency = activeStore.currency_code;
   const canWriteStock = hasPermission(activeStore, "product:write");
   const canWriteAccounting = hasPermission(activeStore, "accounting:write");
-  const canUseAiRestock = activeStore.role !== "cashier";
+  const canUseAiRestock = hasPermission(activeStore, "ai:propose");
 
   const isLoading = summaryQuery.isLoading || analyticsQuery.isLoading;
   const error = summaryQuery.error || analyticsQuery.error;
