@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsSecurityPage } from "./SettingsSecurityPage";
 
@@ -60,6 +60,7 @@ describe("SettingsSecurityPage store profile fields", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     cleanup();
   });
 
@@ -251,5 +252,85 @@ describe("SettingsSecurityPage store profile fields", () => {
 
     expect(await screen.findByText("PIN & App Lock preferences updated.")).toBeInTheDocument();
     expect(checkbox.checked).toBe(true);
+  });
+
+  it("shows confirmation and delays logout after password change, with Sign Out Now and unmount guard (L-04)", async () => {
+    vi.useFakeTimers();
+    mockApiFetch.mockResolvedValue(undefined);
+    mockLogout.mockResolvedValue(undefined);
+
+    const { unmount } = render(<SettingsSecurityPage />);
+
+    fireEvent.change(screen.getByPlaceholderText("Current Password"), {
+      target: { value: "OldPass123" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("New Password (8+ chars, upper, lower, digit)"), {
+      target: { value: "NewPass123" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Confirm New Password"), {
+      target: { value: "NewPass123" },
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Update Password/i }));
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText(/Password changed successfully/i)).toBeInTheDocument();
+    expect(mockLogout).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /Save Store Settings/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Update Profile/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Save PIN Settings/i })).toBeDisabled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+    expect(mockLogout).toHaveBeenCalledTimes(1);
+
+    unmount();
+
+    // Test Sign Out Now button and unmount guard
+    mockLogout.mockClear();
+    const { unmount: unmount2 } = render(<SettingsSecurityPage />);
+    fireEvent.change(screen.getByPlaceholderText("Current Password"), {
+      target: { value: "OldPass123" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("New Password (8+ chars, upper, lower, digit)"), {
+      target: { value: "NewPass123" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Confirm New Password"), {
+      target: { value: "NewPass123" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Update Password/i }));
+      await Promise.resolve();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Sign Out Now/i }));
+    expect(mockLogout).toHaveBeenCalledTimes(1);
+
+    // Unmounting after immediate sign-out should not double-call logout
+    unmount2();
+    expect(mockLogout).toHaveBeenCalledTimes(1);
+
+    // Unmounting while timer is still pending should still execute logout
+    mockLogout.mockClear();
+    const { unmount: unmount3 } = render(<SettingsSecurityPage />);
+    fireEvent.change(screen.getByPlaceholderText("Current Password"), {
+      target: { value: "OldPass123" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("New Password (8+ chars, upper, lower, digit)"), {
+      target: { value: "NewPass123" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Confirm New Password"), {
+      target: { value: "NewPass123" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Update Password/i }));
+      await Promise.resolve();
+    });
+    expect(mockLogout).not.toHaveBeenCalled();
+    unmount3();
+    expect(mockLogout).toHaveBeenCalledTimes(1);
   });
 });
