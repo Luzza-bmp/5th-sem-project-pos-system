@@ -83,6 +83,14 @@ function renderPartiesPage() {
 describe("PartiesPage permission gating (H-11)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockActiveStore = {
+      store_id: "store-1",
+      store_name: "Pasaley Mart",
+      currency_code: "NPR",
+      role: "owner",
+      theme_color: "#D81B60",
+      permissions: ["parties:read", "parties:write"],
+    };
     mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
       if (path === "/stores/store-1/parties" && !opts?.method) {
         return Promise.resolve(sampleParties);
@@ -231,8 +239,10 @@ describe("PartiesPage permission gating (H-11)", () => {
 
     const settleBtn = screen.getByRole("button", { name: /Mark Settled/i });
     fireEvent.click(settleBtn);
-    expect(settleBtn).toBeDisabled();
-    fireEvent.click(settleBtn);
+    const confirmBtn = screen.getByRole("button", { name: /Confirm Settle/i });
+    fireEvent.click(confirmBtn);
+    expect(confirmBtn).toBeDisabled();
+    fireEvent.click(confirmBtn);
 
     const patchCalls = mockApiFetch.mock.calls.filter(
       ([p, o]) => p === "/stores/store-2/parties/party-s2-1" && (o as RequestInit | undefined)?.method === "PATCH"
@@ -241,7 +251,61 @@ describe("PartiesPage permission gating (H-11)", () => {
 
     resolveSettle({ ...store2Parties[0], payable_balance: "0.00" });
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Mark Settled/i })).not.toBeDisabled();
+      expect(screen.queryByText("Confirm Settlement")).not.toBeInTheDocument();
     });
+  });
+
+  it("resets receivable/payable on tab switch and sends only the active balance field (M-13)", async () => {
+    renderPartiesPage();
+    await screen.findByText("Himalayan Distributors");
+
+    fireEvent.change(screen.getByPlaceholderText("Payable"), { target: { value: "500" } });
+    fireEvent.click(screen.getByRole("button", { name: /Customers/i }));
+
+    expect((screen.getByPlaceholderText("Receivable") as HTMLInputElement).value).toBe("0");
+    fireEvent.change(screen.getByPlaceholderText("Customer Name"), { target: { value: "New Customer" } });
+    fireEvent.change(screen.getByPlaceholderText("Receivable"), { target: { value: "250" } });
+    fireEvent.click(screen.getByRole("button", { name: /Add Customer/i }));
+
+    await waitFor(() => {
+      const postCall = mockApiFetch.mock.calls.find(
+        ([p, o]) => p === "/stores/store-1/parties" && (o as RequestInit | undefined)?.method === "POST"
+      );
+      expect(postCall).toBeDefined();
+      const body = JSON.parse((postCall![1] as RequestInit).body as string);
+      expect(body.party_type).toBe("customer");
+      expect(body.receivable_balance).toBe(250);
+      expect(body).not.toHaveProperty("payable_balance");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Suppliers/i }));
+    expect((screen.getByPlaceholderText("Payable") as HTMLInputElement).value).toBe("0");
+  });
+
+  it("hides Mark Settled on 0.00 balance and cancels settlement confirmation without PATCH (M-13)", async () => {
+    const partiesWithZero: Party[] = [
+      { ...sampleParties[0], id: "party-zero", name: "Settled Supplier", payable_balance: "0.00" },
+      sampleParties[0],
+    ];
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path === "/stores/store-1/parties" && !opts?.method) return Promise.resolve(partiesWithZero);
+      return Promise.resolve({});
+    });
+
+    renderPartiesPage();
+    await screen.findByText("Settled Supplier");
+
+    expect(screen.getByText("Settled")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /Mark Settled/i })).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Mark Settled/i }));
+    expect(screen.getByText("Confirm Settlement")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText("Confirm Settlement")).not.toBeInTheDocument();
+
+    const patchCalls = mockApiFetch.mock.calls.filter(
+      ([, o]) => (o as RequestInit | undefined)?.method === "PATCH"
+    );
+    expect(patchCalls).toHaveLength(0);
   });
 });

@@ -18,6 +18,11 @@ export function PartiesPage() {
   const [payable, setPayable] = useState("0");
   const [isCreating, setIsCreating] = useState(false);
   const [settlingId, setSettlingId] = useState<string | null>(null);
+  const [confirmSettle, setConfirmSettle] = useState<{
+    party: Party;
+    field: "receivable_balance" | "payable_balance";
+    amount: number;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const storeId = activeStore?.store_id;
@@ -34,6 +39,7 @@ export function PartiesPage() {
     setPayable("0");
     setIsCreating(false);
     setSettlingId(null);
+    setConfirmSettle(null);
     setError(null);
   }, [storeId]);
 
@@ -61,6 +67,13 @@ export function PartiesPage() {
   const totalReceivable = parties.reduce((s, p) => s + Number(p.receivable_balance), 0);
   const totalPayable = parties.reduce((s, p) => s + Number(p.payable_balance), 0);
 
+  const handleTabChange = (nextTab: "supplier" | "customer") => {
+    setTab(nextTab);
+    setReceivable("0");
+    setPayable("0");
+    setConfirmSettle(null);
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canWriteParties || isCreating) return;
@@ -68,17 +81,19 @@ export function PartiesPage() {
     setIsCreating(true);
     const targetStoreId = activeStore.store_id;
     try {
+      const payload = {
+        party_type: tab,
+        name,
+        phone: phone || null,
+        email: email || null,
+        opening_balance: Number(openingBalance) || 0,
+        ...(tab === "customer"
+          ? { receivable_balance: Number(receivable) || 0 }
+          : { payable_balance: Number(payable) || 0 }),
+      };
       await apiFetch(`/stores/${targetStoreId}/parties`, {
         method: "POST",
-        body: JSON.stringify({
-          party_type: tab,
-          name,
-          phone: phone || null,
-          email: email || null,
-          opening_balance: Number(openingBalance) || 0,
-          receivable_balance: Number(receivable) || 0,
-          payable_balance: Number(payable) || 0,
-        }),
+        body: JSON.stringify(payload),
       });
       void queryClient.invalidateQueries({ queryKey: ["summary", targetStoreId] });
       if (activeStoreIdRef.current !== targetStoreId) return;
@@ -118,6 +133,7 @@ export function PartiesPage() {
     } finally {
       if (activeStoreIdRef.current === targetStoreId) {
         setSettlingId(null);
+        setConfirmSettle(null);
       }
     }
   };
@@ -148,10 +164,10 @@ export function PartiesPage() {
       </div>
 
       <div className="tabs">
-        <button className={`tab-btn ${tab === "supplier" ? "active" : ""}`} onClick={() => setTab("supplier")}>
+        <button className={`tab-btn ${tab === "supplier" ? "active" : ""}`} onClick={() => handleTabChange("supplier")}>
           <Truck size={14} style={{ marginRight: 6, verticalAlign: "middle" }} /> Suppliers
         </button>
-        <button className={`tab-btn ${tab === "customer" ? "active" : ""}`} onClick={() => setTab("customer")}>
+        <button className={`tab-btn ${tab === "customer" ? "active" : ""}`} onClick={() => handleTabChange("customer")}>
           <UserCheck size={14} style={{ marginRight: 6, verticalAlign: "middle" }} /> Customers
         </button>
       </div>
@@ -212,37 +228,93 @@ export function PartiesPage() {
                 </td>
               </tr>
             ) : (
-              filtered.map((p) => (
-                <tr key={p.id}>
-                  <td style={{ fontWeight: 700 }}>{p.name}</td>
-                  <td style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                    {p.phone || "—"} {p.email ? `· ${p.email}` : ""}
-                  </td>
-                  <td>
-                    {activeStore.currency_code} {Number(p.opening_balance).toFixed(2)}
-                  </td>
-                  <td style={{ fontWeight: 700 }}>
-                    {activeStore.currency_code}{" "}
-                    {Number(tab === "customer" ? p.receivable_balance : p.payable_balance).toFixed(2)}
-                  </td>
-                  {canWriteParties && (
-                    <td>
-                      <button
-                        className="btn btn-secondary"
-                        style={{ padding: "5px 10px", fontSize: 12 }}
-                        disabled={settlingId !== null}
-                        onClick={() => settleBalance(p, tab === "customer" ? "receivable_balance" : "payable_balance")}
-                      >
-                        {settlingId === p.id ? "Settling..." : "Mark Settled"}
-                      </button>
+              filtered.map((p) => {
+                const activeField = tab === "customer" ? "receivable_balance" : "payable_balance";
+                const activeBalance = Number(tab === "customer" ? p.receivable_balance : p.payable_balance);
+                return (
+                  <tr key={p.id}>
+                    <td style={{ fontWeight: 700 }}>{p.name}</td>
+                    <td style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                      {p.phone || "—"} {p.email ? `· ${p.email}` : ""}
                     </td>
-                  )}
-                </tr>
-              ))
+                    <td>
+                      {activeStore.currency_code} {Number(p.opening_balance).toFixed(2)}
+                    </td>
+                    <td style={{ fontWeight: 700 }}>
+                      {activeStore.currency_code} {activeBalance.toFixed(2)}
+                    </td>
+                    {canWriteParties && (
+                      <td>
+                        {activeBalance <= 0 ? (
+                          <span className="badge badge-neutral">Settled</span>
+                        ) : (
+                          <button
+                            className="btn btn-secondary"
+                            style={{ padding: "5px 10px", fontSize: 12 }}
+                            disabled={settlingId !== null}
+                            onClick={() =>
+                              setConfirmSettle({
+                                party: p,
+                                field: activeField,
+                                amount: activeBalance,
+                              })
+                            }
+                          >
+                            {settlingId === p.id ? "Settling..." : "Mark Settled"}
+                          </button>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
       </div>
+
+      {confirmSettle && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (settlingId === null) setConfirmSettle(null);
+          }}
+        >
+          <div
+            className="modal-card"
+            style={{ maxWidth: 420, display: "grid", gap: 12 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 style={{ margin: 0 }}>Confirm Settlement</h3>
+            <div style={{ fontSize: 14, color: "var(--text-muted)" }}>
+              Mark <strong>{confirmSettle.party.name}</strong>&apos;s{" "}
+              {confirmSettle.field === "receivable_balance" ? "receivable" : "payable"} balance of{" "}
+              <strong>
+                {activeStore.currency_code} {confirmSettle.amount.toFixed(2)}
+              </strong>{" "}
+              as settled (0.00)?
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={settlingId !== null}
+                onClick={() => setConfirmSettle(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={settlingId !== null}
+                onClick={() => void settleBalance(confirmSettle.party, confirmSettle.field)}
+              >
+                {settlingId === confirmSettle.party.id ? "Settling..." : "Confirm Settle"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
