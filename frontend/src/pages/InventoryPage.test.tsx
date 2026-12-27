@@ -409,5 +409,51 @@ describe("InventoryPage", () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["summary", "store-2"] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["analytics", "store-2"] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["stock-movements", "store-2"] });
+    expect(screen.getByText("Imported: 2 created, 0 updated, 0 errors.")).toHaveClass("badge-success");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("displays row-level CSV import errors with warning styling on partial import and danger styling on total failure (M-11)", async () => {
+    let callCount = 0;
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/stores/store-1/products" && !options?.method) {
+        return Promise.resolve(sampleProducts);
+      }
+      if (path === "/stores/store-1/products/import-csv" && options?.method === "POST") {
+        callCount += 1;
+        if (callCount === 1) {
+          return Promise.resolve({
+            created: 1,
+            updated: 0,
+            errors: ["Row 2: invalid price", "Row 3: missing name"],
+          });
+        }
+        return Promise.resolve({
+          created: 0,
+          updated: 0,
+          errors: ["Row 2: invalid price"],
+        });
+      }
+      return Promise.resolve([]);
+    });
+
+    renderInventory();
+    await screen.findByText("E2E Coffee");
+
+    fireEvent.click(screen.getByRole("button", { name: /CSV Import/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Import CSV Products/i }));
+
+    const partialSummary = await screen.findByText("Imported: 1 created, 0 updated, 2 errors.");
+    expect(partialSummary).toHaveClass("badge-warning");
+    const partialAlert = screen.getByRole("alert");
+    expect(within(partialAlert).getByText("Row 2: invalid price")).toBeInTheDocument();
+    expect(within(partialAlert).getByText("Row 3: missing name")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Import CSV Products/i }));
+
+    const failedSummary = await screen.findByText("Imported: 0 created, 0 updated, 1 errors.");
+    expect(failedSummary).toHaveClass("badge-danger");
+    const failedAlert = screen.getByRole("alert");
+    expect(within(failedAlert).getByText("Row 2: invalid price")).toBeInTheDocument();
   });
 });

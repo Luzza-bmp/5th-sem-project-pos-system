@@ -73,7 +73,7 @@ export function InventoryPage() {
   const [downloadUrl, setDownloadUrl] = useState("");
 
   const [csvText, setCsvText] = useState(SAMPLE_CSV);
-  const [csvResult, setCsvResult] = useState<string | null>(null);
+  const [csvResult, setCsvResult] = useState<{ created: number; updated: number; errors: string[] } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -297,6 +297,7 @@ export function InventoryPage() {
   const handleCsvImport = async () => {
     if (isImportingCsv) return;
     setErrorMsg(null);
+    setSuccessMsg(null);
     setCsvResult(null);
     setIsImportingCsv(true);
     const targetStoreId = storeId;
@@ -310,7 +311,11 @@ export function InventoryPage() {
       );
       invalidateInventoryQueries(targetStoreId);
       if (activeStoreIdRef.current !== targetStoreId) return;
-      setCsvResult(`Imported: ${res.created} created, ${res.updated} updated, ${res.errors.length} errors.`);
+      setCsvResult({
+        created: res.created,
+        updated: res.updated,
+        errors: Array.isArray(res.errors) ? res.errors : [],
+      });
     } catch (err) {
       if (activeStoreIdRef.current !== targetStoreId) return;
       setErrorMsg((err as Error).message);
@@ -357,7 +362,46 @@ export function InventoryPage() {
 
       {errorMsg && <div className="badge badge-danger">{errorMsg}</div>}
       {successMsg && <div className="badge badge-success">{successMsg}</div>}
-      {csvResult && <div className="badge badge-success">{csvResult}</div>}
+      {csvResult && (
+        <div style={{ display: "grid", gap: 8 }}>
+          <div
+            className={`badge ${
+              csvResult.errors.length === 0
+                ? "badge-success"
+                : csvResult.created > 0 || csvResult.updated > 0
+                  ? "badge-warning"
+                  : "badge-danger"
+            }`}
+          >
+            {`Imported: ${csvResult.created} created, ${csvResult.updated} updated, ${csvResult.errors.length} errors.`}
+          </div>
+          {csvResult.errors.length > 0 && (
+            <div
+              role="alert"
+              style={{
+                padding: "10px 14px",
+                borderRadius: 8,
+                fontSize: 13,
+                maxHeight: 180,
+                overflowY: "auto",
+                background:
+                  csvResult.created > 0 || csvResult.updated > 0 ? "#fff3e0" : "var(--danger-soft)",
+                color: csvResult.created > 0 || csvResult.updated > 0 ? "#b45309" : "var(--danger)",
+                border: `1px solid ${
+                  csvResult.created > 0 || csvResult.updated > 0 ? "#f59e0b" : "var(--danger)"
+                }`,
+              }}
+            >
+              <div style={{ fontWeight: 700, marginBottom: 4 }}>Import errors:</div>
+              <ul style={{ margin: 0, paddingLeft: 18 }}>
+                {csvResult.errors.map((err, idx) => (
+                  <li key={`${idx}-${err}`}>{err}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
 
       {tab === "catalog" && (
         <>
