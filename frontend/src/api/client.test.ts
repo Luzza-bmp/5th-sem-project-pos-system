@@ -26,7 +26,8 @@ describe("hasPermission", () => {
     expect(hasPermission(null, "pos:checkout")).toBe(false);
   });
 
-  it("always returns true for owner role", () => {
+  it("always returns true for owner role even when permissions are omitted or empty", () => {
+    expect(hasPermission(makeStore({ role: "owner" }), "staff:manage")).toBe(true);
     expect(hasPermission(makeStore({ role: "owner", permissions: [] }), "staff:manage")).toBe(true);
   });
 
@@ -36,9 +37,11 @@ describe("hasPermission", () => {
     expect(hasPermission(cashier, "accounting:write")).toBe(false);
   });
 
-  it("defaults to true when permissions array is omitted or empty for non-owner", () => {
-    expect(hasPermission(makeStore({ role: "manager" }), "product:write")).toBe(true);
-    expect(hasPermission(makeStore({ role: "manager", permissions: [] }), "product:write")).toBe(true);
+  it("fails closed when permissions array is omitted or empty for non-owner", () => {
+    expect(hasPermission(makeStore({ role: "manager" }), "product:write")).toBe(false);
+    expect(hasPermission(makeStore({ role: "manager", permissions: [] }), "product:write")).toBe(false);
+    expect(hasPermission(makeStore({ role: "cashier" }), "product:read")).toBe(false);
+    expect(hasPermission(makeStore({ role: "cashier", permissions: [] }), "product:read")).toBe(false);
   });
 });
 

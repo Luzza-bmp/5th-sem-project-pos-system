@@ -279,10 +279,7 @@ export interface NotificationPreferences {
 export function hasPermission(store: StoreSummary | null, perm: string): boolean {
   if (!store) return false;
   if (store.role === "owner") return true;
-  if (store.permissions && store.permissions.length > 0) {
-    return store.permissions.includes(perm);
-  }
-  return true;
+  return Array.isArray(store.permissions) && store.permissions.includes(perm);
 }
 
 const LEGACY_TOKEN_KEY = "pasaley_token";
