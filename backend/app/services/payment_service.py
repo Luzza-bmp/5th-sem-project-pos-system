@@ -1,4 +1,4 @@
-"""Server-side payment initiation and verification (eSewa & Khalti test mode + cash)."""
+"""Server-side payment initiation and verification (Khalti test mode + cash)."""
 
 import json
 import uuid
@@ -72,7 +72,7 @@ def initiate_payment(
 
 
 def _verify_with_provider(payment: Payment, req: PaymentVerifyRequest) -> tuple[bool, str]:
-    """Verify transaction status with eSewa/Khalti test API or deterministic sandbox."""
+    """Verify transaction status with Khalti test API or deterministic sandbox."""
     settings = get_settings()
 
     if payment.provider == "cash":
@@ -97,7 +97,7 @@ def _verify_with_provider(payment: Payment, req: PaymentVerifyRequest) -> tuple[
             }
         )
 
-    # Live eSewa / Khalti sandbox HTTP verification when real test keys & token are supplied
+    # Live Khalti sandbox HTTP verification when real test key & token are supplied
     if (
         payment.provider == "khalti_test"
         and settings.khalti_secret_key
@@ -116,27 +116,6 @@ def _verify_with_provider(payment: Payment, req: PaymentVerifyRequest) -> tuple[
             return ok, json.dumps(data)
         except httpx.TimeoutException as exc:
             raise HTTPException(status_code=504, detail="Khalti verification timed out") from exc
-
-    if (
-        payment.provider == "esewa_test"
-        and req.provider_token
-        and not settings.payment_allow_sandbox_simulation
-    ):
-        try:
-            resp = httpx.get(
-                settings.esewa_verify_url,
-                params={
-                    "product_code": settings.esewa_product_code,
-                    "total_amount": str(payment.amount),
-                    "transaction_uuid": payment.provider_ref,
-                },
-                timeout=8.0,
-            )
-            data = resp.json()
-            ok = resp.status_code == 200 and data.get("status") == "COMPLETE"
-            return ok, json.dumps(data)
-        except httpx.TimeoutException as exc:
-            raise HTTPException(status_code=504, detail="eSewa verification timed out") from exc
 
     # Deterministic test-sandbox verification for local/academic prototype
     return True, json.dumps(
@@ -174,6 +153,12 @@ def verify_payment(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Payment has already failed; initiate a new payment attempt",
+        )
+
+    if payment.provider not in ("khalti_test", "cash"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported payment provider: {payment.provider}",
         )
 
     now = datetime.now(timezone.utc)

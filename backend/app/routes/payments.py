@@ -12,7 +12,7 @@ from app.schemas.pos import (
 )
 from app.services.payment_service import initiate_payment, verify_payment
 
-router = APIRouter(prefix="/stores/{store_id}/payments", tags=["Payments (eSewa / Khalti Test)"])
+router = APIRouter(prefix="/stores/{store_id}/payments", tags=["Payments (Khalti Test / Cash)"])
 
 
 class PaymentVerifyResponse(BaseModel):

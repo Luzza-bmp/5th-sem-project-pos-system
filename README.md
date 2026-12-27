@@ -2,7 +2,7 @@
 
 <img src="https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white" /> <img src="https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black" /> <img src="https://img.shields.io/badge/TypeScript-5.6-3178C6?style=flat-square&logo=typescript&logoColor=white" /> <img src="https://img.shields.io/badge/PostgreSQL%20%2F%20SQLite-ready-blue?style=flat-square" /> <img src="https://img.shields.io/badge/tests-79%20passing-brightgreen?style=flat-square" />
 
-> **5th Semester Project** — Multi-tenant Point-of-Sale (POS) system with store isolation, PostgreSQL Row-Level Security (RLS), eSewa/Khalti QR payment verification, Groq AI–assisted inventory restocking, and full cross-platform local setup for **Windows, macOS, and Linux**.  
+> **5th Semester Project** — Multi-tenant Point-of-Sale (POS) system with store isolation, PostgreSQL Row-Level Security (RLS), Khalti QR & Cash payment verification, Groq AI–assisted inventory restocking, and full cross-platform local setup for **Windows, macOS, and Linux**.  
 > **Branch:** `Dhunju` · **Database Guide:** [database_setup.md](database_setup.md)
 
 ---
@@ -61,7 +61,7 @@ Pasaley provides a centralized cloud POS platform built around three core princi
 | Product & inventory management (edit modal gated by `product:write`, archive/restore lifecycle, conditional permanent delete with `409 Conflict` guard, variants, CSV import) + physical stock counts | ✅ |
 | Enriched stock movement history API & Stock Operations UI tab + activity audit ledgers | ✅ |
 | POS checkout with server-side totals, store/per-cart tax calculation (exclusive & inclusive modes), tax-aware receipts & reports, analytics cache invalidation, manager/owner-only price overrides & custom items, order history, voids & returns | ✅ |
-| eSewa & Khalti test-mode QR payments + Cash payments | ✅ |
+| Khalti test-mode QR payments + Cash payments | ✅ |
 | Server-side payment verification (amount check, expiry, duplicate-callback guard) | ✅ |
 | Atomic stock deduction & idempotent invoice finalization | ✅ |
 | Groq AI + RapidFuzz restock parser & human-in-the-loop approval | ✅ |
@@ -108,7 +108,7 @@ Pasaley provides a centralized cloud POS platform built around three core princi
 │  └─────────────┘  └──────────────────┘  └──────────────────────┘  │
 │  ┌─────────────┐  ┌──────────────────┐  ┌──────────────────────┐  │
 │  │  SQLAlchemy │  │  Payment Service │  │  Groq + RapidFuzz    │  │
-│  │  ORM        │  │  (eSewa/Khalti)  │  │  AI Restock          │  │
+│  │  ORM        │  │  (Khalti / Cash) │  │  AI Restock          │  │
 │  └──────┬──────┘  └──────────────────┘  └──────────────────────┘  │
 └─────────┼──────────────────────────────────────────────────────────┘
           │
@@ -287,7 +287,7 @@ The core schema contains **11 foundational tables** plus extended operational ta
 | `products` | Store-scoped product catalog, pricing, variants & stock quantities |
 | `invoices` | POS sales & purchase orders, totals, discounts, `tax_rate`, `tax_amount`, `is_tax_inclusive` & status |
 | `items` | Individual invoice line items |
-| `payments` | eSewa, Khalti & cash payment records |
+| `payments` | Khalti & cash payment records |
 | `stock_movements` | Inventory audit ledger |
 | `restock_batches` | AI restocking batch headers |
 | `restock_lines` | Individual items in restocking batches |
@@ -411,7 +411,7 @@ Full interactive Swagger UI docs are available at **http://localhost:8000/docs**
 | Stores & Staff | `/api/v1/stores` | Create/list/update stores, list/update/remove members, create & accept invites |
 | Products & Stock | `/api/v1/stores/{id}/products` | List/create/update/archive/restore/delete products, manual stock adjustments, enriched stock movement history |
 | POS Invoices | `/api/v1/stores/{id}/invoices` | Create/list/get/update/finalize/void/return invoices with store/per-cart tax & inclusive mode |
-| Payments | `/api/v1/stores/{id}/payments` | Initiate & server-verify eSewa, Khalti, and cash payments |
+| Payments | `/api/v1/stores/{id}/payments` | Initiate & server-verify Khalti and cash payments |
 | AI Restock & Assistant | `/api/v1/stores/{id}/restock`, `/ai` | Propose restock batches, resolve unmatched lines, approve/reject, AI Q&A & extraction |
 | Reports | `/api/v1/stores/{id}/reports` | Tax-aware store KPI summary & daily analytics |
 | Parties | `/api/v1/stores/{id}/parties` | Manage customers, suppliers & balances |
@@ -453,7 +453,7 @@ POST /api/v1/stores/{id}/invoices   ← Server validates stock & computes totals
 POST /api/v1/stores/{id}/payments/initiate  ← Generates provider_ref + QR payload
          │
          ▼
-QR code shown in-browser  ← Customer scans with eSewa / Khalti app
+QR code shown in-browser  ← Customer scans with Khalti app
          │
          ▼
 POST /api/v1/stores/{id}/payments/verify    ← Server checks:
@@ -510,8 +510,6 @@ Configure these in `backend/.env` (see `.env.example` for the starter template):
 | `REFRESH_TOKEN_EXPIRE_DAYS` | `7` | Refresh token lifetime (days) |
 | `GROQ_API_KEY` | *(empty)* | Groq API key for AI restock & assistant (falls back to regex if unset) |
 | `GROQ_MODEL` | `llama-3.3-70b-versatile` | Groq model name |
-| `ESEWA_PRODUCT_CODE` | `EPAYTEST` | eSewa test merchant code |
-| `ESEWA_SECRET_KEY` | *(eSewa test key)* | eSewa sandbox secret |
 | `KHALTI_SECRET_KEY` | *(empty)* | Khalti test secret key |
 | `PAYMENT_ALLOW_SANDBOX_SIMULATION` | `true` | Enables demo payment verification without live provider calls |
 

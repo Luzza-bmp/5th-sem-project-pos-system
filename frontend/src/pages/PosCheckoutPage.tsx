@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Minus, Plus, Printer, QrCode, Search, ShoppingCart, Trash2, X } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useState } from "react";
-import { apiFetch, Invoice, monogramColors, Payment, Product } from "../api/client";
+import { apiFetch, Invoice, monogramColors, Payment, PaymentProvider, Product } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { safeImageUrl } from "../utils/url";
 
@@ -118,7 +118,7 @@ export function PosCheckoutPage() {
   const [sessions, setSessions] = useState<DraftSession[]>([makeEmptySession(1)]);
   const [activeSessionId, setActiveSessionId] = useState<string>("");
   const [search, setSearch] = useState("");
-  const [provider, setProvider] = useState<"esewa_test" | "khalti_test" | "cash">("cash");
+  const [provider, setProvider] = useState<PaymentProvider>("cash");
   const [activePayment, setActivePayment] = useState<{ payment: Payment; invoice: Invoice } | null>(null);
   const [paidReceipt, setPaidReceipt] = useState<Invoice | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -202,7 +202,7 @@ export function PosCheckoutPage() {
           discount: discountVal.toFixed(2),
           tax_rate: parsedTaxOverride !== null ? parsedTaxOverride.toFixed(2) : undefined,
           order_type: activeSession.orderType,
-          payment_method: provider === "cash" ? "cash" : provider === "esewa_test" ? "esewa" : "khalti",
+          payment_method: provider === "cash" ? "cash" : "khalti",
           items: activeSession.cart.map((c) => ({
             product_id: c.product.id,
             qty: c.qty,
@@ -745,10 +745,9 @@ export function PosCheckoutPage() {
               <select
                 className="select"
                 value={provider}
-                onChange={(e) => setProvider(e.target.value as "esewa_test" | "khalti_test" | "cash")}
+                onChange={(e) => setProvider(e.target.value as PaymentProvider)}
               >
                 <option value="cash">Cash</option>
-                <option value="esewa_test">eSewa QR</option>
                 <option value="khalti_test">Khalti QR</option>
               </select>
             </div>

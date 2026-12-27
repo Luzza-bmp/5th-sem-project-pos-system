@@ -27,9 +27,6 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     groq_model: str = "llama-3.3-70b-versatile"
 
-    esewa_product_code: str = "EPAYTEST"
-    esewa_secret_key: str = "8gBm/:&EnhH.1/q"
-    esewa_verify_url: str = "https://rc.esewa.com.np/api/epay/transaction/status/"
     khalti_secret_key: str = ""
     khalti_verify_url: str = "https://a.khalti.com/api/v2/epayment/lookup/"
     payment_allow_sandbox_simulation: bool = True

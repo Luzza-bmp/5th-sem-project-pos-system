@@ -254,16 +254,18 @@ class InvoiceCreateRequest(BaseModel):
     discount: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=12, decimal_places=2)
     tax_rate: Decimal | None = Field(default=None, ge=0, le=100, max_digits=5, decimal_places=2)
     order_type: Literal["sale", "purchase"] = "sale"
-    payment_method: str = Field(default="cash", max_length=30)
+    payment_method: Literal["cash", "khalti"] = "cash"
     party_id: uuid.UUID | None = None
     notes: str | None = Field(default=None, max_length=500)
     items: list[InvoiceItemInput] = Field(default_factory=list)
     custom_items: list[CustomItemInput] = Field(default_factory=list)
 
-    @field_validator("payment_method")
+    @field_validator("payment_method", mode="before")
     @classmethod
-    def validate_payment_method(cls, value: str) -> str:
-        return require_non_blank(value, min_length=1, field_label="payment_method")
+    def validate_payment_method(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
 
 
 class InvoiceUpdateRequest(BaseModel):
@@ -338,7 +340,7 @@ class InvoiceOut(BaseModel):
 
 class PaymentInitiateRequest(BaseModel):
     invoice_id: uuid.UUID
-    provider: Literal["esewa_test", "khalti_test", "cash"]
+    provider: Literal["khalti_test", "cash"]
 
 
 class PaymentVerifyRequest(BaseModel):

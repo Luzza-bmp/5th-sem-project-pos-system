@@ -1,4 +1,6 @@
+import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 from app.models.payment import Payment
 
@@ -29,7 +31,7 @@ def test_payment_verification_failures_expiry_timeout_and_duplicate(client, db_s
     # 1. Amount mismatch
     p1 = client.post(
         f"/api/v1/stores/{store['id']}/payments/initiate",
-        json={"invoice_id": invoice["id"], "provider": "esewa_test"},
+        json={"invoice_id": invoice["id"], "provider": "khalti_test"},
         headers=headers,
     ).json()
     mismatch = client.post(
@@ -62,7 +64,7 @@ def test_payment_verification_failures_expiry_timeout_and_duplicate(client, db_s
     # 3. Expired payment
     p3 = client.post(
         f"/api/v1/stores/{store['id']}/payments/initiate",
-        json={"invoice_id": invoice["id"], "provider": "esewa_test"},
+        json={"invoice_id": invoice["id"], "provider": "khalti_test"},
         headers=headers,
     ).json()
     db_payment = db_session.query(Payment).filter(Payment.provider_ref == p3["provider_ref"]).one()
@@ -128,8 +130,8 @@ def test_zero_total_invoice_can_be_verified_and_finalized(client):
     )
     assert mismatch.status_code == 400
 
-    # 100% discounted (0.00) invoice works with cash and eSewa
-    for provider in ("cash", "esewa_test"):
+    # 100% discounted (0.00) invoice works with cash and Khalti
+    for provider in ("cash", "khalti_test"):
         zero_inv = client.post(
             f"/api/v1/stores/{store['id']}/invoices",
             json={"items": [{"product_id": product["id"], "qty": 1}], "discount": "50.00"},
@@ -170,7 +172,7 @@ def test_cash_initiate_has_no_qr_and_cancelled_invoice_cannot_be_verified(client
 
     qr_pay = client.post(
         f"/api/v1/stores/{store['id']}/payments/initiate",
-        json={"invoice_id": invoice["id"], "provider": "esewa_test"},
+        json={"invoice_id": invoice["id"], "provider": "khalti_test"},
         headers=headers,
     ).json()
     assert qr_pay["qr_payload"] is not None
@@ -188,3 +190,59 @@ def test_cash_initiate_has_no_qr_and_cancelled_invoice_cannot_be_verified(client
 
     db_payment = db_session.query(Payment).filter(Payment.provider_ref == qr_pay["provider_ref"]).one()
     assert db_payment.status != "verified"
+
+
+def test_unsupported_payment_provider_and_method_rejected(client, db_session):
+    headers, store, invoice = _setup_invoice(client)
+
+    for bad_method in ("unsupported_method", "   "):
+        bad_invoice = client.post(
+            f"/api/v1/stores/{store['id']}/invoices",
+            json={"payment_method": bad_method, "items": []},
+            headers=headers,
+        )
+        assert bad_invoice.status_code == 422
+
+    normalized_khalti = client.post(
+        f"/api/v1/stores/{store['id']}/invoices",
+        json={
+            "payment_method": "  KHALTI ",
+            "custom_items": [{"name": "Bag", "qty": 1, "unit_price": "10.00"}],
+        },
+        headers=headers,
+    )
+    assert normalized_khalti.status_code == 201
+    assert normalized_khalti.json()["payment_method"] == "khalti"
+
+    bad_init = client.post(
+        f"/api/v1/stores/{store['id']}/payments/initiate",
+        json={"invoice_id": invoice["id"], "provider": "unsupported_provider"},
+        headers=headers,
+    )
+    assert bad_init.status_code == 422
+
+    legacy_payment = Payment(
+        store_id=uuid.UUID(store["id"]),
+        invoice_id=uuid.UUID(invoice["id"]),
+        provider="unsupported_provider",
+        provider_ref="LEGACY-REF-1",
+        amount=Decimal("120.00"),
+        status="initiated",
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
+    )
+    db_session.add(legacy_payment)
+    db_session.commit()
+
+    bad_verify = client.post(
+        f"/api/v1/stores/{store['id']}/payments/verify",
+        json={"provider_ref": "LEGACY-REF-1", "paid_amount": "120.00"},
+        headers=headers,
+    )
+    assert bad_verify.status_code == 400
+    assert "Unsupported payment provider" in bad_verify.json()["detail"]
+
+    db_session.refresh(legacy_payment)
+    assert legacy_payment.status != "verified"
+    inv_res = client.get(f"/api/v1/stores/{store['id']}/invoices/{invoice['id']}", headers=headers)
+    assert inv_res.status_code == 200
+    assert inv_res.json()["status"] == "draft"

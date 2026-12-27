@@ -40,7 +40,7 @@ const sampleInvoices = [
     customer_name: "Walk-in",
     status: "paid",
     order_type: "sale",
-    payment_method: "esewa_test",
+    payment_method: "khalti_test",
     discount: "0.00",
     subtotal: "120.00",
     tax_rate: "0.00",
@@ -96,7 +96,7 @@ describe("OrdersHistoryPage safety, wrapping, and modal errors", () => {
 
     const billCell = await screen.findByText("INV-00001");
     expect(billCell).toHaveStyle({ whiteSpace: "nowrap" });
-    expect(screen.getByText("ESEWA_TEST")).toHaveStyle({ whiteSpace: "nowrap" });
+    expect(screen.getByText("KHALTI_TEST")).toHaveStyle({ whiteSpace: "nowrap" });
 
     fireEvent.click(screen.getByTitle("View / Print Receipt"));
     expect(await screen.findByText(/Receipt #INV-00001/)).toBeInTheDocument();

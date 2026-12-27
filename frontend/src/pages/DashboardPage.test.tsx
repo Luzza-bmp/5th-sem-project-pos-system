@@ -93,7 +93,7 @@ describe("DashboardPage", () => {
           },
           payment_breakdown: [
             { method: "cash", amount: 1200 },
-            { method: "esewa", amount: 650 },
+            { method: "khalti", amount: 650 },
           ],
           low_stock_items: [
             { id: "p-1", name: "Mustard Oil", stock_qty: 0, low_stock_threshold: 5 },
@@ -106,7 +106,7 @@ describe("DashboardPage", () => {
               order_type: "sale",
               customer_name: "Sita",
               status: "paid",
-              payment_method: "esewa",
+              payment_method: "khalti",
               total: 650,
               created_at: "2026-12-15T10:00:00Z",
             },

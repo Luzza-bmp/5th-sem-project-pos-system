@@ -68,7 +68,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title=settings.app_name,
     version="1.0.0",
-    description="Multi-tenant cloud POS system with eSewa/Khalti payment verification and Groq AI restocking.",
+    description="Multi-tenant cloud POS system with Khalti & Cash payment verification and Groq AI restocking.",
     lifespan=lifespan,
 )
 

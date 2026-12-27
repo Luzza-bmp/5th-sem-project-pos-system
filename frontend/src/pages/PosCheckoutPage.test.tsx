@@ -226,11 +226,11 @@ describe("PosCheckoutPage tax calculation", () => {
           id: "pay-qr-1",
           store_id: "store-1",
           invoice_id: "inv-qr-1",
-          provider: "esewa_test",
-          provider_ref: "ESEWA-123",
+          provider: "khalti_test",
+          provider_ref: "KHALTI-123",
           amount: "100.00",
           status: "initiated",
-          qr_payload: '{"provider":"esewa_test"}',
+          qr_payload: '{"provider":"khalti_test"}',
           expires_at: "2026-12-01T00:15:00Z",
           verified_at: null,
           created_at: "2026-12-01T00:00:00Z",
@@ -244,7 +244,9 @@ describe("PosCheckoutPage tax calculation", () => {
 
     renderPage();
     fireEvent.click(await screen.findByText("Organic Tea"));
-    fireEvent.change(screen.getByDisplayValue("Cash"), { target: { value: "esewa_test" } });
+    const paymentSelect = screen.getByDisplayValue("Cash") as HTMLSelectElement;
+    expect(Array.from(paymentSelect.options).map((o) => o.value)).toEqual(["cash", "khalti_test"]);
+    fireEvent.change(paymentSelect, { target: { value: "khalti_test" } });
     fireEvent.click(screen.getByRole("button", { name: /Checkout & Pay/i }));
 
     await screen.findByText("Verify Payment");

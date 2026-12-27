@@ -819,7 +819,7 @@ def test_orders_manage_permission_and_cashier_cancel_draft(client):
     ).json()
     init_pay = client.post(
         f"/api/v1/stores/{store_id}/payments/initiate",
-        json={"invoice_id": cashier_draft["id"], "provider": "esewa_test"},
+        json={"invoice_id": cashier_draft["id"], "provider": "khalti_test"},
         headers={"Authorization": f"Bearer {cashier_token}"},
     )
     assert init_pay.status_code == 201

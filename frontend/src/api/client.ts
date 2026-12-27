@@ -84,11 +84,13 @@ export interface InvoiceItem {
   line_total: string;
 }
 
+export type PaymentProvider = "khalti_test" | "cash";
+
 export interface Payment {
   id: string;
   store_id: string;
   invoice_id: string;
-  provider: "esewa_test" | "khalti_test" | "cash";
+  provider: PaymentProvider | (string & {});
   provider_ref: string;
   amount: string;
   status: "initiated" | "verified" | "failed" | "expired";
