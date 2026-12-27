@@ -1,15 +1,34 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus, Truck, UserCheck } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { apiFetch, hasPermission, Party } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
 export function PartiesPage() {
   const { activeStore } = useAuth();
   const queryClient = useQueryClient();
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const urlTab = searchParams.get("tab");
+  const urlSearch = searchParams.get("q") ?? "";
   const loadSeqRef = useRef(0);
   const [parties, setParties] = useState<Party[]>([]);
-  const [tab, setTab] = useState<"supplier" | "customer">("supplier");
+  const [tab, setTab] = useState<"supplier" | "customer">(urlTab === "customer" ? "customer" : "supplier");
+  const [searchQuery, setSearchQuery] = useState(urlSearch);
+
+  useEffect(() => {
+    if (urlTab === "supplier" || urlTab === "customer") {
+      setTab(urlTab);
+      setReceivable("0");
+      setPayable("0");
+      setConfirmSettle(null);
+    }
+  }, [urlTab, location.key]);
+
+  useEffect(() => {
+    setSearchQuery(urlSearch);
+  }, [urlSearch, location.key]);
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
@@ -63,7 +82,17 @@ export function PartiesPage() {
   if (!activeStore) return null;
 
   const canWriteParties = hasPermission(activeStore, "parties:write");
-  const filtered = parties.filter((p) => p.party_type === tab);
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filtered = parties.filter((p) => {
+    if (p.party_type !== tab) return false;
+    if (normalizedQuery) {
+      const matchesName = p.name.toLowerCase().includes(normalizedQuery);
+      const matchesPhone = (p.phone ?? "").toLowerCase().includes(normalizedQuery);
+      const matchesEmail = (p.email ?? "").toLowerCase().includes(normalizedQuery);
+      if (!matchesName && !matchesPhone && !matchesEmail) return false;
+    }
+    return true;
+  });
   const totalReceivable = parties.reduce((s, p) => s + Number(p.receivable_balance), 0);
   const totalPayable = parties.reduce((s, p) => s + Number(p.payable_balance), 0);
 
@@ -147,7 +176,7 @@ export function PartiesPage() {
             Manage supplier profiles, opening balances, customer receivables, and supplier payables.
           </div>
         </div>
-        <div style={{ display: "flex", gap: 10 }}>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
           <div className="card" style={{ padding: "10px 16px" }}>
             <div style={{ fontSize: 11, color: "var(--text-muted)" }}>Customer Receivables</div>
             <div style={{ fontWeight: 800, color: "var(--success)" }}>
@@ -163,13 +192,23 @@ export function PartiesPage() {
         </div>
       </div>
 
-      <div className="tabs">
-        <button className={`tab-btn ${tab === "supplier" ? "active" : ""}`} onClick={() => handleTabChange("supplier")}>
-          <Truck size={14} style={{ marginRight: 6, verticalAlign: "middle" }} /> Suppliers
-        </button>
-        <button className={`tab-btn ${tab === "customer" ? "active" : ""}`} onClick={() => handleTabChange("customer")}>
-          <UserCheck size={14} style={{ marginRight: 6, verticalAlign: "middle" }} /> Customers
-        </button>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+        <div className="tabs" style={{ marginBottom: 0 }}>
+          <button className={`tab-btn ${tab === "supplier" ? "active" : ""}`} onClick={() => handleTabChange("supplier")}>
+            <Truck size={14} style={{ marginRight: 6, verticalAlign: "middle" }} /> Suppliers
+          </button>
+          <button className={`tab-btn ${tab === "customer" ? "active" : ""}`} onClick={() => handleTabChange("customer")}>
+            <UserCheck size={14} style={{ marginRight: 6, verticalAlign: "middle" }} /> Customers
+          </button>
+        </div>
+        <input
+          className="input"
+          style={{ maxWidth: 320, flex: "1 1 200px" }}
+          placeholder="Search name, phone, email..."
+          aria-label="Search parties"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+        />
       </div>
 
       {error && <div className="badge badge-danger">{error}</div>}

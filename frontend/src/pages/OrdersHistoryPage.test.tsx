@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OrdersHistoryPage } from "./OrdersHistoryPage";
 
@@ -64,23 +65,27 @@ const sampleInvoices = [
   },
 ];
 
-function renderOrdersPage() {
+function renderOrdersPage(initialEntries: string[] = ["/orders"]) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const utils = render(
-    <QueryClientProvider client={queryClient}>
-      <OrdersHistoryPage />
-    </QueryClientProvider>
+    <MemoryRouter initialEntries={initialEntries}>
+      <QueryClientProvider client={queryClient}>
+        <OrdersHistoryPage />
+      </QueryClientProvider>
+    </MemoryRouter>
   );
   return {
     ...utils,
     queryClient,
     rerenderPage: () =>
       utils.rerender(
-        <QueryClientProvider client={queryClient}>
-          <OrdersHistoryPage />
-        </QueryClientProvider>
+        <MemoryRouter initialEntries={initialEntries}>
+          <QueryClientProvider client={queryClient}>
+            <OrdersHistoryPage />
+          </QueryClientProvider>
+        </MemoryRouter>
       ),
   };
 }
@@ -287,5 +292,30 @@ describe("OrdersHistoryPage safety, wrapping, and modal errors", () => {
     await waitFor(() => {
       expect(screen.queryByText(/Return Order INV-S2-001/)).not.toBeInTheDocument();
     });
+  });
+
+  it("prefills search from ?q= URL parameter and filters orders by bill # or customer (L-04)", async () => {
+    const secondInvoice = {
+      ...sampleInvoices[0],
+      id: "inv-2",
+      invoice_number: "INV-00099",
+      customer_name: "Sita Devi",
+    };
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.startsWith("/stores/store-1/invoices")) {
+        return Promise.resolve([sampleInvoices[0], secondInvoice]);
+      }
+      return Promise.resolve([]);
+    });
+
+    renderOrdersPage(["/orders?q=INV-00099"]);
+
+    await screen.findByText("INV-00099");
+    expect(screen.queryByText("INV-00001")).not.toBeInTheDocument();
+    expect((screen.getByLabelText("Search orders") as HTMLInputElement).value).toBe("INV-00099");
+
+    fireEvent.change(screen.getByLabelText("Search orders"), { target: { value: "Walk-in" } });
+    expect(screen.getByText("INV-00001")).toBeInTheDocument();
+    expect(screen.queryByText("INV-00099")).not.toBeInTheDocument();
   });
 });

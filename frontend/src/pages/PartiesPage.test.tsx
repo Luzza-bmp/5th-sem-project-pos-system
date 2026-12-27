@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Party, StoreSummary } from "../api/client";
 import { PartiesPage } from "./PartiesPage";
@@ -59,23 +60,27 @@ const sampleParties: Party[] = [
   },
 ];
 
-function renderPartiesPage() {
+function renderPartiesPage(initialEntries: string[] = ["/parties"]) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const utils = render(
-    <QueryClientProvider client={queryClient}>
-      <PartiesPage />
-    </QueryClientProvider>
+    <MemoryRouter initialEntries={initialEntries}>
+      <QueryClientProvider client={queryClient}>
+        <PartiesPage />
+      </QueryClientProvider>
+    </MemoryRouter>
   );
   return {
     ...utils,
     queryClient,
     rerenderPage: () =>
       utils.rerender(
-        <QueryClientProvider client={queryClient}>
-          <PartiesPage />
-        </QueryClientProvider>
+        <MemoryRouter initialEntries={initialEntries}>
+          <QueryClientProvider client={queryClient}>
+            <PartiesPage />
+          </QueryClientProvider>
+        </MemoryRouter>
       ),
   };
 }
@@ -307,5 +312,31 @@ describe("PartiesPage permission gating (H-11)", () => {
       ([, o]) => (o as RequestInit | undefined)?.method === "PATCH"
     );
     expect(patchCalls).toHaveLength(0);
+  });
+
+  it("syncs tab and search filter from ?tab=customer&q= URL params (L-04)", async () => {
+    const extraCustomer: Party = {
+      ...sampleParties[1],
+      id: "party-3",
+      name: "Bina Store",
+      phone: "9822222222",
+    };
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path === "/stores/store-1/parties" && !opts?.method) {
+        return Promise.resolve([...sampleParties, extraCustomer]);
+      }
+      return Promise.resolve({});
+    });
+
+    renderPartiesPage(["/parties?tab=customer&q=Asha"]);
+
+    await screen.findByText("Asha Kirana");
+    expect(screen.queryByText("Bina Store")).not.toBeInTheDocument();
+    expect(screen.queryByText("Himalayan Distributors")).not.toBeInTheDocument();
+    expect((screen.getByLabelText("Search parties") as HTMLInputElement).value).toBe("Asha");
+
+    fireEvent.change(screen.getByLabelText("Search parties"), { target: { value: "9822" } });
+    expect(screen.getByText("Bina Store")).toBeInTheDocument();
+    expect(screen.queryByText("Asha Kirana")).not.toBeInTheDocument();
   });
 });

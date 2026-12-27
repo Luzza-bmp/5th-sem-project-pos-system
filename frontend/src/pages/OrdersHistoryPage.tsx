@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Ban, Edit3, Printer, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { apiFetch, hasPermission, Invoice } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
@@ -34,10 +35,18 @@ function parseCustomItems(raw: string | null | undefined): ParsedCustomItem[] {
 export function OrdersHistoryPage() {
   const { activeStore } = useAuth();
   const queryClient = useQueryClient();
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const urlSearch = searchParams.get("q") ?? "";
   const loadSeqRef = useRef(0);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [searchQuery, setSearchQuery] = useState(urlSearch);
   const [filterStatus, setFilterStatus] = useState<string>("all");
   const [filterType, setFilterType] = useState<string>("all");
+
+  useEffect(() => {
+    setSearchQuery(urlSearch);
+  }, [urlSearch, location.key]);
   const [editing, setEditing] = useState<Invoice | null>(null);
   const [editCustomer, setEditCustomer] = useState("");
   const [editDiscount, setEditDiscount] = useState("0");
@@ -104,9 +113,15 @@ export function OrdersHistoryPage() {
 
   const canManageOrders = hasPermission(activeStore, "orders:manage");
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
   const filtered = invoices.filter((inv) => {
     if (filterStatus !== "all" && inv.status !== filterStatus) return false;
     if (filterType !== "all" && (inv.order_type || "sale") !== filterType) return false;
+    if (normalizedQuery) {
+      const matchesBill = inv.invoice_number.toLowerCase().includes(normalizedQuery);
+      const matchesCustomer = (inv.customer_name || "").toLowerCase().includes(normalizedQuery);
+      if (!matchesBill && !matchesCustomer) return false;
+    }
     return true;
   });
 
@@ -197,13 +212,21 @@ export function OrdersHistoryPage() {
             Inspect sales & purchase orders, edit details, void orders, or process product returns.
           </div>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <select className="select" value={filterType} onChange={(e) => setFilterType(e.target.value)}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <input
+            className="input"
+            style={{ width: "auto", minWidth: 180, flex: "1 1 180px" }}
+            placeholder="Search bill # or customer..."
+            aria-label="Search orders"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+          <select className="select" style={{ width: "auto" }} value={filterType} onChange={(e) => setFilterType(e.target.value)}>
             <option value="all">All Types</option>
             <option value="sale">Sales</option>
             <option value="purchase">Purchases</option>
           </select>
-          <select className="select" aria-label="Filter by status" value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
+          <select className="select" style={{ width: "auto" }} aria-label="Filter by status" value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
             <option value="all">All Statuses</option>
             <option value="paid">Paid</option>
             <option value="pending_payment">Pending Payment</option>

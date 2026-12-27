@@ -103,7 +103,12 @@ describe("AppShell popovers (BUG-20)", () => {
   });
 
   it("closes notifications when search opens, closes search when notifications open, and closes on Escape & click-outside", async () => {
-    render(<App />);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>
+    );
 
     // Open notifications drawer
     const notifBtn = screen.getByTitle("Notifications");
@@ -211,10 +216,15 @@ describe("AppShell popovers (BUG-20)", () => {
   });
 
   it("refreshes notifications and clears badge when pasaley:notifications-refresh is dispatched", async () => {
-    render(<App />);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>
+    );
 
     await act(async () => {
-      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
     });
     const notifBtn = screen.getByTitle("Notifications");
     expect(notifBtn).toHaveTextContent("1");
@@ -228,7 +238,7 @@ describe("AppShell popovers (BUG-20)", () => {
 
     await act(async () => {
       window.dispatchEvent(new CustomEvent("pasaley:notifications-refresh"));
-      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
     });
     expect(notifBtn).not.toHaveTextContent("1");
   });
@@ -317,5 +327,95 @@ describe("AppShell popovers (BUG-20)", () => {
 
     expect(screen.getByText("Invalid PIN")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Unlock$/i })).not.toBeDisabled();
+  });
+
+  it("refreshes notifications periodically every 60s and shows an inline error when markAllRead fails (L-03)", async () => {
+    let notifFetchCount = 0;
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path === "/stores/store-1/notifications" && !opts?.method) {
+        notifFetchCount += 1;
+        return Promise.resolve([
+          {
+            id: "notif-1",
+            title: "Low Stock",
+            message: `Fetch #${notifFetchCount}`,
+            is_read: false,
+          },
+        ]);
+      }
+      if (path === "/stores/store-1/notifications/read-all" && opts?.method === "POST") {
+        return Promise.reject(new Error("Network error marking read"));
+      }
+      return Promise.resolve([]);
+    });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(notifFetchCount).toBe(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(notifFetchCount).toBeGreaterThanOrEqual(2);
+
+    fireEvent.click(screen.getByTitle("Notifications"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Mark all read/i }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Network error marking read");
+  });
+
+  it("navigates to filtered /orders and /parties URLs when clicking global search results (L-04)", async () => {
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.includes("/notifications")) return Promise.resolve([]);
+      if (path.includes("/search")) {
+        return Promise.resolve({
+          products: [],
+          invoices: [{ id: "inv-1", invoice_number: "INV-00042", customer_name: "Asha", total: 500, status: "paid" }],
+          parties: [{ id: "pt-1", name: "Asha Kirana", party_type: "customer", phone: "9811111111" }],
+        });
+      }
+      return Promise.resolve([]);
+    });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>
+    );
+
+    const searchInput = screen.getByPlaceholderText("Search products, invoices, suppliers...");
+    fireEvent.change(searchInput, { target: { value: "Asha" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+
+    fireEvent.click(screen.getByText(/INV-00042/));
+    expect(window.location.pathname).toBe("/orders");
+    expect(window.location.search).toBe("?q=INV-00042");
+
+    fireEvent.change(searchInput, { target: { value: "Asha" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+
+    fireEvent.click(screen.getByText(/Asha Kirana/));
+    expect(window.location.pathname).toBe("/parties");
+    expect(window.location.search).toBe("?tab=customer&q=Asha%20Kirana");
   });
 });

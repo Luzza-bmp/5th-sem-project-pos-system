@@ -20,6 +20,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { apiFetch, hasPermission, NotificationItem } from "./api/client";
@@ -61,6 +62,7 @@ function AppShell() {
   } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const queryClient = useQueryClient();
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const notifContainerRef = useRef<HTMLDivElement>(null);
 
@@ -70,39 +72,41 @@ function AppShell() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SearchResults | null>(null);
   const [showSearchDropdown, setShowSearchDropdown] = useState(false);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [notifError, setNotifError] = useState<string | null>(null);
   const [isMarkingRead, setIsMarkingRead] = useState(false);
   const [showNotifDrawer, setShowNotifDrawer] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const activeStoreId = activeStore?.store_id;
 
+  const {
+    data: notifications = [],
+    refetch: refetchNotifications,
+  } = useQuery<NotificationItem[]>({
+    queryKey: ["notifications", activeStoreId],
+    queryFn: () => apiFetch<NotificationItem[]>(`/stores/${activeStoreId}/notifications`),
+    enabled: Boolean(activeStoreId && user && !isLocked),
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: true,
+  });
+
   useEffect(() => {
     setShowNotifDrawer(false);
     setShowSearchDropdown(false);
     setSearchQuery("");
     setSearchResults(null);
-    setNotifications([]);
+    setNotifError(null);
     if (!activeStoreId) return;
-    let cancelled = false;
-    let fetchSeq = 0;
 
-    const loadNotifications = () => {
-      const seq = ++fetchSeq;
-      apiFetch<NotificationItem[]>(`/stores/${activeStoreId}/notifications`)
-        .then((items) => {
-          if (!cancelled && seq === fetchSeq) setNotifications(items);
-        })
-        .catch(() => {});
+    const handleRefresh = () => {
+      void queryClient.invalidateQueries({ queryKey: ["notifications", activeStoreId] });
     };
 
-    loadNotifications();
-    window.addEventListener("pasaley:notifications-refresh", loadNotifications);
+    window.addEventListener("pasaley:notifications-refresh", handleRefresh);
     return () => {
-      cancelled = true;
-      window.removeEventListener("pasaley:notifications-refresh", loadNotifications);
+      window.removeEventListener("pasaley:notifications-refresh", handleRefresh);
     };
-  }, [activeStoreId]);
+  }, [activeStoreId, queryClient]);
 
   useEffect(() => {
     setShowNotifDrawer(false);
@@ -170,11 +174,15 @@ function AppShell() {
   const markAllRead = async () => {
     if (!activeStore || isMarkingRead) return;
     setIsMarkingRead(true);
+    setNotifError(null);
+    const targetStoreId = activeStore.store_id;
     try {
-      await apiFetch(`/stores/${activeStore.store_id}/notifications/read-all`, { method: "POST" });
-      setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
-    } catch {
-      // Ignore transient mark-read failure
+      await apiFetch(`/stores/${targetStoreId}/notifications/read-all`, { method: "POST" });
+      queryClient.setQueryData<NotificationItem[]>(["notifications", targetStoreId], (prev) =>
+        (prev ?? []).map((n) => ({ ...n, is_read: true }))
+      );
+    } catch (err) {
+      setNotifError((err as Error).message || "Failed to mark notifications as read.");
     } finally {
       setIsMarkingRead(false);
     }
@@ -425,7 +433,7 @@ function AppShell() {
                         onClick={() => {
                           setSearchQuery("");
                           setShowSearchDropdown(false);
-                          navigate("/orders");
+                          navigate(`/orders?q=${encodeURIComponent(i.invoice_number)}`);
                         }}
                       >
                         <strong>Order:</strong> {i.invoice_number} · {i.total} ({i.status})
@@ -438,7 +446,7 @@ function AppShell() {
                         onClick={() => {
                           setSearchQuery("");
                           setShowSearchDropdown(false);
-                          navigate("/parties");
+                          navigate(`/parties?tab=${encodeURIComponent(pt.party_type)}&q=${encodeURIComponent(pt.name)}`);
                         }}
                       >
                         <strong>{pt.party_type}:</strong> {pt.name}
@@ -455,14 +463,19 @@ function AppShell() {
               {isOnline ? <Wifi size={12} /> : <WifiOff size={12} />} {isOnline ? "Online" : "Offline"}
             </span>
 
-            <div ref={notifContainerRef} style={{ position: "relative" }}>
+            <div ref={notifContainerRef} className="notif-wrapper">
               <button
                 className="btn btn-secondary"
                 aria-expanded={showNotifDrawer}
                 aria-haspopup="true"
                 onClick={() => {
                   setShowSearchDropdown(false);
-                  setShowNotifDrawer((v) => !v);
+                  setNotifError(null);
+                  const next = !showNotifDrawer;
+                  setShowNotifDrawer(next);
+                  if (next) {
+                    void refetchNotifications();
+                  }
                 }}
                 style={{ position: "relative", padding: "8px 10px" }}
                 title="Notifications"
@@ -488,13 +501,28 @@ function AppShell() {
               </button>
 
               {showNotifDrawer && (
-                <div className="search-dropdown notif-dropdown" style={{ right: 0, left: "auto", width: 320 }}>
+                <div className="search-dropdown notif-dropdown">
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "4px 6px 8px" }}>
                     <strong style={{ fontSize: 13 }}>Notifications</strong>
                     <button className="btn btn-secondary" style={{ padding: "3px 8px", fontSize: 11 }} onClick={markAllRead} disabled={isMarkingRead}>
                       Mark all read
                     </button>
                   </div>
+                  {notifError && (
+                    <div
+                      role="alert"
+                      style={{
+                        padding: "6px 8px",
+                        marginBottom: 6,
+                        borderRadius: 8,
+                        background: "var(--danger-soft)",
+                        color: "var(--danger)",
+                        fontSize: 12,
+                      }}
+                    >
+                      {notifError}
+                    </div>
+                  )}
                   {notifications.length === 0 ? (
                     <div style={{ padding: 12, fontSize: 12, color: "var(--text-muted)" }}>No notifications yet.</div>
                   ) : (
