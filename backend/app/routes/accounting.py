@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.dependencies import StoreContext, require_permission
+from app.dependencies import StoreContext, require_permission, resolve_member_permissions
 from app.models.accounting import CashAccount, FinancialEntry, LedgerCategory
 from app.models.invoice import Invoice
 from app.models.party import Party
@@ -196,14 +196,24 @@ def seed_store_accounting_defaults(db: Session, store_id: uuid.UUID) -> None:
     db.flush()
 
 
+def _can_write_accounting(ctx: StoreContext) -> bool:
+    return "accounting:write" in resolve_member_permissions(
+        ctx.membership.role,
+        ctx.membership.custom_permissions_json,
+    )
+
+
 @router.get("/categories", response_model=list[CategoryOut])
 def list_categories(
     kind: Literal["income", "expense"] | None = Query(default=None),
     ctx: StoreContext = Depends(require_permission("accounting:read")),
     db: Session = Depends(get_db),
 ):
-    seed_store_accounting_defaults(db, ctx.store.id)
-    db.commit()
+    # Read-only accounting:read users must not trigger INSERTs under PostgreSQL RLS;
+    # POST /stores already seeds defaults as owner, and accounting:write users self-heal legacy stores.
+    if _can_write_accounting(ctx):
+        seed_store_accounting_defaults(db, ctx.store.id)
+        db.commit()
     query = db.query(LedgerCategory).filter(LedgerCategory.store_id == ctx.store.id)
     if kind:
         query = query.filter(LedgerCategory.kind == kind)
@@ -240,8 +250,9 @@ def list_cash_accounts(
     ctx: StoreContext = Depends(require_permission("accounting:read")),
     db: Session = Depends(get_db),
 ):
-    seed_store_accounting_defaults(db, ctx.store.id)
-    db.commit()
+    if _can_write_accounting(ctx):
+        seed_store_accounting_defaults(db, ctx.store.id)
+        db.commit()
     return db.query(CashAccount).filter(CashAccount.store_id == ctx.store.id).order_by(CashAccount.created_at.asc()).all()
 
 

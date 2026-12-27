@@ -175,3 +175,48 @@ def test_accounting_entry_validates_category_kind_and_store_ownership(client):
         },
     )
     assert cross_store.status_code == 404
+
+
+def test_accounting_read_only_cashier_does_not_seed_on_get(client, db_session):
+    import uuid
+    from app.models.accounting import CashAccount, LedgerCategory
+    from app.models.member import StockMember
+
+    owner_reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "acct_ro_owner@pasaley.np", "full_name": "RO Owner", "password": "Password123!"},
+    )
+    owner_headers = _auth_headers(owner_reg.json()["access_token"])
+    store_id = client.post("/api/v1/stores", headers=owner_headers, json={"name": "RO Store"}).json()["id"]
+    store_uuid = uuid.UUID(store_id)
+
+    # Simulate an unseeded legacy store
+    db_session.query(CashAccount).filter(CashAccount.store_id == store_uuid).delete()
+    db_session.query(LedgerCategory).filter(LedgerCategory.store_id == store_uuid).delete()
+    db_session.commit()
+
+    invite = client.post(
+        f"/api/v1/stores/{store_id}/invites",
+        headers=owner_headers,
+        json={"email": "acct_ro_cashier@pasaley.np", "role": "cashier"},
+    ).json()
+    cashier_reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "acct_ro_cashier@pasaley.np", "full_name": "RO Cashier", "password": "Password123!"},
+    )
+    cashier_headers = _auth_headers(cashier_reg.json()["access_token"])
+    client.post("/api/v1/stores/invites/accept", headers=cashier_headers, json={"token": invite["invite_token"]})
+
+    member = db_session.query(StockMember).filter(StockMember.store_id == store_uuid, StockMember.role == "cashier").one()
+    client.patch(
+        f"/api/v1/stores/{store_id}/members/{member.id}",
+        headers=owner_headers,
+        json={"role": "cashier", "is_active": True, "custom_permissions": ["accounting:read"]},
+    )
+
+    cats = client.get(f"/api/v1/stores/{store_id}/accounting/categories", headers=cashier_headers)
+    accounts = client.get(f"/api/v1/stores/{store_id}/accounting/accounts", headers=cashier_headers)
+    assert cats.status_code == 200
+    assert accounts.status_code == 200
+    assert cats.json() == []
+    assert accounts.json() == []

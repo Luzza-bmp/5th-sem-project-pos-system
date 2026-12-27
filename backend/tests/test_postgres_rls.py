@@ -1781,3 +1781,585 @@ def test_create_store_seeds_accounting_and_audit_under_pasaley_app_rls(pg_conn):
     assert session.query(CashAccount).filter(CashAccount.store_id == new_store_id).count() == 1
     assert session.query(LedgerCategory).filter(LedgerCategory.store_id == new_store_id).count() >= 1
     session.close()
+
+
+def test_rls_audit_events_select_and_append_only(pg_conn):
+    import json
+    from sqlalchemy.orm import Session
+    from app.services.audit_service import log_audit
+
+    owner_id, store_a, _, _ = _provision_tenant(pg_conn, "audit-owner")
+    mgr_id, _, _, mgr_email = _provision_tenant(pg_conn, "audit-mgr")
+    cashier_id, _, _, cashier_email = _provision_tenant(pg_conn, "audit-cashier")
+    auditor_cashier_id, _, _, auditor_email = _provision_tenant(pg_conn, "audit-custom")
+    outsider_id, _, _, _ = _provision_tenant(pg_conn, "audit-outsider")
+
+    _add_store_member(pg_conn, owner_id=owner_id, store_id=store_a, user_id=mgr_id, email=mgr_email, role="manager")
+    _add_store_member(
+        pg_conn, owner_id=owner_id, store_id=store_a, user_id=cashier_id, email=cashier_email, role="cashier"
+    )
+    _add_store_member(
+        pg_conn,
+        owner_id=owner_id,
+        store_id=store_a,
+        user_id=auditor_cashier_id,
+        email=auditor_email,
+        role="cashier",
+        custom_permissions_json=json.dumps(["audit:read"]),
+    )
+
+    # Cashier can INSERT via log_audit() + flush() without SELECT visibility (no RETURNING failure)
+    _set_rls_user(pg_conn, cashier_id)
+    session = Session(bind=pg_conn, autoflush=False, autocommit=False)
+    event = log_audit(
+        session,
+        store_id=store_a,
+        actor_user_id=cashier_id,
+        actor_name="Cashier",
+        action="pos.checkout",
+        entity_type="invoice",
+        summary="Cashier POS sale",
+    )
+    session.flush()
+    event_id = event.id
+    session.close()
+
+    # Regular cashier and outsider cannot SELECT audit_events; outsider cannot INSERT cross-tenant
+    for uid in (cashier_id, outsider_id):
+        _set_rls_user(pg_conn, uid)
+        assert (
+            pg_conn.execute(
+                text("SELECT count(*) FROM public.audit_events WHERE id = :eid"),
+                {"eid": event_id},
+            ).scalar()
+            == 0
+        )
+
+    _set_rls_user(pg_conn, outsider_id)
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.audit_events (id, store_id, actor_user_id, action, entity_type, summary)
+                    VALUES (:id, :sid, :uid, 'pos.checkout', 'invoice', 'Cross-tenant')
+                    """
+                ),
+                {"id": uuid.uuid4(), "sid": store_a, "uid": outsider_id},
+            )
+
+    # Owner, manager, and cashier with custom audit:read can SELECT
+    for uid in (owner_id, mgr_id, auditor_cashier_id):
+        _set_rls_user(pg_conn, uid)
+        assert (
+            pg_conn.execute(
+                text("SELECT count(*) FROM public.audit_events WHERE id = :eid"),
+                {"eid": event_id},
+            ).scalar()
+            == 1
+        )
+
+    # UPDATE is revoked for pasaley_app (append-only) even for owner
+    for uid in (owner_id, mgr_id, cashier_id):
+        _set_rls_user(pg_conn, uid)
+        with pytest.raises(ProgrammingError):
+            with pg_conn.begin_nested():
+                pg_conn.execute(
+                    text("UPDATE public.audit_events SET summary = 'tampered' WHERE id = :eid"),
+                    {"eid": event_id},
+                )
+
+
+def test_rls_registered_devices_owner_manage_only(pg_conn):
+    import json
+
+    owner_id, store_a, _, _ = _provision_tenant(pg_conn, "dev-owner")
+    mgr_id, _, _, mgr_email = _provision_tenant(pg_conn, "dev-mgr")
+    cashier_id, _, _, cashier_email = _provision_tenant(pg_conn, "dev-cashier")
+    escalated_cashier_id, _, _, esc_email = _provision_tenant(pg_conn, "dev-esc")
+    outsider_id, _, _, _ = _provision_tenant(pg_conn, "dev-outsider")
+
+    _add_store_member(pg_conn, owner_id=owner_id, store_id=store_a, user_id=mgr_id, email=mgr_email, role="manager")
+    _add_store_member(
+        pg_conn, owner_id=owner_id, store_id=store_a, user_id=cashier_id, email=cashier_email, role="cashier"
+    )
+    _add_store_member(
+        pg_conn,
+        owner_id=owner_id,
+        store_id=store_a,
+        user_id=escalated_cashier_id,
+        email=esc_email,
+        role="cashier",
+        custom_permissions_json=json.dumps(["devices:manage"]),
+    )
+
+    device_id = uuid.uuid4()
+    _set_rls_user(pg_conn, owner_id)
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.registered_devices (id, store_id, user_id, device_name, device_type, sync_mode)
+            VALUES (:id, :sid, :uid, 'Main POS', 'pos_terminal', 'cloud')
+            """
+        ),
+        {"id": device_id, "sid": store_a, "uid": owner_id},
+    )
+
+    # Owner, manager, and cashier (reports:read) can SELECT; outsider cannot
+    for uid in (owner_id, mgr_id, cashier_id):
+        _set_rls_user(pg_conn, uid)
+        assert (
+            pg_conn.execute(
+                text("SELECT count(*) FROM public.registered_devices WHERE id = :did"),
+                {"did": device_id},
+            ).scalar()
+            == 1
+        )
+    _set_rls_user(pg_conn, outsider_id)
+    assert (
+        pg_conn.execute(
+            text("SELECT count(*) FROM public.registered_devices WHERE id = :did"),
+            {"did": device_id},
+        ).scalar()
+        == 0
+    )
+
+    # Manager, cashier, and cashier with injected devices:manage cannot INSERT or UPDATE
+    for uid in (mgr_id, cashier_id, escalated_cashier_id, outsider_id):
+        _set_rls_user(pg_conn, uid)
+        with pytest.raises(ProgrammingError):
+            with pg_conn.begin_nested():
+                pg_conn.execute(
+                    text(
+                        """
+                        INSERT INTO public.registered_devices (id, store_id, user_id, device_name)
+                        VALUES (:id, :sid, :uid, 'Unauthorized Device')
+                        """
+                    ),
+                    {"id": uuid.uuid4(), "sid": store_a, "uid": uid},
+                )
+        assert (
+            pg_conn.execute(
+                text("UPDATE public.registered_devices SET sync_mode = 'offline' WHERE id = :did"),
+                {"did": device_id},
+            ).rowcount
+            == 0
+        )
+
+    # Owner can UPDATE
+    _set_rls_user(pg_conn, owner_id)
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.registered_devices SET sync_mode = 'lan' WHERE id = :did"),
+            {"did": device_id},
+        ).rowcount
+        == 1
+    )
+
+
+def test_rls_accounting_tables_and_append_only_entries(pg_conn):
+    import json
+
+    owner_id, store_a, _, _ = _provision_tenant(pg_conn, "acct-owner")
+    mgr_id, _, _, mgr_email = _provision_tenant(pg_conn, "acct-mgr")
+    cashier_id, _, _, cashier_email = _provision_tenant(pg_conn, "acct-cashier")
+    ro_cashier_id, _, _, ro_email = _provision_tenant(pg_conn, "acct-ro")
+    rw_cashier_id, _, _, rw_email = _provision_tenant(pg_conn, "acct-rw")
+    outsider_id, _, _, _ = _provision_tenant(pg_conn, "acct-outsider")
+
+    _add_store_member(pg_conn, owner_id=owner_id, store_id=store_a, user_id=mgr_id, email=mgr_email, role="manager")
+    _add_store_member(
+        pg_conn, owner_id=owner_id, store_id=store_a, user_id=cashier_id, email=cashier_email, role="cashier"
+    )
+    _add_store_member(
+        pg_conn,
+        owner_id=owner_id,
+        store_id=store_a,
+        user_id=ro_cashier_id,
+        email=ro_email,
+        role="cashier",
+        custom_permissions_json=json.dumps(["accounting:read"]),
+    )
+    _add_store_member(
+        pg_conn,
+        owner_id=owner_id,
+        store_id=store_a,
+        user_id=rw_cashier_id,
+        email=rw_email,
+        role="cashier",
+        custom_permissions_json=json.dumps(["accounting:read", "accounting:write"]),
+    )
+
+    cat_id = uuid.uuid4()
+    acc_id = uuid.uuid4()
+    entry_id = uuid.uuid4()
+    _set_rls_user(pg_conn, owner_id)
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.ledger_categories (id, store_id, name, kind)
+            VALUES (:id, :sid, 'Supplies', 'expense')
+            """
+        ),
+        {"id": cat_id, "sid": store_a},
+    )
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.cash_accounts (id, store_id, name, account_type, balance)
+            VALUES (:id, :sid, 'Register', 'cash', 1000.00)
+            """
+        ),
+        {"id": acc_id, "sid": store_a},
+    )
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.financial_entries (id, store_id, entry_type, category_id, cash_account_id, amount, description)
+            VALUES (:id, :sid, 'expense', :cid, :aid, 100.00, 'Paper rolls')
+            """
+        ),
+        {"id": entry_id, "sid": store_a, "cid": cat_id, "aid": acc_id},
+    )
+
+    # Regular cashier cannot SELECT ledger_categories or cash_accounts, but CAN SELECT financial_entries (reports:read)
+    _set_rls_user(pg_conn, cashier_id)
+    assert pg_conn.execute(text("SELECT count(*) FROM public.ledger_categories WHERE id = :id"), {"id": cat_id}).scalar() == 0
+    assert pg_conn.execute(text("SELECT count(*) FROM public.cash_accounts WHERE id = :id"), {"id": acc_id}).scalar() == 0
+    assert pg_conn.execute(text("SELECT count(*) FROM public.financial_entries WHERE id = :id"), {"id": entry_id}).scalar() == 1
+
+    # Outsider sees nothing across all three tables
+    _set_rls_user(pg_conn, outsider_id)
+    assert pg_conn.execute(text("SELECT count(*) FROM public.ledger_categories WHERE id = :id"), {"id": cat_id}).scalar() == 0
+    assert pg_conn.execute(text("SELECT count(*) FROM public.cash_accounts WHERE id = :id"), {"id": acc_id}).scalar() == 0
+    assert pg_conn.execute(text("SELECT count(*) FROM public.financial_entries WHERE id = :id"), {"id": entry_id}).scalar() == 0
+
+    # Read-only accounting:read cashier can SELECT categories/accounts/entries, but cannot INSERT/UPDATE
+    _set_rls_user(pg_conn, ro_cashier_id)
+    assert pg_conn.execute(text("SELECT count(*) FROM public.ledger_categories WHERE id = :id"), {"id": cat_id}).scalar() == 1
+    assert pg_conn.execute(text("SELECT count(*) FROM public.cash_accounts WHERE id = :id"), {"id": acc_id}).scalar() == 1
+    assert pg_conn.execute(text("SELECT count(*) FROM public.financial_entries WHERE id = :id"), {"id": entry_id}).scalar() == 1
+    for sql, params in (
+        (
+            "INSERT INTO public.ledger_categories (id, store_id, name, kind) VALUES (:id, :sid, 'Blocked', 'income')",
+            {"id": uuid.uuid4(), "sid": store_a},
+        ),
+        (
+            "INSERT INTO public.cash_accounts (id, store_id, name) VALUES (:id, :sid, 'Blocked Drawer')",
+            {"id": uuid.uuid4(), "sid": store_a},
+        ),
+        (
+            "INSERT INTO public.financial_entries (id, store_id, entry_type, amount, description) VALUES (:id, :sid, 'income', 10.00, 'Blocked')",
+            {"id": uuid.uuid4(), "sid": store_a},
+        ),
+    ):
+        with pytest.raises(ProgrammingError):
+            with pg_conn.begin_nested():
+                pg_conn.execute(text(sql), params)
+    assert pg_conn.execute(text("UPDATE public.ledger_categories SET name = 'X' WHERE id = :id"), {"id": cat_id}).rowcount == 0
+    assert pg_conn.execute(text("UPDATE public.cash_accounts SET balance = 0 WHERE id = :id"), {"id": acc_id}).rowcount == 0
+
+    # Owner, manager, and custom accounting:write cashier can INSERT/UPDATE categories & accounts, and INSERT entries
+    for idx, uid in enumerate((owner_id, mgr_id, rw_cashier_id)):
+        _set_rls_user(pg_conn, uid)
+        pg_conn.execute(
+            text("INSERT INTO public.ledger_categories (id, store_id, name, kind) VALUES (:id, :sid, :name, 'income')"),
+            {"id": uuid.uuid4(), "sid": store_a, "name": f"Extra Cat {idx}"},
+        )
+        pg_conn.execute(
+            text("INSERT INTO public.cash_accounts (id, store_id, name) VALUES (:id, :sid, :name)"),
+            {"id": uuid.uuid4(), "sid": store_a, "name": f"Extra Acc {idx}"},
+        )
+        pg_conn.execute(
+            text("INSERT INTO public.financial_entries (id, store_id, entry_type, amount, description) VALUES (:id, :sid, 'income', 25.00, 'OK')"),
+            {"id": uuid.uuid4(), "sid": store_a},
+        )
+        assert pg_conn.execute(text("UPDATE public.cash_accounts SET balance = 1000.00 WHERE id = :id"), {"id": acc_id}).rowcount == 1
+
+    # financial_entries UPDATE is revoked (append-only) even for owner
+    for uid in (owner_id, mgr_id, rw_cashier_id):
+        _set_rls_user(pg_conn, uid)
+        with pytest.raises(ProgrammingError):
+            with pg_conn.begin_nested():
+                pg_conn.execute(
+                    text("UPDATE public.financial_entries SET amount = 9999.00 WHERE id = :id"),
+                    {"id": entry_id},
+                )
+
+
+def test_rls_parties_and_stock_counts_permissions(pg_conn):
+    import json
+
+    owner_id, store_a, _, _ = _provision_tenant(pg_conn, "ps-owner")
+    mgr_id, _, _, mgr_email = _provision_tenant(pg_conn, "ps-mgr")
+    cashier_id, _, _, cashier_email = _provision_tenant(pg_conn, "ps-cashier")
+    writer_cashier_id, _, _, writer_email = _provision_tenant(pg_conn, "ps-writer")
+    outsider_id, _, _, _ = _provision_tenant(pg_conn, "ps-outsider")
+
+    _add_store_member(pg_conn, owner_id=owner_id, store_id=store_a, user_id=mgr_id, email=mgr_email, role="manager")
+    _add_store_member(
+        pg_conn, owner_id=owner_id, store_id=store_a, user_id=cashier_id, email=cashier_email, role="cashier"
+    )
+    _add_store_member(
+        pg_conn,
+        owner_id=owner_id,
+        store_id=store_a,
+        user_id=writer_cashier_id,
+        email=writer_email,
+        role="cashier",
+        custom_permissions_json=json.dumps(["parties:write", "product:write"]),
+    )
+
+    party_id = uuid.uuid4()
+    sc_id = uuid.uuid4()
+    _set_rls_user(pg_conn, owner_id)
+    pg_conn.execute(
+        text("INSERT INTO public.parties (id, store_id, party_type, name) VALUES (:id, :sid, 'supplier', 'ABC')"),
+        {"id": party_id, "sid": store_a},
+    )
+    pg_conn.execute(
+        text("INSERT INTO public.stock_counts (id, store_id, title) VALUES (:id, :sid, 'Monthly Count')"),
+        {"id": sc_id, "sid": store_a},
+    )
+
+    # Regular cashier can SELECT both (parties:read, product:read) but cannot INSERT/UPDATE
+    _set_rls_user(pg_conn, cashier_id)
+    assert pg_conn.execute(text("SELECT count(*) FROM public.parties WHERE id = :id"), {"id": party_id}).scalar() == 1
+    assert pg_conn.execute(text("SELECT count(*) FROM public.stock_counts WHERE id = :id"), {"id": sc_id}).scalar() == 1
+    for sql, params in (
+        ("INSERT INTO public.parties (id, store_id, party_type, name) VALUES (:id, :sid, 'customer', 'Nope')", {"id": uuid.uuid4(), "sid": store_a}),
+        ("INSERT INTO public.stock_counts (id, store_id, title) VALUES (:id, :sid, 'Nope')", {"id": uuid.uuid4(), "sid": store_a}),
+    ):
+        with pytest.raises(ProgrammingError):
+            with pg_conn.begin_nested():
+                pg_conn.execute(text(sql), params)
+    assert pg_conn.execute(text("UPDATE public.parties SET name = 'Nope' WHERE id = :id"), {"id": party_id}).rowcount == 0
+    assert pg_conn.execute(text("UPDATE public.stock_counts SET title = 'Nope' WHERE id = :id"), {"id": sc_id}).rowcount == 0
+
+    # Outsider cannot SELECT or write
+    _set_rls_user(pg_conn, outsider_id)
+    assert pg_conn.execute(text("SELECT count(*) FROM public.parties WHERE id = :id"), {"id": party_id}).scalar() == 0
+    assert pg_conn.execute(text("SELECT count(*) FROM public.stock_counts WHERE id = :id"), {"id": sc_id}).scalar() == 0
+
+    # Owner, manager, and custom-write cashier can INSERT and UPDATE
+    for idx, uid in enumerate((owner_id, mgr_id, writer_cashier_id)):
+        _set_rls_user(pg_conn, uid)
+        pg_conn.execute(
+            text("INSERT INTO public.parties (id, store_id, party_type, name) VALUES (:id, :sid, 'customer', :name)"),
+            {"id": uuid.uuid4(), "sid": store_a, "name": f"Party {idx}"},
+        )
+        pg_conn.execute(
+            text("INSERT INTO public.stock_counts (id, store_id, title) VALUES (:id, :sid, :title)"),
+            {"id": uuid.uuid4(), "sid": store_a, "title": f"Count {idx}"},
+        )
+        assert pg_conn.execute(text("UPDATE public.parties SET name = 'Updated' WHERE id = :id"), {"id": party_id}).rowcount == 1
+        assert pg_conn.execute(text("UPDATE public.stock_counts SET notes = 'Checked' WHERE id = :id"), {"id": sc_id}).rowcount == 1
+
+
+def test_rls_notification_preferences_own_row_writes_only(pg_conn):
+    owner_id, store_a, _, _ = _provision_tenant(pg_conn, "np-owner")
+    cashier_id, _, _, cashier_email = _provision_tenant(pg_conn, "np-cashier")
+    outsider_id, store_b, _, _ = _provision_tenant(pg_conn, "np-outsider")
+
+    _add_store_member(
+        pg_conn, owner_id=owner_id, store_id=store_a, user_id=cashier_id, email=cashier_email, role="cashier"
+    )
+
+    owner_pref_id = uuid.uuid4()
+    _set_rls_user(pg_conn, owner_id)
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.notification_preferences (id, store_id, user_id, transaction_alerts)
+            VALUES (:id, :sid, :uid, true)
+            """
+        ),
+        {"id": owner_pref_id, "sid": store_a, "uid": owner_id},
+    )
+
+    # Cashier cannot INSERT a preference row for owner or for another store
+    _set_rls_user(pg_conn, cashier_id)
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.notification_preferences (id, store_id, user_id, transaction_alerts)
+                    VALUES (:id, :sid, :uid, false)
+                    """
+                ),
+                {"id": uuid.uuid4(), "sid": store_a, "uid": owner_id},
+            )
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.notification_preferences (id, store_id, user_id, transaction_alerts)
+                    VALUES (:id, :sid, :uid, false)
+                    """
+                ),
+                {"id": uuid.uuid4(), "sid": store_b, "uid": cashier_id},
+            )
+
+    # Cashier cannot UPDATE owner's preference row in the same store
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.notification_preferences SET transaction_alerts = false WHERE id = :id"),
+            {"id": owner_pref_id},
+        ).rowcount
+        == 0
+    )
+
+    # Cashier can INSERT and UPDATE their own preference row in store_a
+    cashier_pref_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.notification_preferences (id, store_id, user_id, transaction_alerts)
+            VALUES (:id, :sid, :uid, true)
+            """
+        ),
+        {"id": cashier_pref_id, "sid": store_a, "uid": cashier_id},
+    )
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.notification_preferences SET transaction_alerts = false WHERE id = :id"),
+            {"id": cashier_pref_id},
+        ).rowcount
+        == 1
+    )
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text("UPDATE public.notification_preferences SET user_id = :owner_id WHERE id = :id"),
+                {"owner_id": owner_id, "id": cashier_pref_id},
+            )
+
+    # Outsider cannot UPDATE store_a preferences
+    _set_rls_user(pg_conn, outsider_id)
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.notification_preferences SET transaction_alerts = false WHERE id = :id"),
+            {"id": owner_pref_id},
+        ).rowcount
+        == 0
+    )
+
+
+def test_rls_invite_role_escalation_blocked_on_insert_and_update(pg_conn):
+    from app.security import hash_token
+
+    owner_id, store_a, _, _ = _provision_tenant(pg_conn, "inv-owner")
+    invitee_id, _, _, invitee_email = _provision_tenant(pg_conn, "inv-target")
+
+    # 1. Owner invites invitee as 'cashier'
+    _set_rls_user(pg_conn, owner_id)
+    first_invite_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.invites (id, store_id, email, role, token_hash, created_by_user_id, expires_at)
+            VALUES (:id, :sid, :email, 'cashier', :th, :cb, :exp)
+            """
+        ),
+        {
+            "id": first_invite_id,
+            "sid": store_a,
+            "email": invitee_email,
+            "th": hash_token(uuid.uuid4().hex),
+            "cb": owner_id,
+            "exp": datetime.now(timezone.utc) + timedelta(days=1),
+        },
+    )
+
+    # Invitee cannot INSERT themselves as 'owner' or 'manager', nor inject custom_permissions_json
+    _set_rls_user(pg_conn, invitee_id)
+    for bad_role in ("owner", "manager"):
+        with pytest.raises(ProgrammingError):
+            with pg_conn.begin_nested():
+                pg_conn.execute(
+                    text(
+                        """
+                        INSERT INTO public.members (id, user_id, store_id, role, status)
+                        VALUES (:id, :uid, :sid, :role, 'active')
+                        """
+                    ),
+                    {"id": uuid.uuid4(), "uid": invitee_id, "sid": store_a, "role": bad_role},
+                )
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.members (id, user_id, store_id, role, status, custom_permissions_json)
+                    VALUES (:id, :uid, :sid, 'cashier', 'active', '["product:write"]')
+                    """
+                ),
+                {"id": uuid.uuid4(), "uid": invitee_id, "sid": store_a},
+            )
+
+    # Invitee CAN INSERT with matching role = 'cashier' and NULL custom_permissions_json
+    member_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.members (id, user_id, store_id, role, status)
+            VALUES (:id, :uid, :sid, 'cashier', 'active')
+            """
+        ),
+        {"id": member_id, "uid": invitee_id, "sid": store_a},
+    )
+    pg_conn.execute(
+        text("UPDATE public.invites SET accepted_at = now() WHERE id = :iid"),
+        {"iid": first_invite_id},
+    )
+
+    # 2. Owner issues a second invite upgrading the member to 'manager'
+    _set_rls_user(pg_conn, owner_id)
+    second_invite_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.invites (id, store_id, email, role, token_hash, created_by_user_id, expires_at)
+            VALUES (:id, :sid, :email, 'manager', :th, :cb, :exp)
+            """
+        ),
+        {
+            "id": second_invite_id,
+            "sid": store_a,
+            "email": invitee_email,
+            "th": hash_token(uuid.uuid4().hex),
+            "cb": owner_id,
+            "exp": datetime.now(timezone.utc) + timedelta(days=1),
+        },
+    )
+
+    # Invitee cannot UPDATE their membership to 'owner' or inject custom_permissions_json,
+    # but CAN update 'cashier' -> 'manager' with clean permissions
+    _set_rls_user(pg_conn, invitee_id)
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text("UPDATE public.members SET role = 'owner' WHERE id = :mid"),
+                {"mid": member_id},
+            )
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    UPDATE public.members
+                    SET role = 'manager', custom_permissions_json = '["product:write"]'
+                    WHERE id = :mid
+                    """
+                ),
+                {"mid": member_id},
+            )
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.members SET role = 'manager' WHERE id = :mid"),
+            {"mid": member_id},
+        ).rowcount
+        == 1
+    )

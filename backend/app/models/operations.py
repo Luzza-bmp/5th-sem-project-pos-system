@@ -9,6 +9,10 @@ from app.database import Base
 
 class AuditEvent(Base):
     __tablename__ = "audit_events"
+    # Cashiers can INSERT audit events during POS checkout without holding audit:read;
+    # disabling implicit_returning prevents SQLAlchemy from emitting INSERT ... RETURNING
+    # on server_default=func.now() (which PostgreSQL RLS rejects without SELECT visibility).
+    __table_args__ = {"implicit_returning": False}
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     store_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("stores.id"), nullable=False, index=True)
