@@ -138,6 +138,8 @@ def create_store(
         db.flush()
 
         db.add(StockMember(user_id=user.id, store_id=store.id, role="owner", is_active=True))
+        # Flush the owner membership before seeding cash accounts under PostgreSQL RLS (autoflush=False).
+        db.flush()
         seed_store_accounting_defaults(db, store.id)
         log_audit(
             db,

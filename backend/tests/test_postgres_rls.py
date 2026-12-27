@@ -1730,3 +1730,54 @@ def test_notification_preference_enforcement_under_pasaley_app_rls(pg_conn):
     )
     assert suppressed is None
     session.close()
+
+
+def test_create_store_seeds_accounting_and_audit_under_pasaley_app_rls(pg_conn):
+    from sqlalchemy.orm import Session
+    from app.database import set_rls_creating_store_context
+    from app.models.accounting import CashAccount, LedgerCategory
+    from app.models.member import StockMember
+    from app.models.store import Store
+    from app.routes.accounting import seed_store_accounting_defaults
+    from app.services.audit_service import log_audit
+
+    owner_id, _, _, _ = _provision_tenant(pg_conn, "create-store-rls")
+    _set_rls_user(pg_conn, owner_id)
+
+    session = Session(bind=pg_conn, autoflush=False, autocommit=False)
+    new_store_id = uuid.uuid4()
+    set_rls_creating_store_context(session, new_store_id)
+    try:
+        store = Store(
+            id=new_store_id,
+            name="RLS Created Store",
+            theme_color="#D81B60",
+            currency_code="NPR",
+            setup_completed=True,
+        )
+        session.add(store)
+        session.flush()
+
+        session.add(StockMember(user_id=owner_id, store_id=store.id, role="owner", is_active=True))
+        # Must flush owner StockMember before seeding accounting defaults under pasaley_app RLS.
+        session.flush()
+
+        seed_store_accounting_defaults(session, store.id)
+        log_audit(
+            session,
+            store_id=store.id,
+            actor_user_id=owner_id,
+            actor_name="Create Store Owner",
+            action="store.create",
+            entity_type="store",
+            entity_id=str(store.id),
+            summary="Created workspace 'RLS Created Store'",
+        )
+        session.flush()
+    finally:
+        set_rls_creating_store_context(session, None)
+
+    assert "rls_creating_store_id" not in session.info
+    assert session.query(CashAccount).filter(CashAccount.store_id == new_store_id).count() == 1
+    assert session.query(LedgerCategory).filter(LedgerCategory.store_id == new_store_id).count() >= 1
+    session.close()
