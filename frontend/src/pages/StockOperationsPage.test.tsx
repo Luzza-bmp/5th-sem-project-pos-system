@@ -270,6 +270,16 @@ describe("StockOperationsPage permission gating (H-11)", () => {
 
   beforeEach(() => {
     mockApiFetch.mockReset();
+    mockActiveStore = {
+      store_id: "store-1",
+      store_name: "Test Store",
+      role: "owner",
+      currency_code: "NPR",
+      theme_color: "#d97706",
+      permissions: ["product:read", "product:write"],
+      setup_completed: true,
+      tax_rate: 0,
+    };
     mockApiFetch.mockImplementation((path: string) => {
       if (path === "/stores/store-1/products") return Promise.resolve(sampleProducts);
       if (path === "/stores/store-1/products/stock-counts") return Promise.resolve(sampleCounts);
@@ -415,8 +425,9 @@ describe("StockOperationsPage permission gating (H-11)", () => {
     resolveAdjust({ status: "ok" });
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Apply Adjustment/i })).not.toBeDisabled();
+      expect(screen.getByText("Stock adjusted successfully.")).toBeInTheDocument();
     });
+    expect((screen.getByPlaceholderText(/Delta quantity/i) as HTMLInputElement).value).toBe("0");
 
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["summary", "store-2"] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["analytics", "store-2"] });
@@ -440,5 +451,61 @@ describe("StockOperationsPage permission gating (H-11)", () => {
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /Reconcile Stock/i })).not.toBeDisabled();
     });
+  });
+
+  it("blocks stock adjustment when delta is 0, non-integer, note is blank, or no product is selected (M-13)", async () => {
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path === "/stores/store-1/products") return Promise.resolve(sampleProducts);
+      if (path === "/stores/store-1/products/stock-counts") return Promise.resolve([]);
+      if (path.startsWith("/stores/store-1/products/movements")) return Promise.resolve([]);
+      return Promise.resolve([]);
+    });
+
+    renderStockPage();
+    fireEvent.click(screen.getByRole("button", { name: /Stock Adjustments/i }));
+    await screen.findByText(/E2E Coffee \(Current:/);
+
+    const submitBtn = screen.getByRole("button", { name: /Apply Adjustment/i });
+    expect(submitBtn).toBeDisabled();
+
+    fireEvent.change(screen.getByPlaceholderText(/Reason \/ Note/i), { target: { value: "Valid note" } });
+    fireEvent.submit(submitBtn.closest("form")!);
+    expect(await screen.findByText("Adjustment quantity must be a non-zero whole number.")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText(/Delta quantity/i), { target: { value: "1.5" } });
+    expect(submitBtn).toBeDisabled();
+    fireEvent.submit(submitBtn.closest("form")!);
+    expect(await screen.findByText("Adjustment quantity must be a non-zero whole number.")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText(/Delta quantity/i), { target: { value: "5" } });
+    expect(submitBtn).not.toBeDisabled();
+    fireEvent.change(screen.getByPlaceholderText(/Reason \/ Note/i), { target: { value: "   " } });
+    fireEvent.submit(submitBtn.closest("form")!);
+    expect(await screen.findByText("Please enter a reason/note (at least 2 characters).")).toBeInTheDocument();
+
+    const adjustCalls = mockApiFetch.mock.calls.filter(([p]) => String(p).includes("/adjust-stock"));
+    expect(adjustCalls).toHaveLength(0);
+  });
+
+  it("disables adjustment select and submit when products list is empty (M-13)", async () => {
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path === "/stores/store-1/products") return Promise.resolve([]);
+      if (path === "/stores/store-1/products/stock-counts") return Promise.resolve([]);
+      if (path.startsWith("/stores/store-1/products/movements")) return Promise.resolve([]);
+      return Promise.resolve([]);
+    });
+
+    renderStockPage();
+    fireEvent.click(screen.getByRole("button", { name: /Stock Adjustments/i }));
+
+    expect(await screen.findByText("No products available")).toBeInTheDocument();
+    const select = screen.getByRole("combobox") as HTMLSelectElement;
+    expect(select).toBeDisabled();
+    const submitBtn = screen.getByRole("button", { name: /Apply Adjustment/i });
+    expect(submitBtn).toBeDisabled();
+
+    fireEvent.submit(submitBtn.closest("form")!);
+    expect(await screen.findByText("Please select a product to adjust.")).toBeInTheDocument();
+    expect(mockApiFetch.mock.calls.filter(([p]) => String(p).includes("/adjust-stock"))).toHaveLength(0);
   });
 });

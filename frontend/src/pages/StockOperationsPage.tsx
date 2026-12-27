@@ -154,10 +154,28 @@ export function StockOperationsPage() {
   const activeTab = !canWriteStock && tab === "adjust" ? "alerts" : tab;
   const outOfStock = products.filter((p) => p.stock_qty === 0);
   const lowStock = products.filter((p) => p.stock_qty > 0 && p.stock_qty <= p.low_stock_threshold);
+  const parsedAdjustDelta = Number(adjustDelta);
+  const isValidAdjustDelta =
+    adjustDelta.trim() !== "" && Number.isInteger(parsedAdjustDelta) && parsedAdjustDelta !== 0;
 
   const handleAdjust = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canWriteStock || isAdjusting || !adjustProductId) return;
+    if (!canWriteStock || isAdjusting) return;
+    if (!adjustProductId) {
+      setError("Please select a product to adjust.");
+      setMessage(null);
+      return;
+    }
+    if (!isValidAdjustDelta) {
+      setError("Adjustment quantity must be a non-zero whole number.");
+      setMessage(null);
+      return;
+    }
+    if (adjustNote.trim().length < 2) {
+      setError("Please enter a reason/note (at least 2 characters).");
+      setMessage(null);
+      return;
+    }
     setError(null);
     setMessage(null);
     setIsAdjusting(true);
@@ -165,7 +183,7 @@ export function StockOperationsPage() {
     try {
       await apiFetch(`/stores/${targetStoreId}/products/${adjustProductId}/adjust-stock`, {
         method: "POST",
-        body: JSON.stringify({ delta_qty: Number(adjustDelta), note: adjustNote }),
+        body: JSON.stringify({ delta_qty: parsedAdjustDelta, note: adjustNote.trim() }),
       });
       invalidateStockQueries(targetStoreId);
       if (activeStoreIdRef.current !== targetStoreId) return;
@@ -306,16 +324,26 @@ export function StockOperationsPage() {
       {activeTab === "adjust" && canWriteStock && (
         <form className="card" style={{ padding: 20, maxWidth: 520, display: "grid", gap: 12 }} onSubmit={handleAdjust}>
           <h3 style={{ margin: 0 }}>Manual Stock Adjustment</h3>
-          <select className="select" value={adjustProductId} onChange={(e) => setAdjustProductId(e.target.value)}>
-            {products.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} (Current: {p.stock_qty} {p.unit_type})
-              </option>
-            ))}
+          <select
+            className="select"
+            value={adjustProductId}
+            onChange={(e) => setAdjustProductId(e.target.value)}
+            disabled={products.length === 0}
+          >
+            {products.length === 0 ? (
+              <option value="">No products available</option>
+            ) : (
+              products.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} (Current: {p.stock_qty} {p.unit_type})
+                </option>
+              ))
+            )}
           </select>
           <input
             className="input"
             type="number"
+            step={1}
             placeholder="Delta quantity (e.g. +10 or -2)"
             value={adjustDelta}
             onChange={(e) => setAdjustDelta(e.target.value)}
@@ -329,7 +357,11 @@ export function StockOperationsPage() {
             required
             minLength={2}
           />
-          <button className="btn btn-primary" type="submit" disabled={isAdjusting || !adjustProductId}>
+          <button
+            className="btn btn-primary"
+            type="submit"
+            disabled={isAdjusting || !adjustProductId || !isValidAdjustDelta}
+          >
             <RefreshCw size={15} /> {isAdjusting ? "Applying..." : "Apply Adjustment"}
           </button>
         </form>
