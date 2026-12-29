@@ -4,12 +4,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PosCheckoutPage } from "./PosCheckoutPage";
 
 const mockApiFetch = vi.fn();
-let mockActiveStore = {
+let mockActiveStore: {
+  store_id: string;
+  store_name: string;
+  theme_color: string;
+  currency_code: string;
+  role: "owner" | "manager" | "cashier";
+  permissions?: string[];
+  tax_rate: string;
+  is_tax_inclusive: boolean;
+} = {
   store_id: "store-1",
   store_name: "Pasaley Mart",
   theme_color: "#D81B60",
   currency_code: "NPR",
-  role: "owner" as const,
+  role: "owner",
   tax_rate: "13.00",
   is_tax_inclusive: false,
 };
@@ -603,10 +612,11 @@ describe("PosCheckoutPage tax calculation", () => {
     });
   });
 
-  it("displays cost price for cashiers in purchase mode and ignores cached customPrice", async () => {
+  it("displays cost price for cashiers granted product:write in purchase mode and ignores cached customPrice", async () => {
     mockActiveStore = {
       ...mockActiveStore,
-      role: "cashier" as unknown as "owner",
+      role: "cashier",
+      permissions: ["product:read", "pos:checkout", "payment:verify", "reports:read", "parties:read", "product:write"],
       tax_rate: "0.00",
     };
     localStorage.setItem(
@@ -1084,6 +1094,48 @@ describe("PosCheckoutPage tax calculation", () => {
 
     await waitFor(() => {
       expect(screen.queryByText("Pay with Khalti")).not.toBeInTheDocument();
+    });
+  });
+
+  it("hides purchase mode and locks discount/tax overrides for standard cashiers", async () => {
+    mockActiveStore = {
+      ...mockActiveStore,
+      role: "cashier",
+      permissions: ["product:read", "pos:checkout", "payment:verify", "reports:read", "parties:read"],
+      tax_rate: "0.00",
+    };
+    localStorage.setItem(
+      "pasaley_draft_carts_store-1",
+      JSON.stringify([
+        {
+          id: "cart-std-cashier",
+          label: "Cart 1",
+          orderType: "purchase",
+          customerName: "",
+          discount: "50",
+          taxRateOverride: "5",
+          cart: [],
+          customItems: [],
+        },
+      ])
+    );
+
+    renderPage();
+
+    fireEvent.click(await screen.findByText("Organic Tea"));
+    expect(screen.queryByRole("button", { name: "Purchase Mode" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Discount \(NPR\)/i)).toBeDisabled();
+    expect(screen.getByLabelText(/Cart Tax Rate \(%\)/i)).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: /Checkout & Pay/i }));
+
+    await waitFor(() => {
+      const invoiceCall = mockApiFetch.mock.calls.find((c) => c[0] === "/stores/store-1/invoices");
+      expect(invoiceCall).toBeDefined();
+      const body = JSON.parse(invoiceCall![1].body as string);
+      expect(body.order_type).toBe("sale");
+      expect(body.discount).toBe("0.00");
+      expect(body.tax_rate).toBeUndefined();
     });
   });
 });

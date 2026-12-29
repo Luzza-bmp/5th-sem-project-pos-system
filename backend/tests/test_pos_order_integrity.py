@@ -317,3 +317,93 @@ def test_cross_tenant_party_id_validation(client):
     )
     assert ok_res.status_code == 201
     assert ok_res.json()["party_id"] == party_a["id"]
+
+
+def test_cashier_rbac_on_create_invoice(client):
+    owner_headers, cashier_headers, store_id, prod, cashier_member_id = _setup_store_product_and_staff(client)
+
+    # Standard cashier blocked from purchase orders, tax_rate override, and discount > 0
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices",
+            json={"order_type": "purchase", "items": [{"product_id": prod["id"], "qty": 1}]},
+            headers=cashier_headers,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices",
+            json={"tax_rate": "0.00", "items": [{"product_id": prod["id"], "qty": 1}]},
+            headers=cashier_headers,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices",
+            json={"discount": "10.00", "items": [{"product_id": prod["id"], "qty": 1}]},
+            headers=cashier_headers,
+        ).status_code
+        == 403
+    )
+
+    # Standard cashier can create normal sale with discount=0 and no tax_rate override
+    ok_sale = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"discount": "0.00", "items": [{"product_id": prod["id"], "qty": 1}]},
+        headers=cashier_headers,
+    )
+    assert ok_sale.status_code == 201
+
+    # Granting product:write allows purchase orders, but still blocks tax_rate/discount overrides
+    assert (
+        client.patch(
+            f"/api/v1/stores/{store_id}/members/{cashier_member_id}",
+            json={"role": "cashier", "custom_permissions": ["product:write"]},
+            headers=owner_headers,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices",
+            json={"order_type": "purchase", "items": [{"product_id": prod["id"], "qty": 1}]},
+            headers=cashier_headers,
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices",
+            json={"discount": "10.00", "items": [{"product_id": prod["id"], "qty": 1}]},
+            headers=cashier_headers,
+        ).status_code
+        == 403
+    )
+
+    # Granting orders:manage allows tax_rate and discount overrides, but not purchase orders
+    assert (
+        client.patch(
+            f"/api/v1/stores/{store_id}/members/{cashier_member_id}",
+            json={"role": "cashier", "custom_permissions": ["orders:manage"]},
+            headers=owner_headers,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices",
+            json={"discount": "10.00", "tax_rate": "5.00", "items": [{"product_id": prod["id"], "qty": 1}]},
+            headers=cashier_headers,
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices",
+            json={"order_type": "purchase", "items": [{"product_id": prod["id"], "qty": 1}]},
+            headers=cashier_headers,
+        ).status_code
+        == 403
+    )

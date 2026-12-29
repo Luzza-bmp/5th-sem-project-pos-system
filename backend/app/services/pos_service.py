@@ -80,11 +80,32 @@ def create_invoice(
     cashier_user_id: uuid.UUID,
     payload: InvoiceCreateRequest,
     allow_price_override: bool = False,
+    allow_purchase_orders: bool = False,
+    allow_tax_override: bool = False,
+    allow_discount_override: bool = False,
 ) -> Invoice:
     if not payload.items and not payload.custom_items:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Invoice must contain at least one catalog or custom item",
+        )
+
+    if payload.order_type == "purchase" and not allow_purchase_orders:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Insufficient permissions to create purchase orders (requires product:write)",
+        )
+
+    if payload.tax_rate is not None and not allow_tax_override:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only managers and owners can override tax rates",
+        )
+
+    if payload.discount > Decimal("0.00") and not allow_discount_override:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only managers and owners can apply discounts",
         )
 
     if not allow_price_override:

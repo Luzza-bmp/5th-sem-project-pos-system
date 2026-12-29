@@ -2,7 +2,16 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Minus, Plus, Printer, QrCode, Search, ShoppingCart, Trash2, X } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useRef, useState } from "react";
-import { apiFetch, Invoice, monogramColors, Payment, PaymentCheckResponse, PaymentProvider, Product } from "../api/client";
+import {
+  apiFetch,
+  hasPermission,
+  Invoice,
+  monogramColors,
+  Payment,
+  PaymentCheckResponse,
+  PaymentProvider,
+  Product,
+} from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { safeHttpUrl, safeImageUrl } from "../utils/url";
 
@@ -47,9 +56,10 @@ function parseNonNegativeNumber(raw: string): number | null {
   return parsed;
 }
 
-function sanitizeLoadedSessions(rawSessions: DraftSession[]): DraftSession[] {
+function sanitizeLoadedSessions(rawSessions: DraftSession[], canPurchase = true): DraftSession[] {
   return rawSessions.map((session) => {
-    const orderType: "sale" | "purchase" = session.orderType === "purchase" ? "purchase" : "sale";
+    const orderType: "sale" | "purchase" =
+      canPurchase && session.orderType === "purchase" ? "purchase" : "sale";
     const parsedDiscount = parseNonNegativeNumber(String(session.discount ?? "0"));
     return {
       ...session,
@@ -113,6 +123,9 @@ export function PosCheckoutPage() {
   const queryClient = useQueryClient();
   const storeId = activeStore?.store_id ?? "";
   const canOverridePrice = activeStore?.role === "owner" || activeStore?.role === "manager";
+  const canPurchase = hasPermission(activeStore, "product:write");
+  const canOverrideFinancials =
+    canOverridePrice || hasPermission(activeStore, "orders:manage");
   const storageKey = `pasaley_draft_carts_${storeId}`;
 
   const [sessions, setSessions] = useState<DraftSession[]>([makeEmptySession(1)]);
@@ -144,7 +157,7 @@ export function PosCheckoutPage() {
       if (raw) {
         const parsed = JSON.parse(raw) as DraftSession[];
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const sanitized = sanitizeLoadedSessions(parsed);
+          const sanitized = sanitizeLoadedSessions(parsed, canPurchase);
           setSessions(sanitized);
           setActiveSessionId(sanitized[0].id);
           return;
@@ -156,7 +169,7 @@ export function PosCheckoutPage() {
     const fresh = makeEmptySession(1);
     setSessions([fresh]);
     setActiveSessionId(fresh.id);
-  }, [storeId, storageKey]);
+  }, [storeId, storageKey, canPurchase]);
 
   useEffect(() => {
     if (!storeId || sessions.length === 0) return;
@@ -264,9 +277,12 @@ export function PosCheckoutPage() {
         method: "POST",
         body: JSON.stringify({
           customer_name: activeSession.customerName.trim() || null,
-          discount: discountVal.toFixed(2),
-          tax_rate: parsedTaxOverride !== null ? parsedTaxOverride.toFixed(2) : undefined,
-          order_type: activeSession.orderType,
+          discount: canOverrideFinancials ? discountVal.toFixed(2) : "0.00",
+          tax_rate:
+            canOverrideFinancials && parsedTaxOverride !== null
+              ? parsedTaxOverride.toFixed(2)
+              : undefined,
+          order_type: canPurchase ? activeSession.orderType : "sale",
           payment_method: provider === "cash" ? "cash" : "khalti",
           items: activeSession.cart.map((c) => ({
             product_id: c.product.id,
@@ -404,6 +420,7 @@ export function PosCheckoutPage() {
   };
 
   const switchOrderType = (nextOrderType: "sale" | "purchase") => {
+    if (nextOrderType === "purchase" && !canPurchase) return;
     updateActiveSession((s) => ({
       ...s,
       orderType: nextOrderType,
@@ -494,11 +511,13 @@ export function PosCheckoutPage() {
       (sum, l) => sum + getEffectiveUnitPrice(l, activeSession.orderType, canOverridePrice) * l.qty,
       0
     ) + activeSession.customItems.reduce((sum, ci) => sum + ci.unit_price * ci.qty, 0);
-  const discountVal = parseNonNegativeNumber(activeSession.discount) ?? 0;
+  const discountVal = canOverrideFinancials
+    ? (parseNonNegativeNumber(activeSession.discount) ?? 0)
+    : 0;
   const storeTaxRate = Number(activeStore?.tax_rate ?? 0) || 0;
   const isTaxInclusive = Boolean(activeStore?.is_tax_inclusive);
   const rawTaxOverride = (activeSession.taxRateOverride ?? "").trim();
-  const hasTaxOverride = rawTaxOverride !== "";
+  const hasTaxOverride = canOverrideFinancials && rawTaxOverride !== "";
   const parsedTaxOverride = hasTaxOverride ? Math.min(100, Math.max(0, Number(rawTaxOverride) || 0)) : null;
   const effectiveTaxRate =
     parsedTaxOverride !== null ? parsedTaxOverride : activeSession.orderType === "sale" ? storeTaxRate : 0;
@@ -566,12 +585,14 @@ export function PosCheckoutPage() {
           >
             Sales Mode
           </button>
-          <button
-            className={`btn ${activeSession.orderType === "purchase" ? "btn-primary" : "btn-secondary"}`}
-            onClick={() => switchOrderType("purchase")}
-          >
-            Purchase Mode
-          </button>
+          {canPurchase && (
+            <button
+              className={`btn ${activeSession.orderType === "purchase" ? "btn-primary" : "btn-secondary"}`}
+              onClick={() => switchOrderType("purchase")}
+            >
+              Purchase Mode
+            </button>
+          )}
           {canOverridePrice && (
             <button className="btn btn-secondary" onClick={() => setShowCustomModal(true)}>
               + Custom Item
@@ -791,7 +812,8 @@ export function PosCheckoutPage() {
                   type="number"
                   min="0"
                   step="0.01"
-                  value={activeSession.discount}
+                  disabled={!canOverrideFinancials}
+                  value={canOverrideFinancials ? activeSession.discount : "0"}
                   onChange={(e) => handleDiscountChange(e.target.value)}
                 />
               </div>
@@ -804,8 +826,9 @@ export function PosCheckoutPage() {
                   max="100"
                   step="0.01"
                   aria-label="Cart Tax Rate (%)"
+                  disabled={!canOverrideFinancials}
                   placeholder={`Default (${activeSession.orderType === "sale" ? storeTaxRate : 0}%)`}
-                  value={activeSession.taxRateOverride ?? ""}
+                  value={canOverrideFinancials ? (activeSession.taxRateOverride ?? "") : ""}
                   onChange={(e) => updateActiveSession((s) => ({ ...s, taxRateOverride: e.target.value }))}
                 />
               </div>

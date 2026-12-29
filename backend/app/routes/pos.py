@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
-from app.dependencies import StoreContext, require_permission
+from app.dependencies import StoreContext, require_permission, resolve_member_permissions
 from app.models.invoice import Invoice
 from app.schemas.pos import (
     InvoiceCreateRequest,
@@ -45,12 +45,20 @@ def create_pos_invoice(
     ctx: StoreContext = Depends(require_permission("pos:checkout")),
     db: Session = Depends(get_db),
 ):
+    allowed_perms = resolve_member_permissions(
+        ctx.membership.role,
+        ctx.membership.custom_permissions_json,
+    )
+    is_manager_or_owner = ctx.membership.role in {"owner", "manager"}
     return create_invoice(
         db,
         store_id=ctx.store.id,
         cashier_user_id=ctx.user.id,
         payload=payload,
-        allow_price_override=ctx.membership.role in {"owner", "manager"},
+        allow_price_override=is_manager_or_owner,
+        allow_purchase_orders="product:write" in allowed_perms,
+        allow_tax_override=is_manager_or_owner or "orders:manage" in allowed_perms,
+        allow_discount_override=is_manager_or_owner or "orders:manage" in allowed_perms,
     )
 
 
