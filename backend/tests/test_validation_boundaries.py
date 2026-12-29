@@ -388,3 +388,203 @@ def test_l07_list_parties_pagination_and_bounds(client):
     assert client.get(f"/api/v1/stores/{store_id}/parties?limit=501", headers=headers).status_code == 422
     assert client.get(f"/api/v1/stores/{store_id}/parties?offset=-1", headers=headers).status_code == 422
     assert client.get(f"/api/v1/stores/{store_id}/parties?offset=2147483648", headers=headers).status_code == 422
+
+
+def test_search_and_audit_escape_like_wildcards_and_audit_tie_breaker(client, db_session):
+    from datetime import datetime, timezone
+    import uuid
+    from app.models.operations import AuditEvent
+
+    headers, store_id = _register_and_create_store(client, email="wild@pasaley.np")
+    p_percent = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "100% Pure Honey", "sku": "HNY-1", "category": "Food", "unit_type": "pcs", "unit_price": "200.00", "cost_price": "100.00", "stock_qty": 5},
+    )
+    p_plain = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "100Pure Sugar", "sku": "SUG-1", "category": "Food", "unit_type": "pcs", "unit_price": "80.00", "cost_price": "50.00", "stock_qty": 5},
+    )
+    assert p_percent.status_code == 201 and p_plain.status_code == 201
+
+    search_pct = client.get(f"/api/v1/stores/{store_id}/search?q=100%25", headers=headers)
+    assert search_pct.status_code == 200
+    names = [p["name"] for p in search_pct.json()["products"]]
+    assert names == ["100% Pure Honey"]
+
+    # Audit events with identical created_at paginate deterministically via id tie-breaker
+    ts = datetime(2026, 12, 30, 0, 0, 0, tzinfo=timezone.utc)
+    for i in range(4):
+        db_session.add(
+            AuditEvent(
+                store_id=uuid.UUID(store_id),
+                actor_name="Owner",
+                device_name="POS_100%",
+                action="test.event",
+                entity_type="test",
+                summary=f"Evt {i}",
+                created_at=ts,
+            )
+        )
+    db_session.add(
+        AuditEvent(
+            store_id=uuid.UUID(store_id),
+            actor_name="Owner",
+            device_name="POSX1000",
+            action="test.event",
+            entity_type="test",
+            summary="Other device",
+            created_at=ts,
+        )
+    )
+    db_session.commit()
+
+    # Wildcard escaping on ?device=POS_100%
+    filtered = client.get(f"/api/v1/stores/{store_id}/audit?device=POS_100%25", headers=headers)
+    assert filtered.status_code == 200
+    assert filtered.json()["total"] == 4
+
+    # Whitespace-only ?device= is treated as empty (returns all 5)
+    blank_dev = client.get(f"/api/v1/stores/{store_id}/audit?device=%20%20%20", headers=headers)
+    assert blank_dev.status_code == 200
+    assert blank_dev.json()["total"] >= 5
+
+    # Deterministic page 1 + page 2 without overlap
+    pg1 = client.get(f"/api/v1/stores/{store_id}/audit?device=POS_100%25&page=1&limit=2", headers=headers).json()["items"]
+    pg2 = client.get(f"/api/v1/stores/{store_id}/audit?device=POS_100%25&page=2&limit=2", headers=headers).json()["items"]
+    ids1 = {x["id"] for x in pg1}
+    ids2 = {x["id"] for x in pg2}
+    assert len(ids1) == 2 and len(ids2) == 2 and ids1.isdisjoint(ids2)
+
+
+def test_party_email_validation_and_store_optional_trimming(client):
+    headers, store_id = _register_and_create_store(client, email="partyemail@pasaley.np")
+
+    bad_party = client.post(
+        f"/api/v1/stores/{store_id}/parties",
+        headers=headers,
+        json={"party_type": "customer", "name": "Bad Email", "email": "not-an-email"},
+    )
+    assert bad_party.status_code == 422
+
+    blank_email_party = client.post(
+        f"/api/v1/stores/{store_id}/parties",
+        headers=headers,
+        json={"party_type": "customer", "name": "Trimmed Party", "phone": "  9800000000  ", "email": "   "},
+    )
+    assert blank_email_party.status_code == 201
+    assert blank_email_party.json()["email"] is None
+    assert blank_email_party.json()["phone"] == "9800000000"
+
+    party_id = blank_email_party.json()["id"]
+    bad_patch = client.patch(
+        f"/api/v1/stores/{store_id}/parties/{party_id}",
+        headers=headers,
+        json={"email": "invalid@@example"},
+    )
+    assert bad_patch.status_code == 422
+
+    good_patch = client.patch(
+        f"/api/v1/stores/{store_id}/parties/{party_id}",
+        headers=headers,
+        json={"email": "  valid@example.com  "},
+    )
+    assert good_patch.status_code == 200
+    assert good_patch.json()["email"] == "valid@example.com"
+
+    # create_store trims optional fields and converts whitespace-only to None
+    new_store = client.post(
+        "/api/v1/stores",
+        headers=headers,
+        json={
+            "name": "  Trimmed Mart  ",
+            "theme_color": "#1E88E5",
+            "currency_code": "NPR",
+            "address": "   ",
+            "phone": "  01-555000  ",
+            "business_category": "  Grocery  ",
+        },
+    )
+    assert new_store.status_code == 201
+    assert new_store.json()["name"] == "Trimmed Mart"
+    assert new_store.json()["address"] is None
+    assert new_store.json()["phone"] == "01-555000"
+    assert new_store.json()["business_category"] == "Grocery"
+
+
+def test_accept_invite_clears_custom_permissions_on_role_change_and_handles_integrity_error(client, db_session, monkeypatch):
+    import uuid
+    from sqlalchemy.exc import IntegrityError
+    from app.models.member import Member
+
+    owner_headers, store_id = _register_and_create_store(client, email="invclear-owner@pasaley.np")
+    staff_reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "invclear-staff@pasaley.np", "full_name": "Staff User", "password": "StrongPassword123"},
+    )
+    assert staff_reg.status_code == 201
+    staff_headers = {"Authorization": f"Bearer {staff_reg.json()['access_token']}"}
+    staff_user_id = staff_reg.json()["user"]["id"]
+
+    # Invite as cashier and accept
+    inv1 = client.post(
+        f"/api/v1/stores/{store_id}/invites",
+        headers=owner_headers,
+        json={"email": "invclear-staff@pasaley.np", "role": "cashier"},
+    )
+    assert inv1.status_code == 201
+    acc1 = client.post(
+        "/api/v1/stores/invites/accept",
+        headers=staff_headers,
+        json={"token": inv1.json()["invite_token"]},
+    )
+    assert acc1.status_code == 200
+
+    # Grant custom permission while cashier
+    member = db_session.query(Member).filter(Member.store_id == uuid.UUID(store_id), Member.user_id == uuid.UUID(staff_user_id)).first()
+    assert member is not None
+    patch = client.patch(
+        f"/api/v1/stores/{store_id}/members/{member.id}",
+        headers=owner_headers,
+        json={"role": "cashier", "is_active": True, "custom_permissions": ["audit:read"]},
+    )
+    assert patch.status_code == 200
+
+    # Invite same user as manager -> accepting must clear stale custom_permissions_json
+    inv2 = client.post(
+        f"/api/v1/stores/{store_id}/invites",
+        headers=owner_headers,
+        json={"email": "invclear-staff@pasaley.np", "role": "manager"},
+    )
+    assert inv2.status_code == 201
+    acc2 = client.post(
+        "/api/v1/stores/invites/accept",
+        headers=staff_headers,
+        json={"token": inv2.json()["invite_token"]},
+    )
+    assert acc2.status_code == 200
+    db_session.refresh(member)
+    assert member.role == "manager"
+    assert member.custom_permissions_json == "[]"
+
+    # Concurrent IntegrityError on accept_invite returns 409 cleanly
+    inv3 = client.post(
+        f"/api/v1/stores/{store_id}/invites",
+        headers=owner_headers,
+        json={"email": "invclear-staff@pasaley.np", "role": "cashier"},
+    )
+    assert inv3.status_code == 201
+    orig_commit = db_session.commit
+
+    def _boom_commit():
+        raise IntegrityError("stmt", {}, Exception("duplicate key"))
+
+    monkeypatch.setattr(db_session, "commit", _boom_commit)
+    conflict = client.post(
+        "/api/v1/stores/invites/accept",
+        headers=staff_headers,
+        json={"token": inv3.json()["invite_token"]},
+    )
+    monkeypatch.setattr(db_session, "commit", orig_commit)
+    assert conflict.status_code == 409

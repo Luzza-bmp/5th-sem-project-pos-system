@@ -137,4 +137,67 @@ describe("ActivitySearchPage filter & pagination (BUG-22)", () => {
     expect(mockApiFetch).toHaveBeenCalledWith("/stores/store-1/audit?page=1&limit=15");
     expect(screen.getByText("Event page 1")).toBeInTheDocument();
   });
+
+  it("shows loading state, resets on store switch, and ignores stale responses", async () => {
+    let resolveStore1!: (v: unknown) => void;
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.startsWith("/stores/store-1/audit")) {
+        return new Promise((resolve) => {
+          resolveStore1 = resolve;
+        });
+      }
+      return Promise.resolve({
+        page: 1,
+        limit: 15,
+        total: 1,
+        items: [
+          {
+            id: "ev-s2",
+            actor_name: "Owner",
+            device_name: "Store2POS",
+            action: "sale",
+            summary: "Store 2 event",
+            created_at: "2026-12-15T10:00:00Z",
+          },
+        ],
+      });
+    });
+
+    const { rerender } = render(<ActivitySearchPage />);
+    expect(screen.getByText("Loading activity...")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText("Filter by device name..."), {
+      target: { value: "Front" },
+    });
+
+    mockActiveStore = { ...mockActiveStore, store_id: "store-2", store_name: "Store 2" };
+    rerender(<ActivitySearchPage />);
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText("Store 2 event")).toBeInTheDocument();
+    expect((screen.getByPlaceholderText("Filter by device name...") as HTMLInputElement).value).toBe("");
+
+    resolveStore1?.({
+      page: 1,
+      limit: 15,
+      total: 1,
+      items: [
+        {
+          id: "ev-stale",
+          actor_name: "Owner",
+          device_name: "OldPOS",
+          action: "sale",
+          summary: "Stale Store 1 event",
+          created_at: "2026-12-15T10:00:00Z",
+        },
+      ],
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByText("Stale Store 1 event")).not.toBeInTheDocument();
+  });
 });

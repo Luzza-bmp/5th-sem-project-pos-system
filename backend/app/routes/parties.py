@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, TypeAdapter, field_validator, model_validator
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -14,6 +14,26 @@ from app.schemas.common import PG_INT32_MAX, require_non_blank, require_non_blan
 from app.services.audit_service import log_audit
 
 router = APIRouter(prefix="/stores/{store_id}/parties", tags=["Customers & Suppliers"])
+
+_EMAIL_ADAPTER = TypeAdapter(EmailStr)
+
+
+def _validate_optional_email(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > 255:
+        raise ValueError("email must be at most 255 characters")
+    _EMAIL_ADAPTER.validate_python(cleaned)
+    return cleaned
+
+
+def _strip_optional_str(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return value.strip() or None
 
 NON_NULLABLE_PARTY_UPDATE_FIELDS = (
     "name",
@@ -39,6 +59,16 @@ class PartyCreateRequest(BaseModel):
     def validate_name(cls, value: str) -> str:
         return require_non_blank(value, min_length=1, field_label="name")
 
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str | None) -> str | None:
+        return _validate_optional_email(value)
+
+    @field_validator("phone", "address", "notes")
+    @classmethod
+    def strip_optional_fields(cls, value: str | None) -> str | None:
+        return _strip_optional_str(value)
+
 
 class PartyUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
@@ -54,6 +84,16 @@ class PartyUpdateRequest(BaseModel):
     @classmethod
     def validate_name(cls, value: str | None) -> str | None:
         return require_non_blank_optional(value, min_length=1, field_label="name")
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str | None) -> str | None:
+        return _validate_optional_email(value)
+
+    @field_validator("phone", "address", "notes")
+    @classmethod
+    def strip_optional_fields(cls, value: str | None) -> str | None:
+        return _strip_optional_str(value)
 
     @model_validator(mode="after")
     def reject_explicit_nulls(self) -> "PartyUpdateRequest":

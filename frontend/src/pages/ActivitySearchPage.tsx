@@ -1,5 +1,5 @@
 import { Activity, ChevronLeft, ChevronRight, Monitor } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, AuditEventItem, hasPermission } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
@@ -16,26 +16,41 @@ export function ActivitySearchPage() {
   const [deviceInput, setDeviceInput] = useState("");
   const [appliedDevice, setAppliedDevice] = useState("");
   const [data, setData] = useState<AuditPageResponse | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
 
   const storeId = activeStore?.store_id;
   const canReadAudit = hasPermission(activeStore, "audit:read");
-  const [prevStoreId, setPrevStoreId] = useState(storeId);
-  if (storeId !== prevStoreId) {
-    setPrevStoreId(storeId);
-    if (page !== 1) setPage(1);
-  }
+
+  useEffect(() => {
+    loadSeqRef.current += 1;
+    setPage(1);
+    setDeviceInput("");
+    setAppliedDevice("");
+    setData(null);
+    setError(null);
+    setIsLoading(false);
+  }, [storeId]);
 
   const loadFeed = useCallback(async (targetPage: number, dev: string) => {
     if (!storeId || !canReadAudit) return;
+    const seq = ++loadSeqRef.current;
     setError(null);
+    setIsLoading(true);
     try {
       const qs = new URLSearchParams({ page: String(targetPage), limit: "15" });
       if (dev.trim()) qs.set("device", dev.trim());
       const res = await apiFetch<AuditPageResponse>(`/stores/${storeId}/audit?${qs.toString()}`);
+      if (seq !== loadSeqRef.current) return;
       setData(res);
     } catch (e) {
+      if (seq !== loadSeqRef.current) return;
       setError((e as Error).message);
+    } finally {
+      if (seq === loadSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [storeId, canReadAudit]);
 
@@ -118,7 +133,13 @@ export function ActivitySearchPage() {
             </tr>
           </thead>
           <tbody>
-            {!data || data.items.length === 0 ? (
+            {isLoading && !data ? (
+              <tr>
+                <td colSpan={5} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
+                  Loading activity...
+                </td>
+              </tr>
+            ) : !data || data.items.length === 0 ? (
               <tr>
                 <td colSpan={5} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
                   No audit events recorded yet. Perform actions in POS, Inventory, or Settings to see events here.
@@ -156,10 +177,18 @@ export function ActivitySearchPage() {
           Showing page {page} of {totalPages} ({data?.total ?? 0} total events)
         </div>
         <div style={{ display: "flex", gap: 8 }}>
-          <button className="btn btn-secondary" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
+          <button
+            className="btn btn-secondary"
+            disabled={isLoading || page <= 1}
+            onClick={() => setPage((p) => p - 1)}
+          >
             <ChevronLeft size={15} /> Prev
           </button>
-          <button className="btn btn-secondary" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
+          <button
+            className="btn btn-secondary"
+            disabled={isLoading || page >= totalPages}
+            onClick={() => setPage((p) => p + 1)}
+          >
             Next <ChevronRight size={15} />
           </button>
         </div>

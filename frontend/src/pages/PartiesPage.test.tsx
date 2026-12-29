@@ -339,4 +339,23 @@ describe("PartiesPage permission gating (H-11)", () => {
     expect(screen.getByText("Bina Store")).toBeInTheDocument();
     expect(screen.queryByText("Asha Kirana")).not.toBeInTheDocument();
   });
+
+  it("shows loading state while fetching and renders email input with type=email", async () => {
+    let resolveParties!: (v: Party[]) => void;
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path === "/stores/store-1/parties" && !opts?.method) {
+        return new Promise((resolve) => {
+          resolveParties = resolve;
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    renderPartiesPage();
+    expect(screen.getByText("Loading...")).toBeInTheDocument();
+    expect((screen.getByPlaceholderText("Email") as HTMLInputElement).type).toBe("email");
+
+    resolveParties?.(sampleParties);
+    await screen.findByText("Himalayan Distributors");
+  });
 });

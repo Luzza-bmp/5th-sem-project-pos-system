@@ -35,6 +35,7 @@ export function PartiesPage() {
   const [openingBalance, setOpeningBalance] = useState("0");
   const [receivable, setReceivable] = useState("0");
   const [payable, setPayable] = useState("0");
+  const [isLoading, setIsLoading] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const [settlingId, setSettlingId] = useState<string | null>(null);
   const [confirmSettle, setConfirmSettle] = useState<{
@@ -49,6 +50,7 @@ export function PartiesPage() {
   activeStoreIdRef.current = storeId;
 
   useEffect(() => {
+    loadSeqRef.current += 1;
     setParties([]);
     setName("");
     setPhone("");
@@ -56,6 +58,7 @@ export function PartiesPage() {
     setOpeningBalance("0");
     setReceivable("0");
     setPayable("0");
+    setIsLoading(false);
     setIsCreating(false);
     setSettlingId(null);
     setConfirmSettle(null);
@@ -65,6 +68,7 @@ export function PartiesPage() {
   const loadParties = useCallback(async () => {
     if (!storeId) return;
     const seq = ++loadSeqRef.current;
+    setIsLoading(true);
     try {
       const data = await apiFetch<Party[]>(`/stores/${storeId}/parties`);
       if (seq !== loadSeqRef.current) return;
@@ -72,6 +76,10 @@ export function PartiesPage() {
     } catch (e) {
       if (seq !== loadSeqRef.current) return;
       setError((e as Error).message);
+    } finally {
+      if (seq === loadSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [storeId]);
 
@@ -112,9 +120,9 @@ export function PartiesPage() {
     try {
       const payload = {
         party_type: tab,
-        name,
-        phone: phone || null,
-        email: email || null,
+        name: name.trim(),
+        phone: phone.trim() || null,
+        email: email.trim() || null,
         opening_balance: Number(openingBalance) || 0,
         ...(tab === "customer"
           ? { receivable_balance: Number(receivable) || 0 }
@@ -225,7 +233,7 @@ export function PartiesPage() {
           </label>
           <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
             Email
-            <input className="input" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} />
+            <input className="input" type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} />
           </label>
           <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
             Opening Balance
@@ -260,7 +268,13 @@ export function PartiesPage() {
             </tr>
           </thead>
           <tbody>
-            {filtered.length === 0 ? (
+            {isLoading && parties.length === 0 ? (
+              <tr>
+                <td colSpan={canWriteParties ? 5 : 4} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
+                  Loading...
+                </td>
+              </tr>
+            ) : filtered.length === 0 ? (
               <tr>
                 <td colSpan={canWriteParties ? 5 : 4} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
                   No {tab}s added yet.
