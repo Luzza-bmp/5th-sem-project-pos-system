@@ -531,16 +531,19 @@ def test_khalti_verify_uses_for_update_and_postgres_finalize_function(monkeypatc
     invoice_q.filter.return_value.with_for_update.return_value.first.return_value = fake_invoice
 
     finalize_inv_q = MagicMock()
-    finalize_inv_q.options.return_value.filter.return_value.first.return_value = fake_invoice
+    finalize_inv_q.filter.return_value.with_for_update.return_value.first.return_value = fake_invoice
     finalize_inv_q.options.return_value.filter.return_value.one.return_value = fake_invoice
 
     finalize_pay_q = MagicMock()
     finalize_pay_q.filter.return_value.first.return_value = fake_payment
 
+    finalize_items_q = MagicMock()
+    finalize_items_q.filter.return_value.all.return_value = []
+
     notif_pref_q = MagicMock()
     notif_pref_q.filter.return_value.first.return_value = None
 
-    ordered_queries = [payment_q, invoice_q, finalize_inv_q, finalize_pay_q, finalize_inv_q]
+    ordered_queries = [payment_q, invoice_q, finalize_inv_q, finalize_pay_q, finalize_items_q, finalize_inv_q]
 
     def _query_dispatch(model):
         if getattr(model, "__name__", None) == "NotificationPreference":

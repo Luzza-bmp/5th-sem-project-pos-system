@@ -20,6 +20,15 @@ from app.schemas.pos import InvoiceCreateRequest, InvoiceUpdateRequest
 from app.services.audit_service import create_notification, log_audit
 
 
+def _reload_invoice_with_relations(db: Session, store_id: uuid.UUID, invoice_id: uuid.UUID) -> Invoice:
+    return (
+        db.query(Invoice)
+        .options(joinedload(Invoice.items), joinedload(Invoice.payments))
+        .filter(Invoice.id == invoice_id, Invoice.store_id == store_id)
+        .one()
+    )
+
+
 def _compute_tax_and_total(
     subtotal: Decimal,
     discount: Decimal,
@@ -217,10 +226,11 @@ def finalize_invoice(
     actor_user_id: uuid.UUID,
     commit: bool = True,
 ) -> Invoice:
+    # Lock the invoice row without joinedload so PostgreSQL FOR UPDATE never fails on outer joins.
     invoice = (
         db.query(Invoice)
-        .options(joinedload(Invoice.items), joinedload(Invoice.payments))
         .filter(Invoice.id == invoice_id, Invoice.store_id == store_id)
+        .with_for_update()
         .first()
     )
     if invoice is None:
@@ -228,7 +238,7 @@ def finalize_invoice(
 
     # Idempotency guard: finalizing an already-paid invoice never deducts stock twice
     if invoice.status == "paid":
-        return invoice
+        return _reload_invoice_with_relations(db, store_id, invoice.id)
 
     if invoice.status == "cancelled":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cancelled invoice cannot be finalized")
@@ -249,6 +259,12 @@ def finalize_invoice(
         )
 
     is_postgres = db.bind is not None and db.bind.dialect.name == "postgresql"
+    items = (
+        db.query(InvoiceItem)
+        .filter(InvoiceItem.invoice_id == invoice.id, InvoiceItem.store_id == store_id)
+        .all()
+    )
+    sorted_items = sorted(items, key=lambda i: str(i.product_id))
 
     # Atomic stock adjustment per item (safe against concurrent checkouts on both Postgres & SQLite)
     try:
@@ -289,7 +305,7 @@ def finalize_invoice(
                 raise
 
             db.expire(invoice, ["status", "finalized_at", "updated_at"])
-            for item in sorted(invoice.items, key=lambda i: str(i.product_id)):
+            for item in sorted_items:
                 if invoice.order_type != "purchase":
                     updated_product = db.get(Product, item.product_id)
                     if updated_product is not None:
@@ -308,7 +324,7 @@ def finalize_invoice(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=f"Unsupported invoice order_type '{invoice.order_type}'",
                 )
-            for item in sorted(invoice.items, key=lambda i: str(i.product_id)):
+            for item in sorted_items:
                 if invoice.order_type == "purchase":
                     stmt = (
                         update(Product)
@@ -406,12 +422,7 @@ def finalize_invoice(
             detail="Failed to finalize invoice atomically",
         ) from exc
 
-    return (
-        db.query(Invoice)
-        .options(joinedload(Invoice.items), joinedload(Invoice.payments))
-        .filter(Invoice.id == invoice.id)
-        .one()
-    )
+    return _reload_invoice_with_relations(db, store_id, invoice.id)
 
 
 
@@ -425,8 +436,8 @@ def update_invoice(
 ) -> Invoice:
     invoice = (
         db.query(Invoice)
-        .options(joinedload(Invoice.items), joinedload(Invoice.payments))
         .filter(Invoice.id == invoice_id, Invoice.store_id == store_id)
+        .with_for_update()
         .first()
     )
     if invoice is None:
@@ -462,8 +473,7 @@ def update_invoice(
         summary=f"Edited order {invoice.invoice_number}",
     )
     db.commit()
-    db.refresh(invoice)
-    return invoice
+    return _reload_invoice_with_relations(db, store_id, invoice.id)
 
 
 def void_or_return_invoice(
@@ -477,18 +487,23 @@ def void_or_return_invoice(
 ) -> Invoice:
     invoice = (
         db.query(Invoice)
-        .options(joinedload(Invoice.items), joinedload(Invoice.payments))
         .filter(Invoice.id == invoice_id, Invoice.store_id == store_id)
+        .with_for_update()
         .first()
     )
     if invoice is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
     if invoice.status == target_status:
-        return invoice
+        return _reload_invoice_with_relations(db, store_id, invoice.id)
 
     was_paid = invoice.status == "paid"
     if was_paid:
-        for item in invoice.items:
+        items = (
+            db.query(InvoiceItem)
+            .filter(InvoiceItem.invoice_id == invoice.id, InvoiceItem.store_id == store_id)
+            .all()
+        )
+        for item in sorted(items, key=lambda i: str(i.product_id)):
             delta = -item.qty if invoice.order_type == "purchase" else item.qty
             db.execute(
                 update(Product)
@@ -525,8 +540,7 @@ def void_or_return_invoice(
         summary=f"{target_status.title()} {invoice.invoice_number}" + (f" ({reason})" if reason else ""),
     )
     db.commit()
-    db.refresh(invoice)
-    return invoice
+    return _reload_invoice_with_relations(db, store_id, invoice.id)
 
 
 def cancel_draft_invoice(
