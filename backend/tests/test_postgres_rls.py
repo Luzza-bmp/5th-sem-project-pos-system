@@ -1070,7 +1070,7 @@ def test_rls_operational_writes_by_role_custom_permissions_and_cross_tenant(pg_c
             {"id": pay_id, "sid": store_a, "iid": inv_id},
         )
         assert pg_conn.execute(
-            text("UPDATE public.payments SET status = 'verified' WHERE id = :id"),
+            text("UPDATE public.payments SET status = 'failed' WHERE id = :id"),
             {"id": pay_id},
         ).rowcount == 1
 
@@ -2363,3 +2363,398 @@ def test_rls_invite_role_escalation_blocked_on_insert_and_update(pg_conn):
         ).rowcount
         == 1
     )
+
+def test_rls_mark_invoice_pending_payment_cashier_and_restrictions(pg_conn):
+    from app.security import hash_token
+
+    owner_a, store_a, _, _ = _provision_tenant(pg_conn, "pay-init-owner-a")
+    owner_b, store_b, _, _ = _provision_tenant(pg_conn, "pay-init-owner-b")
+    cashier_id, _, _, cashier_email = _provision_tenant(pg_conn, "pay-init-cashier")
+    manager_id, _, _, manager_email = _provision_tenant(pg_conn, "pay-init-mgr")
+    inactive_id, _, _, inactive_email = _provision_tenant(pg_conn, "pay-init-inactive")
+
+    for uid, email, role, member_status in (
+        (cashier_id, cashier_email, "cashier", "active"),
+        (manager_id, manager_email, "manager", "active"),
+        (inactive_id, inactive_email, "cashier", "inactive"),
+    ):
+        _set_rls_user(pg_conn, owner_a)
+        pg_conn.execute(
+            text(
+                """
+                INSERT INTO public.invites (id, store_id, email, role, token_hash, created_by_user_id, expires_at)
+                VALUES (:id, :store_id, :email, :role, :token_hash, :created_by, :expires_at)
+                """
+            ),
+            {
+                "id": uuid.uuid4(),
+                "store_id": store_a,
+                "email": email,
+                "role": role,
+                "token_hash": hash_token(uuid.uuid4().hex),
+                "created_by": owner_a,
+                "expires_at": datetime.now(timezone.utc) + timedelta(days=1),
+            },
+        )
+        _set_rls_user(pg_conn, uid)
+        pg_conn.execute(
+            text(
+                """
+                INSERT INTO public.members (id, user_id, store_id, role, status)
+                VALUES (:id, :user_id, :store_id, :role, :status)
+                """
+            ),
+            {
+                "id": uuid.uuid4(),
+                "user_id": uid,
+                "store_id": store_a,
+                "role": role,
+                "status": member_status,
+            },
+        )
+
+    # Seed draft invoices in Store A and Store B
+    _set_rls_user(pg_conn, owner_a)
+    inv_a = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.invoices (
+                id, store_id, cashier_user_id, invoice_number,
+                subtotal, discount, tax_rate, tax_amount, is_tax_inclusive, total, status
+            )
+            VALUES (
+                :id, :store_id, :uid, :num,
+                100.00, 10.00, 0.00, 0.00, false, 90.00, 'draft'
+            )
+            """
+        ),
+        {"id": inv_a, "store_id": store_a, "uid": cashier_id, "num": f"INV-{uuid.uuid4().hex[:6]}"},
+    )
+
+    _set_rls_user(pg_conn, owner_b)
+    inv_b = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.invoices (
+                id, store_id, cashier_user_id, invoice_number,
+                subtotal, discount, tax_rate, tax_amount, is_tax_inclusive, total, status
+            )
+            VALUES (
+                :id, :store_id, :uid, :num,
+                200.00, 0.00, 0.00, 0.00, false, 200.00, 'draft'
+            )
+            """
+        ),
+        {"id": inv_b, "store_id": store_b, "uid": owner_b, "num": f"INV-{uuid.uuid4().hex[:6]}"},
+    )
+
+    # 1. Unauthenticated context cannot call mark_invoice_pending_payment
+    _set_rls_user(pg_conn, None)
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text("SELECT public.mark_invoice_pending_payment(:sid, :iid)"),
+                {"sid": store_a, "iid": inv_a},
+            )
+
+    # 2. Inactive store member cannot call mark_invoice_pending_payment
+    _set_rls_user(pg_conn, inactive_id)
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text("SELECT public.mark_invoice_pending_payment(:sid, :iid)"),
+                {"sid": store_a, "iid": inv_a},
+            )
+
+    # 3. Cross-store owner (Store B) cannot transition Store A invoice
+    _set_rls_user(pg_conn, owner_b)
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text("SELECT public.mark_invoice_pending_payment(:sid, :iid)"),
+                {"sid": store_a, "iid": inv_a},
+            )
+
+    # 4. Cashier in Store A cannot transition another store's invoice
+    _set_rls_user(pg_conn, cashier_id)
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text("SELECT public.mark_invoice_pending_payment(:sid, :iid)"),
+                {"sid": store_a, "iid": inv_b},
+            )
+
+    # 5. Failed initiation inside a transaction rolls back invoice status cleanly
+    with pytest.raises(Exception):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text("SELECT public.mark_invoice_pending_payment(:sid, :iid)"),
+                {"sid": store_a, "iid": inv_a},
+            )
+            # Trigger check constraint violation on payments (negative amount)
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.payments (id, store_id, invoice_id, amount, payment_method, status)
+                    VALUES (:id, :sid, :iid, -10.00, 'khalti_test', 'initiated')
+                    """
+                ),
+                {"id": uuid.uuid4(), "sid": store_a, "iid": inv_a},
+            )
+    assert (
+        pg_conn.execute(text("SELECT status FROM public.invoices WHERE id = :iid"), {"iid": inv_a}).scalar()
+        == "draft"
+    )
+
+    # 6. Active cashier can legitimately initiate payment & mark invoice pending_payment without altering amounts
+    pg_conn.execute(
+        text("SELECT public.mark_invoice_pending_payment(:sid, :iid)"),
+        {"sid": store_a, "iid": inv_a},
+    )
+    row = pg_conn.execute(
+        text("SELECT status, subtotal, discount, tax_amount, total FROM public.invoices WHERE id = :iid"),
+        {"iid": inv_a},
+    ).one()
+    assert row.status == "pending_payment"
+    assert float(row.subtotal) == 100.00
+    assert float(row.discount) == 10.00
+    assert float(row.tax_amount) == 0.00
+    assert float(row.total) == 90.00
+
+    # 7. Manager & owner retain direct UPDATE rights via invoices_update_managers and can use the function
+    _set_rls_user(pg_conn, manager_id)
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.invoices SET status = 'pending' WHERE id = :iid"),
+            {"iid": inv_a},
+        ).rowcount
+        == 1
+    )
+    pg_conn.execute(
+        text("SELECT public.mark_invoice_pending_payment(:sid, :iid)"),
+        {"sid": store_a, "iid": inv_a},
+    )
+    assert (
+        pg_conn.execute(text("SELECT status FROM public.invoices WHERE id = :iid"), {"iid": inv_a}).scalar()
+        == "pending_payment"
+    )
+
+    # 8. Invalid status transitions (paid, cancelled, refunded) are rejected
+    _set_rls_user(pg_conn, owner_a)
+    for terminal_status in ("paid", "cancelled", "refunded"):
+        pg_conn.execute(
+            text("UPDATE public.invoices SET status = :st WHERE id = :iid"),
+            {"st": terminal_status, "iid": inv_a},
+        )
+        _set_rls_user(pg_conn, cashier_id)
+        with pytest.raises(ProgrammingError):
+            with pg_conn.begin_nested():
+                pg_conn.execute(
+                    text("SELECT public.mark_invoice_pending_payment(:sid, :iid)"),
+                    {"sid": store_a, "iid": inv_a},
+                )
+        _set_rls_user(pg_conn, owner_a)
+        assert (
+            pg_conn.execute(text("SELECT status FROM public.invoices WHERE id = :iid"), {"iid": inv_a}).scalar()
+            == terminal_status
+        )
+
+
+def test_rls_payments_hardening_and_finalize_verified_invoice(pg_conn):
+    from app.security import hash_token
+
+    owner_a, store_a, _, _ = _provision_tenant(pg_conn, "fin-owner-a")
+    cashier_id, _, _, cashier_email = _provision_tenant(pg_conn, "fin-cashier")
+
+    _set_rls_user(pg_conn, owner_a)
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.invites (id, store_id, email, role, token_hash, created_by_user_id, expires_at)
+            VALUES (:id, :store_id, :email, 'cashier', :token_hash, :created_by, :expires_at)
+            """
+        ),
+        {
+            "id": uuid.uuid4(),
+            "store_id": store_a,
+            "email": cashier_email,
+            "token_hash": hash_token(uuid.uuid4().hex),
+            "created_by": owner_a,
+            "expires_at": datetime.now(timezone.utc) + timedelta(days=1),
+        },
+    )
+    _set_rls_user(pg_conn, cashier_id)
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.members (id, user_id, store_id, role, status)
+            VALUES (:id, :user_id, :store_id, 'cashier', 'active')
+            """
+        ),
+        {"id": uuid.uuid4(), "user_id": cashier_id, "store_id": store_a},
+    )
+
+    _set_rls_user(pg_conn, owner_a)
+    prod_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.products (id, store_id, name, price, stock)
+            VALUES (:id, :sid, 'RLS Tea', 100.00, 5)
+            """
+        ),
+        {"id": prod_id, "sid": store_a},
+    )
+
+    def _seed_invoice(order_type: str, qty: int, total: float):
+        iid = uuid.uuid4()
+        pg_conn.execute(
+            text(
+                """
+                INSERT INTO public.invoices (
+                    id, store_id, cashier_user_id, invoice_number,
+                    subtotal, discount, tax_rate, tax_amount, is_tax_inclusive, total, status, order_type
+                )
+                VALUES (
+                    :id, :sid, :uid, :num,
+                    :tot, 0.00, 0.00, 0.00, false, :tot, 'pending_payment', :otype
+                )
+                """
+            ),
+            {"id": iid, "sid": store_a, "uid": cashier_id, "num": f"INV-{uuid.uuid4().hex[:6]}", "tot": total, "otype": order_type},
+        )
+        pg_conn.execute(
+            text(
+                """
+                INSERT INTO public.items (id, store_id, invoice_id, product_id, qty, unit_price, product_name_snapshot, line_total)
+                VALUES (:id, :sid, :iid, :pid, :qty, 100.00, 'RLS Tea', :tot)
+                """
+            ),
+            {"id": uuid.uuid4(), "sid": store_a, "iid": iid, "pid": prod_id, "qty": qty, "tot": total},
+        )
+        return iid
+
+    inv_sale = _seed_invoice("sale", 2, 200.00)
+    inv_bad_type = _seed_invoice("return", 1, 100.00)
+    inv_short_stock = _seed_invoice("sale", 99, 9900.00)
+
+    # 1. Cashier cannot directly INSERT a payment with status='verified' or UPDATE to 'verified'
+    _set_rls_user(pg_conn, cashier_id)
+    with pytest.raises(Exception):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.payments (id, store_id, invoice_id, amount, payment_method, status)
+                    VALUES (:id, :sid, :iid, 200.00, 'khalti_test', 'verified')
+                    """
+                ),
+                {"id": uuid.uuid4(), "sid": store_a, "iid": inv_sale},
+            )
+
+    pay_sale = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.payments (id, store_id, invoice_id, amount, payment_method, status)
+            VALUES (:id, :sid, :iid, 200.00, 'khalti_test', 'initiated')
+            """
+        ),
+        {"id": pay_sale, "sid": store_a, "iid": inv_sale},
+    )
+    with pytest.raises(Exception):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text("UPDATE public.payments SET status = 'verified' WHERE id = :pid"),
+                {"pid": pay_sale},
+            )
+
+    # Sensitive payment fields (amount, invoice_id, store_id, provider_ref, verified_at) cannot be updated directly
+    for col_stmt in (
+        "UPDATE public.payments SET amount = 1.00 WHERE id = :pid",
+        "UPDATE public.payments SET provider_ref = 'SPOOF' WHERE id = :pid",
+        "UPDATE public.payments SET verified_at = NOW() WHERE id = :pid",
+    ):
+        with pytest.raises(Exception):
+            with pg_conn.begin_nested():
+                pg_conn.execute(text(col_stmt), {"pid": pay_sale})
+
+    # 2. mark_payment_verified + finalize_verified_invoice succeed for sale and deduct stock once
+    pg_conn.execute(text("SELECT public.mark_payment_verified(:sid, :pid, NULL)"), {"sid": store_a, "pid": pay_sale})
+    pg_conn.execute(text("SELECT public.finalize_verified_invoice(:sid, :iid)"), {"sid": store_a, "iid": inv_sale})
+    assert pg_conn.execute(text("SELECT stock FROM public.products WHERE id = :pid"), {"pid": prod_id}).scalar() == 3
+
+    # Repeated finalization is idempotent
+    pg_conn.execute(text("SELECT public.finalize_verified_invoice(:sid, :iid)"), {"sid": store_a, "iid": inv_sale})
+    assert pg_conn.execute(text("SELECT stock FROM public.products WHERE id = :pid"), {"pid": prod_id}).scalar() == 3
+
+    # Unsupported order_type fails
+    pay_bad = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.payments (id, store_id, invoice_id, amount, payment_method, status)
+            VALUES (:id, :sid, :iid, 100.00, 'khalti_test', 'initiated')
+            """
+        ),
+        {"id": pay_bad, "sid": store_a, "iid": inv_bad_type},
+    )
+    pg_conn.execute(text("SELECT public.mark_payment_verified(:sid, :pid, NULL)"), {"sid": store_a, "pid": pay_bad})
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(text("SELECT public.finalize_verified_invoice(:sid, :iid)"), {"sid": store_a, "iid": inv_bad_type})
+
+    # Insufficient stock rolls back cleanly
+    pay_short = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.payments (id, store_id, invoice_id, amount, payment_method, status)
+            VALUES (:id, :sid, :iid, 9900.00, 'khalti_test', 'initiated')
+            """
+        ),
+        {"id": pay_short, "sid": store_a, "iid": inv_short_stock},
+    )
+    pg_conn.execute(text("SELECT public.mark_payment_verified(:sid, :pid, NULL)"), {"sid": store_a, "pid": pay_short})
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(text("SELECT public.finalize_verified_invoice(:sid, :iid)"), {"sid": store_a, "iid": inv_short_stock})
+    assert pg_conn.execute(text("SELECT stock FROM public.products WHERE id = :pid"), {"pid": prod_id}).scalar() == 3
+
+    # 3. Inactive member and cross-store owner are denied mark_payment_verified / finalize_verified_invoice
+    owner_b, _, _, _ = _provision_tenant(pg_conn, "fin-owner-b")
+    inactive_id, _, _, inactive_email = _provision_tenant(pg_conn, "fin-inactive")
+    _add_store_member(
+        pg_conn,
+        owner_id=owner_a,
+        store_id=store_a,
+        user_id=inactive_id,
+        email=inactive_email,
+        role="cashier",
+        status="inactive",
+    )
+    _set_rls_user(pg_conn, owner_a)
+    inv_perm = _seed_invoice("sale", 1, 100.00)
+    pay_perm = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.payments (id, store_id, invoice_id, amount, payment_method, status)
+            VALUES (:id, :sid, :iid, 100.00, 'khalti_test', 'initiated')
+            """
+        ),
+        {"id": pay_perm, "sid": store_a, "iid": inv_perm},
+    )
+
+    for denied_uid in (inactive_id, owner_b):
+        _set_rls_user(pg_conn, denied_uid)
+        for stmt, params in (
+            ("SELECT public.mark_invoice_pending_payment(:sid, :iid)", {"sid": store_a, "iid": inv_perm}),
+            ("SELECT public.mark_payment_verified(:sid, :pid, NULL)", {"sid": store_a, "pid": pay_perm}),
+            ("SELECT public.finalize_verified_invoice(:sid, :iid)", {"sid": store_a, "iid": inv_perm}),
+        ):
+            with pytest.raises(ProgrammingError):
+                with pg_conn.begin_nested():
+                    pg_conn.execute(text(stmt), params)

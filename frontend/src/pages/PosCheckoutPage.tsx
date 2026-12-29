@@ -1,10 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Minus, Plus, Printer, QrCode, Search, ShoppingCart, Trash2, X } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
-import { useEffect, useState } from "react";
-import { apiFetch, Invoice, monogramColors, Payment, PaymentProvider, Product } from "../api/client";
+import { useEffect, useRef, useState } from "react";
+import { apiFetch, Invoice, monogramColors, Payment, PaymentCheckResponse, PaymentProvider, Product } from "../api/client";
 import { useAuth } from "../context/AuthContext";
-import { safeImageUrl } from "../utils/url";
+import { safeHttpUrl, safeImageUrl } from "../utils/url";
 
 interface CartLine {
   product: Product;
@@ -129,6 +129,15 @@ export function PosCheckoutPage() {
   const [customPrice, setCustomPrice] = useState("");
 
   useEffect(() => {
+    setActivePayment(null);
+    setPolledPayment(null);
+    setPollDetail(null);
+    setPaidReceipt(null);
+    setErrorMsg(null);
+    finalizedPaymentIdRef.current = null;
+  }, [storeId]);
+
+  useEffect(() => {
     if (!storeId) return;
     try {
       const raw = localStorage.getItem(storageKey);
@@ -194,6 +203,61 @@ export function PosCheckoutPage() {
     void queryClient.invalidateQueries({ queryKey: ["notifications", storeId] });
   };
 
+  const isTerminalPaymentStatus = (s: string) => s === "verified" || s === "failed" || s === "expired";
+
+  const [polledPayment, setPolledPayment] = useState<Payment | null>(null);
+  const [pollDetail, setPollDetail] = useState<string | null>(null);
+  const finalizedPaymentIdRef = useRef<string | null>(null);
+  const handlePaymentFinalizedRef = useRef(handlePaymentFinalized);
+  handlePaymentFinalizedRef.current = handlePaymentFinalized;
+
+  const activeKhaltiCheckoutUrl = safeHttpUrl(
+    (polledPayment ?? activePayment?.payment)?.checkout_url ?? null
+  );
+  const isLiveKhaltiPolling = Boolean(
+    activePayment &&
+      activePayment.payment.provider === "khalti_test" &&
+      activeKhaltiCheckoutUrl &&
+      !isTerminalPaymentStatus((polledPayment ?? activePayment.payment).status)
+  );
+
+  // Poll POST /payments/{id}/check every 4s for real Khalti payments until a terminal
+  // state (verified/failed/expired) is reached and the finalized invoice is returned.
+  const paymentStatusQuery = useQuery({
+    queryKey: ["paymentStatus", activePayment?.payment.id],
+    queryFn: async () => {
+      if (!activePayment?.payment.id) throw new Error("No payment id");
+      return apiFetch<PaymentCheckResponse>(
+        `/stores/${storeId}/payments/${activePayment.payment.id}/check`,
+        { method: "POST" }
+      );
+    },
+    enabled: isLiveKhaltiPolling,
+    refetchInterval: isLiveKhaltiPolling ? 4000 : false,
+    retry: false,
+  });
+
+  // Handle verified/terminal responses from POST /payments/{id}/check.
+  useEffect(() => {
+    const data = paymentStatusQuery.data;
+    if (!data || !activePayment || data.payment.id !== activePayment.payment.id) return;
+
+    setPolledPayment(data.payment);
+    setPollDetail(data.detail ?? null);
+
+    if (
+      data.status === "verified" &&
+      data.invoice &&
+      data.invoice.status === "paid" &&
+      finalizedPaymentIdRef.current !== data.payment.id
+    ) {
+      finalizedPaymentIdRef.current = data.payment.id;
+      setPolledPayment(null);
+      setPollDetail(null);
+      handlePaymentFinalizedRef.current(data.invoice);
+    }
+  }, [paymentStatusQuery.data, activePayment]);
+
   const checkoutMutation = useMutation({
     mutationFn: async () => {
       const invoice = await apiFetch<Invoice>(`/stores/${storeId}/invoices`, {
@@ -257,7 +321,10 @@ export function PosCheckoutPage() {
         return;
       }
       setErrorMsg(null);
+      finalizedPaymentIdRef.current = null;
+      setPollDetail(null);
       setActivePayment(data.pending);
+      setPolledPayment(data.pending?.payment ?? null);
     },
     onError: (err: Error) => {
       setErrorMsg(err.message);
@@ -277,7 +344,7 @@ export function PosCheckoutPage() {
       });
     },
     onSuccess: (data) => {
-      handlePaymentFinalized(data.invoice);
+      handlePaymentFinalizedRef.current(data.invoice);
     },
     onError: (err: Error) => {
       setErrorMsg(err.message);
@@ -289,6 +356,8 @@ export function PosCheckoutPage() {
       apiFetch<Invoice>(`/stores/${storeId}/invoices/${invoiceId}/cancel-draft`, { method: "POST" }),
     onSuccess: () => {
       setActivePayment(null);
+      setPolledPayment(null);
+      setPollDetail(null);
       setErrorMsg(null);
       void queryClient.invalidateQueries({ queryKey: ["invoices", storeId] });
     },
@@ -829,50 +898,131 @@ export function PosCheckoutPage() {
           <div className="modal-card">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 16 }}>
-                <QrCode size={18} /> Verify Payment
+                {activePayment.payment.provider === "khalti_test" ? (
+                  <>
+                    <QrCode size={18} /> Pay with Khalti
+                  </>
+                ) : (
+                  <> 
+                    <QrCode size={18} /> Verify Payment
+                  </>
+                )}
               </div>
               <button
                 type="button"
                 className="btn btn-secondary"
                 style={{ padding: 6 }}
                 aria-label="Cancel payment"
-                disabled={verifyMutation.isPending || cancelPaymentMutation.isPending}
+                disabled={cancelPaymentMutation.isPending}
                 onClick={() => cancelPaymentMutation.mutate(activePayment.invoice.id)}
               >
                 <X size={16} />
               </button>
             </div>
+
             {errorMsg && (
               <div className="badge badge-danger" style={{ borderRadius: 10, padding: "8px 12px", marginBottom: 10 }}>
                 {errorMsg}
               </div>
             )}
+
             <div style={{ textAlign: "center", padding: "10px 0 14px" }}>
               <div style={{ fontSize: 13, color: "var(--text-muted)", marginBottom: 8 }}>
                 Bill #{activePayment.invoice.invoice_number} · {currency} {Number(activePayment.payment.amount).toFixed(2)}
               </div>
-              {activePayment.payment.qr_payload && (
-                <div style={{ display: "inline-block", padding: 14, background: "#fff", borderRadius: 12, border: "1px solid var(--border)" }}>
-                  <QRCodeSVG value={activePayment.payment.qr_payload} size={170} />
-                </div>
-              )}
+
+              <div>
+                {(() => {
+                  const lp = polledPayment ?? activePayment.payment;
+                  if (lp.checkout_url && safeHttpUrl(lp.checkout_url)) {
+                    return (
+                      <>
+                        <div style={{ display: "inline-block", padding: 14, background: "#fff", borderRadius: 12, border: "1px solid var(--border)" }}>
+                          <QRCodeSVG value={lp.checkout_url} size={170} />
+                        </div>
+                        <div style={{ marginTop: 10 }}>
+                          <a
+                            href={safeHttpUrl(lp.checkout_url)!}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{ fontSize: 13, color: "var(--primary)", textDecoration: "underline" }}
+                          >
+                            Open Khalti checkout (HTTPS)
+                          </a>
+                        </div>
+                      </>
+                    );
+                  }
+                  if (lp.qr_payload) {
+                    return (
+                      <div style={{ display: "inline-block", padding: 14, background: "#fff", borderRadius: 12, border: "1px solid var(--border)" }}>
+                        <QRCodeSVG value={lp.qr_payload} size={170} />
+                      </div>
+                    );
+                  }
+                  return null;
+                })()}
+              </div>
+
+              <div style={{ marginTop: 10, fontSize: 13 }}>
+                {(() => {
+                  const lp = polledPayment ?? activePayment.payment;
+                  const label =
+                    lp.status === "verified" ? "Payment successful" :
+                    lp.status === "failed" ? "Payment failed" :
+                    lp.status === "expired" ? "Payment expired" :
+                    "Pending payment";
+                  return (
+                    <>
+                      <span style={{ display: "inline-block", padding: "2px 6px", borderRadius: 4, fontSize: 11, fontWeight: 600 }}>
+                        {label}
+                      </span>
+                      {pollDetail && (lp.status === "failed" || lp.status === "expired") && (
+                        <div style={{ marginTop: 6, fontSize: 12, color: "var(--danger, #dc2626)" }}>
+                          {pollDetail}
+                        </div>
+                      )}
+                      {paymentStatusQuery.isError && !isTerminalPaymentStatus(lp.status) && (
+                        <div style={{ marginTop: 6, fontSize: 12, color: "var(--text-muted)" }}>
+                          Temporary connection issue while checking Khalti. Retrying...
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
             </div>
-            <div style={{ display: "grid", gap: 8 }}>
-              <button
-                className="btn btn-primary"
-                disabled={verifyMutation.isPending || cancelPaymentMutation.isPending}
-                onClick={() => verifyMutation.mutate("success")}
-              >
-                Confirm Payment & Finalize
-              </button>
-              <button
-                className="btn btn-secondary"
-                disabled={verifyMutation.isPending || cancelPaymentMutation.isPending}
-                onClick={() => verifyMutation.mutate("failed")}
-              >
-                Simulate Failure
-              </button>
-            </div>
+
+            {activeKhaltiCheckoutUrl && activePayment.payment.provider === "khalti_test" ? (
+              <div style={{ display: "grid", gap: 8 }}>
+                {!isTerminalPaymentStatus((polledPayment ?? activePayment.payment).status) && (
+                  <button
+                    className="btn btn-primary"
+                    disabled={paymentStatusQuery.isFetching || cancelPaymentMutation.isPending}
+                    onClick={() => void paymentStatusQuery.refetch()}
+                  >
+                    {paymentStatusQuery.isFetching ? "Checking Khalti..." : "Check Payment Status"}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div style={{ display: "grid", gap: 8 }}>
+                <button
+                  className="btn btn-primary"
+                  disabled={verifyMutation.isPending || cancelPaymentMutation.isPending}
+                  onClick={() => verifyMutation.mutate("success")}
+                >
+                  Confirm Payment & Finalize
+                </button>
+                <button
+                  className="btn btn-secondary"
+                  disabled={verifyMutation.isPending || cancelPaymentMutation.isPending}
+                  onClick={() => verifyMutation.mutate("failed")}
+                >
+                  Simulate Failure
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
