@@ -138,4 +138,61 @@ describe("InvoicesReportsPage (BUG-19)", () => {
     expect(scrollContainer).toHaveStyle({ overflowX: "auto" });
     expect(screen.getByText("12-14")).toBeInTheDocument();
   });
+
+  it("requires both custom dates, disables Export CSV/PDF, clamps future dates, and clears csvError on change", async () => {
+    mockApiFetch.mockResolvedValue({
+      period: "monthly",
+      currency_code: "NPR",
+      kpis: {
+        total_sales: 0,
+        total_purchases: 0,
+        total_orders: 0,
+        paid_orders: 0,
+        cancelled_orders: 0,
+        returned_orders: 0,
+        total_discounts: 0,
+        average_order_value: 0,
+        inventory_value: 0,
+        low_stock_count: 0,
+        out_of_stock_count: 0,
+      },
+      profit_breakdown: {
+        gross_sales: 0,
+        cogs: 0,
+        gross_profit: 0,
+        other_income: 0,
+        operating_expenses: 0,
+        net_profit: 0,
+      },
+      trends: [],
+      payment_breakdown: [],
+      recent_orders: [],
+    });
+    mockApiFetchBlob.mockRejectedValueOnce(new Error("CSV failed"));
+
+    renderReports();
+    await screen.findByText("Total Sales");
+
+    // Trigger csvError in monthly mode
+    fireEvent.click(screen.getByRole("button", { name: /Export CSV/i }));
+    await screen.findByText("CSV failed");
+
+    // Switching to custom clears csvError, shows inline hint, disables Export CSV & PDF, and avoids firing custom fetch
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "custom" } });
+    expect(screen.queryByText("CSV failed")).not.toBeInTheDocument();
+    expect(screen.getAllByText(/Select both start and end dates/i).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: /Export CSV/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Export PDF/i })).toBeDisabled();
+
+    // Future date is clamped to today
+    const startInput = screen.getByLabelText("Start date") as HTMLInputElement;
+    const endInput = screen.getByLabelText("End date") as HTMLInputElement;
+    fireEvent.change(startInput, { target: { value: "2026-01-01" } });
+    fireEvent.change(endInput, { target: { value: "2099-12-31" } });
+    expect(endInput.value).not.toBe("2099-12-31");
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Export CSV/i })).not.toBeDisabled();
+    });
+  });
 });

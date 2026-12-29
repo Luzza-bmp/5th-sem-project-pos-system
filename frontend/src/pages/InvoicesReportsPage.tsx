@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { BarChart3, Download, FileText, TrendingUp } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { apiFetch, apiFetchBlob } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
@@ -55,6 +55,26 @@ export function InvoicesReportsPage() {
   const [csvError, setCsvError] = useState<string | null>(null);
   const [downloadingCsv, setDownloadingCsv] = useState(false);
 
+  const todayStr = new Date().toISOString().slice(0, 10);
+
+  useEffect(() => {
+    setCsvError(null);
+  }, [storeId, period, startDate, endDate]);
+
+  const isCustomIncomplete = period === "custom" && (!startDate || !endDate);
+  const isCustomInvalidOrder = period === "custom" && Boolean(startDate && endDate && startDate > endDate);
+  const isCustomFuture =
+    period === "custom" && Boolean((startDate && startDate > todayStr) || (endDate && endDate > todayStr));
+  const isCustomInvalid = isCustomIncomplete || isCustomInvalidOrder || isCustomFuture;
+
+  const customHint = isCustomIncomplete
+    ? "Select both start and end dates to load the custom report."
+    : isCustomInvalidOrder
+      ? "Start date must be on or before end date."
+      : isCustomFuture
+        ? "Custom dates cannot be in the future."
+        : null;
+
   const queryParams = new URLSearchParams({ period });
   if (period === "custom" && startDate && endDate) {
     queryParams.set("start_date", startDate);
@@ -64,10 +84,11 @@ export function InvoicesReportsPage() {
   const { data: report, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["analytics", storeId, period, startDate, endDate],
     queryFn: () => apiFetch<AnalyticsReport>(`/stores/${storeId}/reports/analytics?${queryParams.toString()}`),
-    enabled: Boolean(storeId),
+    enabled: Boolean(storeId) && !isCustomInvalid,
   });
 
   const handleDownloadCsv = async () => {
+    if (isCustomInvalid || downloadingCsv) return;
     setCsvError(null);
     setDownloadingCsv(true);
     try {
@@ -111,27 +132,53 @@ export function InvoicesReportsPage() {
               <input
                 className="input"
                 type="date"
-                max={endDate || undefined}
+                aria-label="Start date"
+                max={endDate && endDate < todayStr ? endDate : todayStr}
                 value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setStartDate(val && val > todayStr ? todayStr : val);
+                }}
               />
               <input
                 className="input"
                 type="date"
+                aria-label="End date"
                 min={startDate || undefined}
+                max={todayStr}
                 value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setEndDate(val && val > todayStr ? todayStr : val);
+                }}
               />
             </>
           )}
-          <button className="btn btn-secondary" onClick={handleDownloadCsv} disabled={downloadingCsv}>
+          <button className="btn btn-secondary" onClick={handleDownloadCsv} disabled={downloadingCsv || isCustomInvalid}>
             <Download size={14} /> {downloadingCsv ? "Exporting..." : "Export CSV"}
           </button>
-          <button className="btn btn-primary" onClick={() => window.print()}>
+          <button className="btn btn-primary" onClick={() => window.print()} disabled={isCustomInvalid || isLoading || !report}>
             <FileText size={14} /> Export PDF / Print
           </button>
         </div>
       </div>
+
+      {customHint && (
+        <div
+          role="status"
+          className="no-print"
+          style={{
+            padding: "8px 12px",
+            borderRadius: 10,
+            fontSize: 13,
+            color: "var(--text-muted)",
+            background: "var(--bg-subtle, rgba(0,0,0,0.04))",
+            border: "1px solid var(--border)",
+          }}
+        >
+          {customHint}
+        </div>
+      )}
 
       {csvError && (
         <div className="badge badge-danger" style={{ borderRadius: 10, padding: "8px 12px" }}>
@@ -139,7 +186,11 @@ export function InvoicesReportsPage() {
         </div>
       )}
 
-      {isError ? (
+      {isCustomInvalid ? (
+        <div className="card" style={{ padding: 24, color: "var(--text-muted)" }}>
+          {customHint}
+        </div>
+      ) : isError ? (
         <div className="card" style={{ padding: 24, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
           <div style={{ color: "var(--danger)", fontSize: 14 }}>
             {(error as Error)?.message || "Failed to load analytics report."}

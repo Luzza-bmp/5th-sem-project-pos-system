@@ -152,9 +152,77 @@ def test_analytics_and_csv_reject_invalid_custom_dates(client):
         )
         assert reversed_range.status_code == 422
 
-    # Custom period with neither date falls back to last 30 days without error
-    ok_empty = client.get(f"/api/v1/stores/{store_id}/reports/analytics?period=custom", headers=headers)
-    assert ok_empty.status_code == 200
+    # Custom period with neither date or whitespace-only dates -> 422 on both endpoints
+    for endpoint in ("analytics", "export/csv"):
+        empty_custom = client.get(f"/api/v1/stores/{store_id}/reports/{endpoint}?period=custom", headers=headers)
+        assert empty_custom.status_code == 422
+
+        blank_custom = client.get(
+            f"/api/v1/stores/{store_id}/reports/{endpoint}?period=custom&start_date=%20%20&end_date=%20%20",
+            headers=headers,
+        )
+        assert blank_custom.status_code == 422
+
+        future_start = client.get(
+            f"/api/v1/stores/{store_id}/reports/{endpoint}?period=custom&start_date=2099-01-01&end_date=2099-01-05",
+            headers=headers,
+        )
+        assert future_start.status_code == 422
+
+    # end_date in the future is clamped to today
+    from datetime import datetime, timezone
+
+    clamped = client.get(
+        f"/api/v1/stores/{store_id}/reports/analytics?period=custom&start_date=2020-01-01&end_date=2099-12-31",
+        headers=headers,
+    )
+    assert clamped.status_code == 200
+    assert clamped.json()["end_date"][:10] == datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def test_analytics_decimal_precision_eliminates_float_drift(client):
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "precision_owner@pasaley.np", "full_name": "Precision Owner", "password": "StrongPassword123"},
+    )
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    store_id = client.post("/api/v1/stores", headers=headers, json={"name": "Precision Mart"}).json()["id"]
+
+    p1 = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Item A", "unit_price": "10.10", "cost_price": "5.05", "stock_qty": 10},
+    ).json()
+    p2 = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Item B", "unit_price": "20.20", "cost_price": "10.10", "stock_qty": 10},
+    ).json()
+
+    for pid in (p1["id"], p2["id"]):
+        inv = client.post(
+            f"/api/v1/stores/{store_id}/invoices",
+            headers=headers,
+            json={"order_type": "sale", "payment_method": "cash", "items": [{"product_id": pid, "qty": 1}]},
+        ).json()
+        pay = client.post(
+            f"/api/v1/stores/{store_id}/payments/initiate",
+            headers=headers,
+            json={"invoice_id": inv["id"], "provider": "cash"},
+        ).json()
+        ver = client.post(
+            f"/api/v1/stores/{store_id}/payments/verify",
+            headers=headers,
+            json={"provider_ref": pay["provider_ref"], "paid_amount": pay["amount"]},
+        )
+        assert ver.status_code == 200
+
+    analytics = client.get(f"/api/v1/stores/{store_id}/reports/analytics?period=monthly", headers=headers).json()
+    # In IEEE-754 float: 10.10 + 20.20 == 30.299999999999997; Decimal + ROUND_HALF_UP returns exact 30.3
+    assert analytics["kpis"]["total_sales"] == 30.3
+    assert analytics["trends"][0]["sales"] == 30.3
+    assert analytics["payment_breakdown"][0]["amount"] == 30.3
+    assert analytics["profit_breakdown"]["gross_profit"] == 15.15
 
 
 def test_analytics_includes_archived_product_cogs_and_handles_none_cost_price(client, db_session):

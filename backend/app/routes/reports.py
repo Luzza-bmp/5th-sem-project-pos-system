@@ -1,7 +1,7 @@
 import csv
 import io
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -91,6 +91,10 @@ def get_store_summary(
     )
 
 
+def _money(value: Decimal) -> float:
+    return float(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
 def _parse_iso_datetime(raw: str, *, end_of_day: bool = False) -> datetime:
     value = raw.strip()
     try:
@@ -116,20 +120,28 @@ def _resolve_range(
 ) -> tuple[datetime, datetime]:
     now = datetime.now(timezone.utc)
     if period == "custom":
-        if bool(start_date) != bool(end_date):
+        start_clean = start_date.strip() if start_date else ""
+        end_clean = end_date.strip() if end_date else ""
+        if not start_clean or not end_clean:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Both start_date and end_date are required for custom period.",
             )
-        if start_date and end_date:
-            s = _parse_iso_datetime(start_date)
-            e = _parse_iso_datetime(end_date, end_of_day=True)
-            if s > e:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail="start_date must be on or before end_date.",
-                )
-            return s, e
+        s = _parse_iso_datetime(start_clean)
+        e = _parse_iso_datetime(end_clean, end_of_day=True)
+        if s > e:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="start_date must be on or before end_date.",
+            )
+        end_of_today = now.replace(hour=23, minute=59, second=59, microsecond=999999)
+        if s > end_of_today:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="start_date cannot be in the future.",
+            )
+        e = min(e, end_of_today)
+        return s, e
     if period == "daily":
         return now.replace(hour=0, minute=0, second=0, microsecond=0), now
     if period == "weekly":
@@ -169,16 +181,17 @@ def get_analytics_report(
     paid_sales = [i for i in invoices if i.status == "paid" and i.order_type == "sale"]
     paid_purchases = [i for i in invoices if i.status == "paid" and i.order_type == "purchase"]
 
-    total_sales = sum((float(i.total) for i in paid_sales), 0.0)
-    total_tax = sum((float(i.tax_amount) for i in paid_sales), 0.0)
-    net_sales_ex_tax = sum((float(i.total - i.tax_amount) for i in paid_sales), 0.0)
-    total_purchases = sum((float(i.total) for i in paid_purchases), 0.0)
-    total_discounts = sum((float(i.discount) for i in paid_sales), 0.0)
+    total_sales = sum((Decimal(str(i.total)) for i in paid_sales), Decimal("0.00"))
+    total_tax = sum((Decimal(str(i.tax_amount)) for i in paid_sales), Decimal("0.00"))
+    net_sales_ex_tax = sum((Decimal(str(i.total)) - Decimal(str(i.tax_amount)) for i in paid_sales), Decimal("0.00"))
+    total_purchases = sum((Decimal(str(i.total)) for i in paid_purchases), Decimal("0.00"))
+    total_discounts = sum((Decimal(str(i.discount)) for i in paid_sales), Decimal("0.00"))
 
-    cogs = 0.0
+    cogs = Decimal("0.00")
     for inv in paid_sales:
         for it in inv.items:
-            cogs += float(product_cost_map.get(it.product_id) or Decimal("0.00")) * it.qty
+            unit_cost = product_cost_map.get(it.product_id) or Decimal("0.00")
+            cogs += Decimal(str(unit_cost)) * it.qty
 
     entries = (
         db.query(FinancialEntry)
@@ -189,25 +202,25 @@ def get_analytics_report(
         )
         .all()
     )
-    other_income = sum((float(e.amount) for e in entries if e.entry_type == "income"), 0.0)
-    operating_expenses = sum((float(e.amount) for e in entries if e.entry_type == "expense"), 0.0)
+    other_income = sum((Decimal(str(e.amount)) for e in entries if e.entry_type == "income"), Decimal("0.00"))
+    operating_expenses = sum((Decimal(str(e.amount)) for e in entries if e.entry_type == "expense"), Decimal("0.00"))
 
     gross_profit = net_sales_ex_tax - cogs
     net_profit = gross_profit + other_income - operating_expenses
 
     # Daily trend buckets
-    trend_map: dict[str, dict[str, float]] = {}
+    trend_map: dict[str, dict[str, object]] = {}
     for inv in paid_sales:
         day_key = inv.created_at.strftime("%Y-%m-%d")
-        bucket = trend_map.setdefault(day_key, {"date": day_key, "sales": 0.0, "orders": 0})
-        bucket["sales"] += float(inv.total)
-        bucket["orders"] += 1
+        bucket = trend_map.setdefault(day_key, {"date": day_key, "sales": Decimal("0.00"), "orders": 0})
+        bucket["sales"] = bucket["sales"] + Decimal(str(inv.total))  # type: ignore[operator]
+        bucket["orders"] = int(bucket["orders"]) + 1  # type: ignore[arg-type]
 
     # Payment breakdown
-    payment_breakdown: dict[str, float] = {}
+    payment_breakdown: dict[str, Decimal] = {}
     for inv in paid_sales:
         method = inv.payment_method or "cash"
-        payment_breakdown[method] = payment_breakdown.get(method, 0.0) + float(inv.total)
+        payment_breakdown[method] = payment_breakdown.get(method, Decimal("0.00")) + Decimal(str(inv.total))
 
     low_stock_items = [
         {"id": str(p.id), "name": p.name, "stock_qty": p.stock_qty, "low_stock_threshold": p.low_stock_threshold}
@@ -215,7 +228,12 @@ def get_analytics_report(
         if p.stock_qty <= p.low_stock_threshold
     ]
     out_of_stock_items = [p for p in low_stock_items if p["stock_qty"] == 0]
-    inventory_value = sum(float(p.cost_price or Decimal("0.00")) * p.stock_qty for p in products)
+    inventory_value = sum(
+        (Decimal(str(p.cost_price or Decimal("0.00"))) * p.stock_qty for p in products),
+        Decimal("0.00"),
+    )
+
+    avg_order_value = (total_sales / len(paid_sales)) if paid_sales else Decimal("0.00")
 
     return {
         "period": period,
@@ -223,31 +241,34 @@ def get_analytics_report(
         "end_date": end_dt.isoformat(),
         "currency_code": ctx.store.currency_code,
         "kpis": {
-            "total_sales": round(total_sales, 2),
-            "total_tax": round(total_tax, 2),
-            "total_purchases": round(total_purchases, 2),
+            "total_sales": _money(total_sales),
+            "total_tax": _money(total_tax),
+            "total_purchases": _money(total_purchases),
             "total_orders": len(invoices),
             "paid_orders": len(paid_sales),
             "cancelled_orders": len([i for i in invoices if i.status == "cancelled"]),
             "returned_orders": len([i for i in invoices if i.status == "refunded"]),
-            "total_discounts": round(total_discounts, 2),
-            "average_order_value": round(total_sales / len(paid_sales), 2) if paid_sales else 0.0,
-            "inventory_value": round(inventory_value, 2),
+            "total_discounts": _money(total_discounts),
+            "average_order_value": _money(avg_order_value),
+            "inventory_value": _money(inventory_value),
             "low_stock_count": len(low_stock_items),
             "out_of_stock_count": len(out_of_stock_items),
         },
         "profit_breakdown": {
-            "gross_sales": round(total_sales, 2),
-            "total_tax": round(total_tax, 2),
-            "net_sales_ex_tax": round(net_sales_ex_tax, 2),
-            "cogs": round(cogs, 2),
-            "gross_profit": round(gross_profit, 2),
-            "other_income": round(other_income, 2),
-            "operating_expenses": round(operating_expenses, 2),
-            "net_profit": round(net_profit, 2),
+            "gross_sales": _money(total_sales),
+            "total_tax": _money(total_tax),
+            "net_sales_ex_tax": _money(net_sales_ex_tax),
+            "cogs": _money(cogs),
+            "gross_profit": _money(gross_profit),
+            "other_income": _money(other_income),
+            "operating_expenses": _money(operating_expenses),
+            "net_profit": _money(net_profit),
         },
-        "trends": list(trend_map.values()),
-        "payment_breakdown": [{"method": k, "amount": round(v, 2)} for k, v in payment_breakdown.items()],
+        "trends": [
+            {"date": b["date"], "sales": _money(b["sales"]), "orders": b["orders"]}  # type: ignore[arg-type]
+            for b in trend_map.values()
+        ],
+        "payment_breakdown": [{"method": k, "amount": _money(v)} for k, v in payment_breakdown.items()],
         "low_stock_items": low_stock_items,
         "recent_orders": [
             {
@@ -257,9 +278,9 @@ def get_analytics_report(
                 "customer_name": i.customer_name or "Walk-in",
                 "status": i.status,
                 "payment_method": i.payment_method,
-                "tax_rate": float(i.tax_rate),
-                "tax_amount": float(i.tax_amount),
-                "total": float(i.total),
+                "tax_rate": _money(Decimal(str(i.tax_rate))),
+                "tax_amount": _money(Decimal(str(i.tax_amount))),
+                "total": _money(Decimal(str(i.total))),
                 "created_at": i.created_at.isoformat(),
             }
             for i in reversed(invoices[-25:])
