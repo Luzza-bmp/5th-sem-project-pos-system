@@ -271,4 +271,56 @@ describe("AccountingPage (BUG-16)", () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["products", "store-2"] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["stock-movements", "store-2"] });
   });
+
+  it("renders loading states, empty category/account states, is_default selection, and tax-excluded P&L", async () => {
+    let resolveLoad!: () => void;
+    const gate = new Promise<void>((res) => {
+      resolveLoad = res;
+    });
+
+    mockApiFetch.mockImplementation(async (path: string) => {
+      await gate;
+      if (path.endsWith("/accounting/categories")) return [];
+      if (path.endsWith("/accounting/accounts")) {
+        return [
+          { id: "acc-1", store_id: "store-1", name: "Petty Cash", account_type: "cash", balance: "100.00", is_default: false },
+          { id: "acc-2", store_id: "store-1", name: "Main Bank", account_type: "bank", balance: "500.00", is_default: true },
+        ];
+      }
+      if (path.endsWith("/accounting/entries")) return [];
+      if (path.endsWith("/accounting/statement")) {
+        return {
+          currency_code: "NPR",
+          income: { gross_pos_sales: 1130, tax_collected: 130, pos_sales: 1000, other_income: 0, total_income: 1000 },
+          expenses: { pos_purchases: 0, operating_expenses: 0, total_expenses: 0 },
+          net_profit: 1000,
+          balance_sheet: { cash_and_bank: 600, accounts_receivable: 0, accounts_payable: 0, net_position: 600 },
+        };
+      }
+      return [];
+    });
+
+    renderAccountingPage();
+
+    // Loading state on Entries tab
+    expect(screen.getByText("Loading entries...")).toBeInTheDocument();
+
+    resolveLoad();
+    await screen.findByText("No income or expense entries recorded yet.");
+
+    // Default account (is_default: true) is pre-selected over acc-1
+    const [, , accSelect] = screen.getAllByRole("combobox") as HTMLSelectElement[];
+    expect(accSelect.value).toBe("acc-2");
+
+    // Empty categories state
+    fireEvent.click(screen.getByRole("button", { name: /Categories/i }));
+    expect(screen.getByText("No income categories yet.")).toBeInTheDocument();
+    expect(screen.getByText("No expense categories yet.")).toBeInTheDocument();
+
+    // Tax-excluded P&L statement
+    fireEvent.click(screen.getByRole("button", { name: /Financial Statement/i }));
+    expect(screen.getByText("Gross POS Sales")).toBeInTheDocument();
+    expect(screen.getByText("Less: Tax Collected")).toBeInTheDocument();
+    expect(screen.getByText("POS Sales Income (ex-tax)")).toBeInTheDocument();
+  });
 });

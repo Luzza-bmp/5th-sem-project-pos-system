@@ -228,7 +228,13 @@ export interface FinancialEntry {
 
 export interface FinancialStatement {
   currency_code: string;
-  income: { pos_sales: number; other_income: number; total_income: number };
+  income: {
+    gross_pos_sales?: number;
+    tax_collected?: number;
+    pos_sales: number;
+    other_income: number;
+    total_income: number;
+  };
   expenses: { pos_purchases: number; operating_expenses: number; total_expenses: number };
   net_profit: number;
   balance_sheet: {

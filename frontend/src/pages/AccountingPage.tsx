@@ -27,6 +27,7 @@ export function AccountingPage() {
   const [newCatName, setNewCatName] = useState("");
   const [newCatKind, setNewCatKind] = useState<"income" | "expense">("expense");
 
+  const [isLoading, setIsLoading] = useState(false);
   const [isSubmittingEntry, setIsSubmittingEntry] = useState(false);
   const [isSubmittingAccount, setIsSubmittingAccount] = useState(false);
   const [isSubmittingCategory, setIsSubmittingCategory] = useState(false);
@@ -60,15 +61,17 @@ export function AccountingPage() {
     setNewAccName("");
     setNewAccBalance("0");
     setNewCatName("");
+    setIsLoading(Boolean(storeId && canReadAccounting));
     setIsSubmittingEntry(false);
     setIsSubmittingAccount(false);
     setIsSubmittingCategory(false);
     setError(null);
-  }, [storeId]);
+  }, [storeId, canReadAccounting]);
 
   const loadAll = useCallback(async () => {
     if (!storeId || !canReadAccounting) return;
     const seq = ++loadSeqRef.current;
+    setIsLoading(true);
     try {
       const [cats, accs, ents, stmt] = await Promise.all([
         apiFetch<LedgerCategory[]>(`/stores/${storeId}/accounting/categories`),
@@ -81,11 +84,17 @@ export function AccountingPage() {
       setAccounts(accs);
       setEntries(ents);
       setStatement(stmt);
-      setAccountId((prev) => (accs.some((a) => a.id === prev) ? prev : accs[0]?.id ?? ""));
+      setAccountId((prev) =>
+        accs.some((a) => a.id === prev) ? prev : accs.find((a) => a.is_default)?.id ?? accs[0]?.id ?? ""
+      );
       setCategoryId((prev) => (cats.some((c) => c.id === prev) ? prev : ""));
     } catch (e) {
       if (seq !== loadSeqRef.current) return;
       setError((e as Error).message);
+    } finally {
+      if (seq === loadSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [storeId, canReadAccounting]);
 
@@ -270,7 +279,13 @@ export function AccountingPage() {
                 </tr>
               </thead>
               <tbody>
-                {entries.length === 0 ? (
+                {isLoading && entries.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
+                      Loading entries...
+                    </td>
+                  </tr>
+                ) : entries.length === 0 ? (
                   <tr>
                     <td colSpan={4} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
                       No income or expense entries recorded yet.
@@ -313,17 +328,27 @@ export function AccountingPage() {
               </button>
             </form>
           )}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 }}>
-            {accounts.map((a) => (
-              <div key={a.id} className="card" style={{ padding: 18 }}>
-                <div style={{ fontSize: 12, color: "var(--text-muted)", textTransform: "uppercase" }}>{a.account_type}</div>
-                <div style={{ fontWeight: 700, fontSize: 16, margin: "4px 0" }}>{a.name}</div>
-                <div style={{ fontWeight: 800, fontSize: 20, color: "var(--primary)" }}>
-                  {activeStore.currency_code} {Number(a.balance).toFixed(2)}
+          {isLoading && accounts.length === 0 ? (
+            <div className="card" style={{ padding: 24, color: "var(--text-muted)" }}>
+              Loading cash accounts...
+            </div>
+          ) : accounts.length === 0 ? (
+            <div className="card" style={{ padding: 24, color: "var(--text-muted)" }}>
+              No cash accounts yet.
+            </div>
+          ) : (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 }}>
+              {accounts.map((a) => (
+                <div key={a.id} className="card" style={{ padding: 18 }}>
+                  <div style={{ fontSize: 12, color: "var(--text-muted)", textTransform: "uppercase" }}>{a.account_type}</div>
+                  <div style={{ fontWeight: 700, fontSize: 16, margin: "4px 0" }}>{a.name}</div>
+                  <div style={{ fontWeight: 800, fontSize: 20, color: "var(--primary)" }}>
+                    {activeStore.currency_code} {Number(a.balance).toFixed(2)}
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -341,32 +366,80 @@ export function AccountingPage() {
               </button>
             </form>
           )}
-          <div className="grid-2">
-            <div className="card" style={{ padding: 16 }}>
-              <h4 style={{ marginTop: 0, color: "var(--success)" }}>Income Categories</h4>
-              {categories.filter((c) => c.kind === "income").map((c) => (
-                <div key={c.id} style={{ padding: "6px 0", borderBottom: "1px solid var(--border)" }}>{c.name}</div>
-              ))}
+          {isLoading && categories.length === 0 ? (
+            <div className="card" style={{ padding: 24, color: "var(--text-muted)" }}>
+              Loading categories...
             </div>
-            <div className="card" style={{ padding: 16 }}>
-              <h4 style={{ marginTop: 0, color: "var(--danger)" }}>Expense Categories</h4>
-              {categories.filter((c) => c.kind === "expense").map((c) => (
-                <div key={c.id} style={{ padding: "6px 0", borderBottom: "1px solid var(--border)" }}>{c.name}</div>
-              ))}
+          ) : (
+            <div className="grid-2">
+              <div className="card" style={{ padding: 16 }}>
+                <h4 style={{ marginTop: 0, color: "var(--success)" }}>Income Categories</h4>
+                {categories.filter((c) => c.kind === "income").length === 0 ? (
+                  <div style={{ fontSize: 13, color: "var(--text-muted)", padding: "8px 0" }}>
+                    No income categories yet.
+                  </div>
+                ) : (
+                  categories
+                    .filter((c) => c.kind === "income")
+                    .map((c) => (
+                      <div key={c.id} style={{ padding: "6px 0", borderBottom: "1px solid var(--border)" }}>{c.name}</div>
+                    ))
+                )}
+              </div>
+              <div className="card" style={{ padding: 16 }}>
+                <h4 style={{ marginTop: 0, color: "var(--danger)" }}>Expense Categories</h4>
+                {categories.filter((c) => c.kind === "expense").length === 0 ? (
+                  <div style={{ fontSize: 13, color: "var(--text-muted)", padding: "8px 0" }}>
+                    No expense categories yet.
+                  </div>
+                ) : (
+                  categories
+                    .filter((c) => c.kind === "expense")
+                    .map((c) => (
+                      <div key={c.id} style={{ padding: "6px 0", borderBottom: "1px solid var(--border)" }}>{c.name}</div>
+                    ))
+                )}
+              </div>
             </div>
-          </div>
+          )}
         </div>
       )}
 
-      {tab === "statement" && statement && (
+      {tab === "statement" && (
+        isLoading && !statement ? (
+          <div className="card" style={{ padding: 24, color: "var(--text-muted)" }}>
+            Loading financial statement...
+          </div>
+        ) : !statement ? (
+          <div className="card" style={{ padding: 24, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+            <div style={{ color: "var(--text-muted)", fontSize: 14 }}>
+              Unable to load financial statement.
+            </div>
+            <button type="button" className="btn btn-secondary" onClick={() => void loadAll()}>
+              Retry
+            </button>
+          </div>
+        ) : (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(300px, 100%), 1fr))", gap: 16 }}>
           <div className="card" style={{ padding: 20 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, marginBottom: 14 }}>
               <Landmark size={18} /> Profit & Loss Statement
             </div>
             <div style={{ display: "grid", gap: 8, fontSize: 14 }}>
+              {statement.income.tax_collected !== undefined && (
+                <>
+                  <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <span>Gross POS Sales</span>
+                    <strong>{statement.currency_code} {(statement.income.gross_pos_sales ?? statement.income.pos_sales).toFixed(2)}</strong>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <span>Less: Tax Collected</span>
+                    <span>-{statement.currency_code} {statement.income.tax_collected.toFixed(2)}</span>
+                  </div>
+                </>
+              )}
               <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span>POS Sales Income</span>
+                <span>{statement.income.tax_collected !== undefined ? "POS Sales Income (ex-tax)" : "POS Sales Income"}</span>
                 <strong>{statement.currency_code} {statement.income.pos_sales.toFixed(2)}</strong>
               </div>
               <div style={{ display: "flex", justifyContent: "space-between" }}>
@@ -420,6 +493,7 @@ export function AccountingPage() {
             </div>
           </div>
         </div>
+        )
       )}
     </div>
   );
