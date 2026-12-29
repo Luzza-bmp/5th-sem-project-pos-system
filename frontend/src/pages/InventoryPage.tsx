@@ -10,6 +10,15 @@ const SAMPLE_CSV = `name,sku,category,unit_type,unit_price,cost_price,mrp,stock_
 Wai Wai Noodles,WW-01,Snacks,pkt,20,16,25,120
 Basmati Rice 5kg,BR-05,Grains,bag,1150,980,1250,35`;
 
+const ALLOWED_PHOTO_MIME_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
+const MAX_PHOTO_DATA_URL_LENGTH = 2_800_000;
+
 function parseVariantsToText(variantsJson?: string | null): string {
   if (!variantsJson) return "";
   try {
@@ -31,12 +40,66 @@ function serializeVariantsText(text: string): string | null {
   return items.length > 0 ? JSON.stringify(items) : null;
 }
 
-function readPhotoDataUrl(e: React.ChangeEvent<HTMLInputElement>, onLoad: (url: string) => void) {
+function parseMetadataToText(metadataJson?: string | null): string {
+  if (!metadataJson) return "";
+  const trimmed = metadataJson.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      Object.keys(parsed).length === 1 &&
+      typeof (parsed as { notes?: unknown }).notes === "string"
+    ) {
+      return (parsed as { notes: string }).notes;
+    }
+  } catch {
+    // Fall back to raw text for legacy non-JSON metadata.
+  }
+  return metadataJson;
+}
+
+function serializeMetadataText(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  try {
+    JSON.parse(trimmed);
+    return trimmed;
+  } catch {
+    return JSON.stringify({ notes: trimmed });
+  }
+}
+
+function readPhotoDataUrl(
+  e: React.ChangeEvent<HTMLInputElement>,
+  onLoad: (url: string) => void,
+  onError: (msg: string) => void
+) {
   const file = e.target.files?.[0];
+  e.target.value = "";
   if (!file) return;
+  const mime = file.type.toLowerCase();
+  if (!ALLOWED_PHOTO_MIME_TYPES.has(mime)) {
+    onError("Unsupported image format. Please upload a PNG, JPEG, WEBP, or GIF image.");
+    return;
+  }
+  if (file.size > MAX_PHOTO_BYTES) {
+    onError("Image file is too large. Maximum allowed size is 2 MB.");
+    return;
+  }
   const reader = new FileReader();
   reader.onload = () => {
-    if (typeof reader.result === "string") onLoad(reader.result);
+    if (typeof reader.result !== "string") return;
+    if (reader.result.length > MAX_PHOTO_DATA_URL_LENGTH) {
+      onError("Encoded image exceeds maximum allowed size.");
+      return;
+    }
+    onLoad(reader.result);
+  };
+  reader.onerror = () => {
+    onError("Failed to read image file.");
   };
   reader.readAsDataURL(file);
 }
@@ -108,6 +171,7 @@ export function InventoryPage() {
   );
 
   useEffect(() => {
+    setTab("catalog");
     setName("");
     setSku("");
     setCategory("General");
@@ -134,7 +198,26 @@ export function InventoryPage() {
     setIsImportingCsv(false);
   }, [storeId, urlSearch]);
 
-  const { data: products = [] } = useQuery({
+  useEffect(() => {
+    if (!canEdit && tab === "csv") {
+      setTab("catalog");
+    }
+  }, [canEdit, tab]);
+
+  const selectTab = (nextTab: "catalog" | "downloadable" | "csv") => {
+    setTab(nextTab);
+    setSuccessMsg(null);
+    setErrorMsg(null);
+    setCsvResult(null);
+  };
+
+  const {
+    data: products = [],
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useQuery({
     queryKey: ["products", storeId, showInactive],
     queryFn: () =>
       apiFetch<Product[]>(
@@ -159,7 +242,7 @@ export function InventoryPage() {
           low_stock_threshold: lowStockThreshold.trim() === "" ? 5 : Math.max(0, Number(lowStockThreshold)),
           photo_url: photoUrl || null,
           variants_json: serializeVariantsText(variantsText),
-          metadata_json: metadataText || null,
+          metadata_json: serializeMetadataText(metadataText),
           is_downloadable: isDownloadable,
           download_url: isDownloadable ? downloadUrl || null : null,
         }),
@@ -181,7 +264,10 @@ export function InventoryPage() {
       setSuccessMsg("Product created.");
       invalidateInventoryQueries();
     },
-    onError: (e: Error) => setErrorMsg(e.message),
+    onError: (e: Error) => {
+      setSuccessMsg(null);
+      setErrorMsg(e.message);
+    },
   });
 
   const openEditModal = (product: Product) => {
@@ -196,7 +282,7 @@ export function InventoryPage() {
     setEditLowStockThreshold(String(product.low_stock_threshold));
     setEditPhotoUrl(product.photo_url ?? "");
     setEditVariantsText(parseVariantsToText(product.variants_json));
-    setEditMetadataText(product.metadata_json ?? "");
+    setEditMetadataText(parseMetadataToText(product.metadata_json));
     setEditIsDownloadable(Boolean(product.is_downloadable));
     setEditDownloadUrl(product.download_url ?? "");
     setEditIsActive(product.is_active);
@@ -223,10 +309,11 @@ export function InventoryPage() {
           unit_price: Number(editUnitPrice),
           cost_price: Number(editCostPrice || 0),
           mrp: editMrp ? Number(editMrp) : null,
-          low_stock_threshold: Number(editLowStockThreshold || 0),
+          low_stock_threshold:
+            editLowStockThreshold.trim() === "" ? 0 : Math.max(0, Number(editLowStockThreshold)),
           photo_url: editPhotoUrl || null,
           variants_json: serializeVariantsText(editVariantsText),
-          metadata_json: editMetadataText || null,
+          metadata_json: serializeMetadataText(editMetadataText),
           is_downloadable: editIsDownloadable,
           download_url: editIsDownloadable ? editDownloadUrl || null : null,
           is_active: editIsActive,
@@ -239,7 +326,10 @@ export function InventoryPage() {
       setSuccessMsg("Product updated.");
       invalidateInventoryQueries();
     },
-    onError: (e: Error) => setEditErrorMsg(e.message),
+    onError: (e: Error) => {
+      setSuccessMsg(null);
+      setEditErrorMsg(e.message);
+    },
   });
 
   const archiveMutation = useMutation({
@@ -256,6 +346,7 @@ export function InventoryPage() {
     },
     onError: (e: Error) => {
       setConfirmAction(null);
+      setSuccessMsg(null);
       setErrorMsg(e.message);
     },
   });
@@ -270,7 +361,10 @@ export function InventoryPage() {
       setSuccessMsg("Product restored.");
       invalidateInventoryQueries();
     },
-    onError: (e: Error) => setErrorMsg(e.message),
+    onError: (e: Error) => {
+      setSuccessMsg(null);
+      setErrorMsg(e.message);
+    },
   });
 
   const permanentDeleteMutation = useMutation({
@@ -287,12 +381,34 @@ export function InventoryPage() {
     },
     onError: (e: Error) => {
       setConfirmAction(null);
+      setSuccessMsg(null);
       setErrorMsg(e.message);
     },
   });
 
-  const handlePhotoFile = (e: React.ChangeEvent<HTMLInputElement>) => readPhotoDataUrl(e, setPhotoUrl);
-  const handleEditPhotoFile = (e: React.ChangeEvent<HTMLInputElement>) => readPhotoDataUrl(e, setEditPhotoUrl);
+  const handlePhotoFile = (e: React.ChangeEvent<HTMLInputElement>) =>
+    readPhotoDataUrl(
+      e,
+      (url) => {
+        setErrorMsg(null);
+        setPhotoUrl(url);
+      },
+      (msg) => {
+        setSuccessMsg(null);
+        setErrorMsg(msg);
+      }
+    );
+  const handleEditPhotoFile = (e: React.ChangeEvent<HTMLInputElement>) =>
+    readPhotoDataUrl(
+      e,
+      (url) => {
+        setEditErrorMsg(null);
+        setEditPhotoUrl(url);
+      },
+      (msg) => {
+        setEditErrorMsg(msg);
+      }
+    );
 
   const handleCsvImport = async () => {
     if (isImportingCsv) return;
@@ -347,14 +463,14 @@ export function InventoryPage() {
       </div>
 
       <div className="tabs">
-        <button className={`tab-btn ${tab === "catalog" ? "active" : ""}`} onClick={() => setTab("catalog")}>
+        <button className={`tab-btn ${tab === "catalog" ? "active" : ""}`} onClick={() => selectTab("catalog")}>
           Product Catalog ({products.length})
         </button>
-        <button className={`tab-btn ${tab === "downloadable" ? "active" : ""}`} onClick={() => setTab("downloadable")}>
+        <button className={`tab-btn ${tab === "downloadable" ? "active" : ""}`} onClick={() => selectTab("downloadable")}>
           Downloadable Catalog ({downloadableProducts.length})
         </button>
         {canEdit && (
-          <button className={`tab-btn ${tab === "csv" ? "active" : ""}`} onClick={() => setTab("csv")}>
+          <button className={`tab-btn ${tab === "csv" ? "active" : ""}`} onClick={() => selectTab("csv")}>
             CSV Import
           </button>
         )}
@@ -464,7 +580,12 @@ export function InventoryPage() {
                   <input className="input" placeholder="Photo URL" value={photoUrl} onChange={(e) => setPhotoUrl(e.target.value)} />
                   <label className="btn btn-secondary" style={{ cursor: "pointer", whiteSpace: "nowrap" }}>
                     <Upload size={14} /> Upload
-                    <input type="file" accept="image/*" hidden onChange={handlePhotoFile} />
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      hidden
+                      onChange={handlePhotoFile}
+                    />
                   </label>
                 </div>
               </div>
@@ -538,7 +659,24 @@ export function InventoryPage() {
                 </tr>
               </thead>
               <tbody>
-                {filteredProducts.length === 0 ? (
+                {isLoading ? (
+                  <tr>
+                    <td colSpan={canEdit ? 6 : 5} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
+                      Loading products...
+                    </td>
+                  </tr>
+                ) : isError ? (
+                  <tr>
+                    <td colSpan={canEdit ? 6 : 5} style={{ textAlign: "center", padding: 24, color: "var(--danger)" }}>
+                      <div style={{ display: "grid", gap: 8, justifyItems: "center" }}>
+                        <span>{(error as Error)?.message || "Failed to load products."}</span>
+                        <button type="button" className="btn btn-secondary" onClick={() => void refetch()}>
+                          Retry
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ) : filteredProducts.length === 0 ? (
                   <tr>
                     <td colSpan={canEdit ? 6 : 5} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
                       {normalizedSearch ? "No products match your search." : "No products yet."}
@@ -564,7 +702,7 @@ export function InventoryPage() {
                     <td>{p.category}</td>
                     <td style={{ fontSize: 12, color: "var(--text-muted)" }}>
                       {p.variants_json ? `Variants: ${p.variants_json}` : "Standard"}
-                      {p.metadata_json ? ` · ${p.metadata_json}` : ""}
+                      {p.metadata_json ? ` · ${parseMetadataToText(p.metadata_json)}` : ""}
                     </td>
                     <td>
                       <div style={{ fontWeight: 700 }}>
@@ -637,7 +775,16 @@ export function InventoryPage() {
       {tab === "downloadable" && (
         <div className="card" style={{ padding: 18 }}>
           <h3 style={{ marginTop: 0 }}>Downloadable Digital Catalog</h3>
-          {downloadableProducts.length === 0 ? (
+          {isLoading ? (
+            <div style={{ color: "var(--text-muted)", fontSize: 13 }}>Loading downloadable products...</div>
+          ) : isError ? (
+            <div style={{ display: "flex", alignItems: "center", gap: 10, color: "var(--danger)", fontSize: 13 }}>
+              <span>{(error as Error)?.message || "Failed to load products."}</span>
+              <button type="button" className="btn btn-secondary" onClick={() => void refetch()}>
+                Retry
+              </button>
+            </div>
+          ) : downloadableProducts.length === 0 ? (
             <div style={{ color: "var(--text-muted)", fontSize: 13 }}>
               No downloadable products configured yet. Mark a product as "Downloadable Digital Product" when creating it.
             </div>
@@ -665,7 +812,7 @@ export function InventoryPage() {
         </div>
       )}
 
-      {tab === "csv" && (
+      {tab === "csv" && canEdit && (
         <div className="card" style={{ padding: 18, display: "grid", gap: 12 }}>
           <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
             <FileSpreadsheet size={18} /> Bulk CSV Product Import
@@ -793,7 +940,12 @@ export function InventoryPage() {
                 <input className="input" value={editPhotoUrl} onChange={(e) => setEditPhotoUrl(e.target.value)} />
                 <label className="btn btn-secondary" style={{ cursor: "pointer", whiteSpace: "nowrap" }}>
                   <Upload size={14} /> Upload
-                  <input type="file" accept="image/*" hidden onChange={handleEditPhotoFile} />
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    hidden
+                    onChange={handleEditPhotoFile}
+                  />
                 </label>
               </div>
             </div>

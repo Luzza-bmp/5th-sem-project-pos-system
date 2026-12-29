@@ -456,4 +456,154 @@ describe("InventoryPage", () => {
     const failedAlert = screen.getByRole("alert");
     expect(within(failedAlert).getByText("Row 2: invalid price")).toBeInTheDocument();
   });
+
+  it("resets CSV tab on store switch to cashier and hides CSV form", async () => {
+    mockApiFetch.mockResolvedValue([]);
+    const { rerenderInventory } = renderInventory();
+
+    await screen.findByText("No products yet.");
+    fireEvent.click(screen.getByRole("button", { name: /CSV Import/i }));
+    expect(screen.getByText("Bulk CSV Product Import")).toBeInTheDocument();
+
+    mockActiveStore = {
+      ...mockActiveStore,
+      store_id: "store-cashier",
+      store_name: "Cashier Store",
+      role: "cashier" as unknown as "owner",
+      permissions: ["product:read"],
+    };
+    rerenderInventory();
+
+    await waitFor(() => {
+      expect(screen.queryByText("Bulk CSV Product Import")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /CSV Import/i })).not.toBeInTheDocument();
+    });
+  });
+
+  it("renders loading and error states with Retry instead of 'No products yet.'", async () => {
+    let resolveLoad!: (val: unknown) => void;
+    const pendingPromise = new Promise((res) => {
+      resolveLoad = res;
+    });
+    let attempt = 0;
+
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path === "/stores/store-1/products") {
+        attempt += 1;
+        if (attempt === 1) return pendingPromise;
+        if (attempt === 2) return Promise.reject(new Error("Network down"));
+        return Promise.resolve(sampleProducts);
+      }
+      return Promise.resolve([]);
+    });
+
+    const { rerenderInventory } = renderInventory();
+    expect(screen.getByText("Loading products...")).toBeInTheDocument();
+    expect(screen.queryByText("No products yet.")).not.toBeInTheDocument();
+    resolveLoad([]);
+    await screen.findByText("No products yet.");
+
+    // Switch store to trigger error state
+    mockActiveStore = { ...mockActiveStore, store_id: "store-1" };
+    // Force a fresh error fetch by toggling Show Inactive Products
+    fireEvent.click(screen.getByLabelText("Show Inactive Products"));
+    // Actually mock rejects on attempt 2 for /products?include_inactive=true? Let's match both!
+    mockApiFetch.mockImplementation(() => Promise.reject(new Error("Network down")));
+    rerenderInventory();
+    fireEvent.click(screen.getByLabelText("Show Inactive Products"));
+
+    await screen.findByText("Network down");
+    expect(screen.queryByText("No products yet.")).not.toBeInTheDocument();
+
+    mockApiFetch.mockImplementation(() => Promise.resolve(sampleProducts));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText("E2E Coffee");
+  });
+
+  it("clears successMsg on subsequent error and on tab switch", async () => {
+    let postCall = 0;
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/stores/store-1/products" && !options?.method) {
+        return Promise.resolve(sampleProducts);
+      }
+      if (path === "/stores/store-1/products" && options?.method === "POST") {
+        postCall += 1;
+        if (postCall <= 2) return Promise.resolve({ ...sampleProducts[0], id: `prod-${postCall + 1}`, name: "New Item" });
+        return Promise.reject(new Error("Duplicate SKU"));
+      }
+      return Promise.resolve([]);
+    });
+
+    renderInventory();
+    await screen.findByText("E2E Coffee");
+
+    fireEvent.change(screen.getByLabelText("Product Name"), { target: { value: "New Item" } });
+    fireEvent.change(screen.getByLabelText("Selling Price"), { target: { value: "25" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Product" }));
+
+    await screen.findByText("Product created.");
+
+    // Switching tabs clears successMsg
+    fireEvent.click(screen.getByRole("button", { name: /Downloadable Catalog/i }));
+    expect(screen.queryByText("Product created.")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Product Catalog/i }));
+    fireEvent.change(screen.getByLabelText("Product Name"), { target: { value: "Another Item" } });
+    fireEvent.change(screen.getByLabelText("Selling Price"), { target: { value: "30" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Product" }));
+    await screen.findByText("Product created.");
+
+    // Error clears stale successMsg
+    fireEvent.change(screen.getByLabelText("Product Name"), { target: { value: "Fail Item" } });
+    fireEvent.change(screen.getByLabelText("Selling Price"), { target: { value: "40" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Product" }));
+    await screen.findByText("Duplicate SKU");
+    expect(screen.queryByText("Product created.")).not.toBeInTheDocument();
+  });
+
+  it("submits PATCH with updated Category and JSON-wrapped metadata_json on Save Changes", async () => {
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/stores/store-1/products" && !options?.method) {
+        return Promise.resolve(sampleProducts);
+      }
+      if (path === "/stores/store-1/products/prod-1" && options?.method === "PATCH") {
+        return Promise.resolve({ ...sampleProducts[0], category: "Beverages" });
+      }
+      return Promise.resolve([]);
+    });
+
+    renderInventory();
+    fireEvent.click(await screen.findByRole("button", { name: /Edit/i }));
+
+    const editModal = within(screen.getByText("Edit Product").closest("form")!);
+    fireEvent.change(editModal.getByLabelText("Category"), { target: { value: "Beverages" } });
+    fireEvent.click(editModal.getByRole("button", { name: "Save Changes" }));
+
+    await waitFor(() => {
+      const patchCall = mockApiFetch.mock.calls.find(
+        ([path, opts]) => path === "/stores/store-1/products/prod-1" && opts?.method === "PATCH"
+      );
+      expect(patchCall).toBeDefined();
+      const body = JSON.parse((patchCall![1] as RequestInit).body as string);
+      expect(body.category).toBe("Beverages");
+      expect(body.metadata_json).toBe('{"notes":"Brand: Pasaley"}');
+    });
+  });
+
+  it("rejects SVG and oversized photo uploads client-side", async () => {
+    mockApiFetch.mockResolvedValue(sampleProducts);
+    const { container } = renderInventory();
+    await screen.findByText("E2E Coffee");
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(fileInput).toBeTruthy();
+
+    const svgFile = new File(["<svg></svg>"], "icon.svg", { type: "image/svg+xml" });
+    fireEvent.change(fileInput, { target: { files: [svgFile] } });
+    await screen.findByText(/Unsupported image format/i);
+
+    const bigFile = new File([new Uint8Array(2 * 1024 * 1024 + 1)], "huge.png", { type: "image/png" });
+    fireEvent.change(fileInput, { target: { files: [bigFile] } });
+    await screen.findByText(/Maximum allowed size is 2 MB/i);
+  });
 });
