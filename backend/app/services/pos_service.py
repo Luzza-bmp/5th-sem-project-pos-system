@@ -523,65 +523,95 @@ def void_or_return_invoice(
         )
 
     was_paid = invoice.status == "paid"
-    if was_paid:
-        items = (
-            db.query(InvoiceItem)
-            .filter(InvoiceItem.invoice_id == invoice.id, InvoiceItem.store_id == store_id)
-            .all()
-        )
-        for item in sorted(items, key=lambda i: str(i.product_id)):
-            delta = -item.qty if invoice.order_type == "purchase" else item.qty
-            db.execute(
-                update(Product)
-                .where(Product.id == item.product_id, Product.store_id == store_id)
-                .values(stock_qty=Product.stock_qty + delta)
+    try:
+        if was_paid:
+            items = (
+                db.query(InvoiceItem)
+                .filter(InvoiceItem.invoice_id == invoice.id, InvoiceItem.store_id == store_id)
+                .all()
             )
-            updated_product = db.get(Product, item.product_id)
-            if updated_product is not None:
-                db.add(
-                    StockMovement(
-                        store_id=store_id,
-                        product_id=item.product_id,
-                        actor_user_id=actor_user_id,
-                        movement_type="return" if target_status == "refunded" else "adjustment",
-                        delta_qty=delta,
-                        balance_after=updated_product.stock_qty,
-                        reference_type="invoice",
-                        reference_id=invoice.id,
-                        note=f"{target_status.title()} {invoice.invoice_number}: {reason or ''}".strip(),
+            for item in sorted(items, key=lambda i: str(i.product_id)):
+                if invoice.order_type == "purchase":
+                    delta = -item.qty
+                    result = db.execute(
+                        update(Product)
+                        .where(
+                            Product.id == item.product_id,
+                            Product.store_id == store_id,
+                            Product.stock_qty >= item.qty,
+                        )
+                        .values(stock_qty=Product.stock_qty - item.qty)
                     )
-                )
-    else:
-        payments = (
-            db.query(Payment)
-            .filter(Payment.invoice_id == invoice.id, Payment.store_id == store_id)
-            .with_for_update()
-            .all()
-        )
-        if any(p.status == "verified" for p in payments):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Cannot void an unpaid invoice with a verified payment",
-            )
-        for payment in payments:
-            if payment.status in {"pending", "initiated"}:
-                payment.status = "failed"
-                payment.raw_response = json.dumps({"reason": "order_voided"})
+                    if result.rowcount != 1:
+                        raise HTTPException(
+                            status_code=status.HTTP_409_CONFLICT,
+                            detail=f"Insufficient stock to reverse purchase for '{item.product_name_snapshot}'",
+                        )
+                else:
+                    delta = item.qty
+                    db.execute(
+                        update(Product)
+                        .where(Product.id == item.product_id, Product.store_id == store_id)
+                        .values(stock_qty=Product.stock_qty + item.qty)
+                    )
 
-    invoice.status = target_status
-    if reason:
-        invoice.return_reason = reason
-    log_audit(
-        db,
-        store_id=store_id,
-        actor_user_id=actor_user_id,
-        actor_name="Staff",
-        action=f"invoice.{target_status}",
-        entity_type="invoice",
-        entity_id=str(invoice.id),
-        summary=f"{target_status.title()} {invoice.invoice_number}" + (f" ({reason})" if reason else ""),
-    )
-    db.commit()
+                updated_product = db.get(Product, item.product_id)
+                if updated_product is not None:
+                    db.expire(updated_product, ["stock_qty"])
+                    db.add(
+                        StockMovement(
+                            store_id=store_id,
+                            product_id=item.product_id,
+                            actor_user_id=actor_user_id,
+                            movement_type="return" if target_status == "refunded" else "adjustment",
+                            delta_qty=delta,
+                            balance_after=updated_product.stock_qty,
+                            reference_type="invoice",
+                            reference_id=invoice.id,
+                            note=f"{target_status.title()} {invoice.invoice_number}: {reason or ''}".strip(),
+                        )
+                    )
+        else:
+            payments = (
+                db.query(Payment)
+                .filter(Payment.invoice_id == invoice.id, Payment.store_id == store_id)
+                .with_for_update()
+                .all()
+            )
+            if any(p.status == "verified" for p in payments):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Cannot void an unpaid invoice with a verified payment",
+                )
+            for payment in payments:
+                if payment.status in {"pending", "initiated"}:
+                    payment.status = "failed"
+                    payment.raw_response = json.dumps({"reason": "order_voided"})
+
+        invoice.status = target_status
+        if reason:
+            invoice.return_reason = reason
+        log_audit(
+            db,
+            store_id=store_id,
+            actor_user_id=actor_user_id,
+            actor_name="Staff",
+            action=f"invoice.{target_status}",
+            entity_type="invoice",
+            entity_id=str(invoice.id),
+            summary=f"{target_status.title()} {invoice.invoice_number}" + (f" ({reason})" if reason else ""),
+        )
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update invoice status atomically",
+        ) from exc
+
     return _reload_invoice_with_relations(db, store_id, invoice.id)
 
 

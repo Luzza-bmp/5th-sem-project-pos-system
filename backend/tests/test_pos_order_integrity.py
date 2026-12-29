@@ -184,3 +184,85 @@ def test_invoice_state_machine_and_pending_payment_void(client, db_session):
         ).status_code
         == 409
     )
+
+
+def test_paid_purchase_reversal_blocks_negative_stock_and_succeeds_when_sufficient(client, db_session):
+    owner_headers, _, store_id, prod1, _ = _setup_store_product_and_staff(client)
+    prod2 = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        json={"name": "Lentils", "unit_price": "150.00", "cost_price": "100.00", "stock_qty": 0},
+        headers=owner_headers,
+    ).json()
+
+    # Purchase 5 units of prod1 (10 -> 15) and 4 units of prod2 (0 -> 4)
+    pur_inv = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={
+            "order_type": "purchase",
+            "items": [
+                {"product_id": prod1["id"], "qty": 5},
+                {"product_id": prod2["id"], "qty": 4},
+            ],
+        },
+        headers=owner_headers,
+    ).json()
+    _pay_and_verify(client, owner_headers, store_id, pur_inv["id"], pur_inv["total"])
+
+    # Sell 2 units of prod2 (4 -> 2), making full reversal of pur_inv impossible
+    sale_inv = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"items": [{"product_id": prod2["id"], "qty": 2}]},
+        headers=owner_headers,
+    ).json()
+    _pay_and_verify(client, owner_headers, store_id, sale_inv["id"], sale_inv["total"])
+
+    # Voiding or returning pur_inv must return 409 Conflict and leave BOTH products untouched
+    ret_fail = client.post(
+        f"/api/v1/stores/{store_id}/invoices/{pur_inv['id']}/return",
+        json={"reason": "Supplier return"},
+        headers=owner_headers,
+    )
+    assert ret_fail.status_code == 409
+
+    void_fail = client.post(
+        f"/api/v1/stores/{store_id}/invoices/{pur_inv['id']}/void",
+        headers=owner_headers,
+    )
+    assert void_fail.status_code == 409
+
+    products = {p["id"]: p for p in client.get(f"/api/v1/stores/{store_id}/products", headers=owner_headers).json()}
+    assert products[prod1["id"]]["stock_qty"] == 15
+    assert products[prod2["id"]]["stock_qty"] == 2
+
+    # A smaller purchase on prod2 (qty 2) can be reversed cleanly -> stock 2 -> 0
+    small_pur = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"order_type": "purchase", "items": [{"product_id": prod2["id"], "qty": 2}]},
+        headers=owner_headers,
+    ).json()
+    _pay_and_verify(client, owner_headers, store_id, small_pur["id"], small_pur["total"])
+
+    ret_ok = client.post(
+        f"/api/v1/stores/{store_id}/invoices/{small_pur['id']}/return",
+        json={"reason": "Damaged batch"},
+        headers=owner_headers,
+    )
+    assert ret_ok.status_code == 200
+    assert ret_ok.json()["status"] == "refunded"
+
+    products_after = {
+        p["id"]: p for p in client.get(f"/api/v1/stores/{store_id}/products", headers=owner_headers).json()
+    }
+    assert products_after[prod2["id"]]["stock_qty"] == 2
+
+    # Verify StockMovement balance_after reflects post-update stock (4 -> 2), not stale pre-update stock
+    movement = (
+        db_session.query(StockMovement)
+        .filter(
+            StockMovement.reference_id == uuid.UUID(small_pur["id"]),
+            StockMovement.movement_type == "return",
+        )
+        .one()
+    )
+    assert movement.delta_qty == -2
+    assert movement.balance_after == 2
