@@ -1,36 +1,67 @@
 import { Bell, Laptop, Plus, RefreshCw, Smartphone, Wifi } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, hasPermission, NotificationPreferences, RegisteredDevice } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+
+const DEFAULT_PREFS: NotificationPreferences = {
+  transaction_alerts: true,
+  stock_alerts: true,
+  in_app_enabled: true,
+  email_enabled: false,
+  sound_enabled: true,
+};
 
 export function SyncDevicesPage() {
   const { activeStore, isOnline } = useAuth();
   const [devices, setDevices] = useState<RegisteredDevice[]>([]);
-  const [prefs, setPrefs] = useState<NotificationPreferences>({
-    transaction_alerts: true,
-    stock_alerts: true,
-    in_app_enabled: true,
-    email_enabled: false,
-    sound_enabled: true,
-  });
+  const [prefs, setPrefs] = useState<NotificationPreferences>(DEFAULT_PREFS);
   const [deviceName, setDeviceName] = useState("");
   const [deviceType, setDeviceType] = useState<"desktop" | "tablet" | "mobile" | "pos_terminal">("pos_terminal");
+  const [isLoading, setIsLoading] = useState(false);
+  const [isRegistering, setIsRegistering] = useState(false);
+  const [checkingInId, setCheckingInId] = useState<string | null>(null);
+  const [isSavingPrefs, setIsSavingPrefs] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const storeId = activeStore?.store_id;
+  const loadSeqRef = useRef(0);
+  const activeStoreIdRef = useRef(storeId);
+  activeStoreIdRef.current = storeId;
+
+  useEffect(() => {
+    loadSeqRef.current += 1;
+    setDevices([]);
+    setPrefs(DEFAULT_PREFS);
+    setDeviceName("");
+    setDeviceType("pos_terminal");
+    setIsLoading(false);
+    setIsRegistering(false);
+    setCheckingInId(null);
+    setIsSavingPrefs(false);
+    setMessage(null);
+    setError(null);
+  }, [storeId]);
 
   const loadAll = useCallback(async () => {
     if (!storeId) return;
+    const seq = ++loadSeqRef.current;
+    setIsLoading(true);
     try {
       const [devs, np] = await Promise.all([
         apiFetch<RegisteredDevice[]>(`/stores/${storeId}/devices`),
         apiFetch<NotificationPreferences>(`/stores/${storeId}/notifications/preferences`),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setDevices(devs);
       setPrefs(np);
     } catch (e) {
+      if (seq !== loadSeqRef.current) return;
       setError((e as Error).message);
+    } finally {
+      if (seq === loadSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [storeId]);
 
@@ -44,45 +75,78 @@ export function SyncDevicesPage() {
 
   const handleAddDevice = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isRegistering) return;
+    const cleanedName = deviceName.trim();
+    if (cleanedName.length < 2) {
+      setMessage(null);
+      setError("Device name must be at least 2 characters.");
+      return;
+    }
     setError(null);
     setMessage(null);
+    setIsRegistering(true);
+    const targetStoreId = activeStore.store_id;
     try {
-      await apiFetch(`/stores/${activeStore.store_id}/devices`, {
+      await apiFetch(`/stores/${targetStoreId}/devices`, {
         method: "POST",
-        body: JSON.stringify({ device_name: deviceName, device_type: deviceType, sync_mode: "cloud" }),
+        body: JSON.stringify({ device_name: cleanedName, device_type: deviceType, sync_mode: "cloud" }),
       });
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setDeviceName("");
       setMessage("Device registered.");
       await loadAll();
     } catch (err) {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setError((err as Error).message);
+    } finally {
+      if (activeStoreIdRef.current === targetStoreId) {
+        setIsRegistering(false);
+      }
     }
   };
 
   const handleCheckIn = async (deviceId: string) => {
+    if (checkingInId !== null) return;
     setError(null);
     setMessage(null);
+    setCheckingInId(deviceId);
+    const targetStoreId = activeStore.store_id;
     try {
-      await apiFetch(`/stores/${activeStore.store_id}/devices/${deviceId}/sync?sync_mode=cloud`, { method: "POST" });
+      await apiFetch(`/stores/${targetStoreId}/devices/${deviceId}/sync?sync_mode=cloud`, { method: "POST" });
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setMessage("Device check-in recorded.");
       await loadAll();
     } catch (err) {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setError((err as Error).message);
+    } finally {
+      if (activeStoreIdRef.current === targetStoreId) {
+        setCheckingInId(null);
+      }
     }
   };
 
   const handleSavePrefs = async () => {
+    if (isSavingPrefs) return;
     setError(null);
     setMessage(null);
+    setIsSavingPrefs(true);
+    const targetStoreId = activeStore.store_id;
     try {
-      await apiFetch(`/stores/${activeStore.store_id}/notifications/preferences`, {
+      await apiFetch(`/stores/${targetStoreId}/notifications/preferences`, {
         method: "PUT",
         body: JSON.stringify(prefs),
       });
+      if (activeStoreIdRef.current !== targetStoreId) return;
       window.dispatchEvent(new CustomEvent("pasaley:notifications-refresh"));
       setMessage("Notification channel settings saved.");
     } catch (err) {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setError((err as Error).message);
+    } finally {
+      if (activeStoreIdRef.current === targetStoreId) {
+        setIsSavingPrefs(false);
+      }
     }
   };
 
@@ -131,8 +195,12 @@ export function SyncDevicesPage() {
               <option value="tablet">Tablet</option>
               <option value="mobile">Mobile</option>
             </select>
-            <button className="btn btn-primary" type="submit">
-              <Plus size={15} /> Register Device
+            <button
+              className="btn btn-primary"
+              type="submit"
+              disabled={isRegistering || deviceName.trim().length === 0}
+            >
+              <Plus size={15} /> {isRegistering ? "Registering..." : "Register Device"}
             </button>
           </form>
         ) : (
@@ -141,7 +209,9 @@ export function SyncDevicesPage() {
           </div>
         )}
 
-        {devices.length === 0 ? (
+        {isLoading && devices.length === 0 ? (
+          <div style={{ fontSize: 13, color: "var(--text-muted)" }}>Loading devices...</div>
+        ) : devices.length === 0 ? (
           <div style={{ fontSize: 13, color: "var(--text-muted)" }}>No devices registered yet.</div>
         ) : (
           devices.map((d) => (
@@ -168,8 +238,13 @@ export function SyncDevicesPage() {
               </div>
               {canManageDevices && (
                 <div style={{ display: "flex", gap: 6 }}>
-                  <button className="btn btn-primary" style={{ fontSize: 12, padding: "6px 10px" }} onClick={() => handleCheckIn(d.id)}>
-                    <RefreshCw size={13} /> Check In
+                  <button
+                    className="btn btn-primary"
+                    style={{ fontSize: 12, padding: "6px 10px" }}
+                    disabled={checkingInId !== null}
+                    onClick={() => handleCheckIn(d.id)}
+                  >
+                    <RefreshCw size={13} /> {checkingInId === d.id ? "Checking in..." : "Check In"}
                   </button>
                 </div>
               )}
@@ -185,27 +260,43 @@ export function SyncDevicesPage() {
         <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 12 }}>
           Transaction, stock, and in-app toggles control live alerts in the notification bell.
         </div>
-        <div style={{ display: "grid", gap: 10, maxWidth: 420 }}>
+        <div style={{ display: "grid", gap: 10, maxWidth: 460 }}>
           {(
             [
-              ["transaction_alerts", "Transaction Notifications (sales, returns, voids)"],
-              ["stock_alerts", "Stock Notifications (low stock & out-of-stock alerts)"],
-              ["in_app_enabled", "In-App Notification Bell"],
-              ["email_enabled", "Email Digest Notifications (Coming soon)"],
-              ["sound_enabled", "POS Sound Alerts (Coming soon)"],
+              ["transaction_alerts", "Transaction Notifications (sales, returns, voids)", false],
+              ["stock_alerts", "Stock Notifications (low stock & out-of-stock alerts)", false],
+              ["in_app_enabled", "In-App Notification Bell", false],
+              ["sound_enabled", "POS Sound Alerts (chime on completed sales & new alerts)", false],
+              ["email_enabled", "Email Digest Notifications (Coming soon)", true],
             ] as const
-          ).map(([key, label]) => (
-            <label key={key} style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 14, cursor: "pointer" }}>
+          ).map(([key, label, isDisabled]) => (
+            <label
+              key={key}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 10,
+                fontSize: 14,
+                cursor: isDisabled ? "not-allowed" : "pointer",
+                opacity: isDisabled ? 0.6 : 1,
+              }}
+            >
               <input
                 type="checkbox"
                 checked={prefs[key]}
+                disabled={isDisabled}
                 onChange={(e) => setPrefs((p) => ({ ...p, [key]: e.target.checked }))}
               />
               {label}
             </label>
           ))}
-          <button className="btn btn-primary" style={{ width: "fit-content", marginTop: 6 }} onClick={handleSavePrefs}>
-            Save Channel Settings
+          <button
+            className="btn btn-primary"
+            style={{ width: "fit-content", marginTop: 6 }}
+            disabled={isSavingPrefs}
+            onClick={handleSavePrefs}
+          >
+            {isSavingPrefs ? "Saving..." : "Save Channel Settings"}
           </button>
         </div>
       </div>

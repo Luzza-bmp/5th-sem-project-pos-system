@@ -7,12 +7,14 @@ import {
   hasPermission,
   Invoice,
   monogramColors,
+  NotificationPreferences,
   Payment,
   PaymentCheckResponse,
   PaymentProvider,
   Product,
 } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+import { playCheckoutSuccessBeep } from "../utils/sound";
 import { safeHttpUrl, safeImageUrl } from "../utils/url";
 
 interface CartLine {
@@ -201,6 +203,13 @@ export function PosCheckoutPage() {
     setErrorMsg(null);
     setActivePayment(null);
     setPaidReceipt(invoice);
+    const notifPrefs = queryClient.getQueryData<NotificationPreferences>([
+      "notification-preferences",
+      storeId,
+    ]);
+    if (notifPrefs?.sound_enabled) {
+      playCheckoutSuccessBeep();
+    }
     updateActiveSession((s) => ({
       ...s,
       cart: [],

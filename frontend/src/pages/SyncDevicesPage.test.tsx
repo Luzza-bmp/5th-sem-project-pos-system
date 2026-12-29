@@ -106,8 +106,10 @@ describe("SyncDevicesPage devices:manage gating and cloud copy", () => {
     expect(screen.queryByText(/Offline-First/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/LAN Sync/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Local Cache Active/i)).not.toBeInTheDocument();
-    expect(screen.getByText(/Email Digest Notifications \(Coming soon\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/POS Sound Alerts \(Coming soon\)/i)).toBeInTheDocument();
+    const emailCheckbox = screen.getByLabelText(/Email Digest Notifications \(Coming soon\)/i) as HTMLInputElement;
+    expect(emailCheckbox).toBeDisabled();
+    const soundCheckbox = screen.getByLabelText(/POS Sound Alerts/i) as HTMLInputElement;
+    expect(soundCheckbox).not.toBeDisabled();
   });
 
   it("displays offline connection-required status when disconnected", async () => {
@@ -198,5 +200,99 @@ describe("SyncDevicesPage devices:manage gating and cloud copy", () => {
     fireEvent.click(screen.getByRole("button", { name: /Save Channel Settings/i }));
 
     expect(await screen.findByText("Network error")).toBeInTheDocument();
+  });
+
+  it("rejects whitespace-only device names and prevents duplicate registration while pending", async () => {
+    let resolvePost!: () => void;
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path.endsWith("/devices") && opts?.method === "POST") {
+        return new Promise((resolve) => {
+          resolvePost = () => resolve({ id: "dev-2" });
+        });
+      }
+      if (path.endsWith("/devices")) {
+        return Promise.resolve([]);
+      }
+      if (path.endsWith("/notifications/preferences")) {
+        return Promise.resolve({
+          transaction_alerts: true,
+          stock_alerts: true,
+          in_app_enabled: true,
+          email_enabled: false,
+          sound_enabled: true,
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    render(<SyncDevicesPage />);
+    await screen.findByText(/No devices registered yet/i);
+
+    const input = screen.getByPlaceholderText(/Device Name/i);
+    fireEvent.change(input, { target: { value: " A " } });
+    fireEvent.submit(input.closest("form")!);
+    expect(await screen.findByText(/Device name must be at least 2 characters/i)).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "  POS 2  " } });
+    fireEvent.submit(input.closest("form")!);
+
+    expect(screen.getByRole("button", { name: /Registering\.\.\./i })).toBeDisabled();
+    resolvePost?.();
+    expect(await screen.findByText("Device registered.")).toBeInTheDocument();
+  });
+
+  it("resets form and ignores stale responses on store switch", async () => {
+    let resolveStore1Devices!: (v: unknown) => void;
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path === "/stores/store-1/devices") {
+        return new Promise((resolve) => {
+          resolveStore1Devices = resolve;
+        });
+      }
+      if (path === "/stores/store-2/devices") {
+        return Promise.resolve([
+          {
+            id: "dev-s2",
+            device_name: "Store 2 Terminal",
+            device_type: "pos_terminal",
+            sync_mode: "cloud",
+            is_online: true,
+            last_synced_at: "2026-12-15T10:00:00Z",
+          },
+        ]);
+      }
+      return Promise.resolve({
+        transaction_alerts: true,
+        stock_alerts: true,
+        in_app_enabled: true,
+        email_enabled: false,
+        sound_enabled: true,
+      });
+    });
+
+    const { rerender } = render(<SyncDevicesPage />);
+    fireEvent.change(screen.getByPlaceholderText(/Device Name/i), {
+      target: { value: "Store 1 Draft" },
+    });
+
+    mockActiveStore = { ...mockActiveStore, store_id: "store-2", store_name: "Store 2" };
+    rerender(<SyncDevicesPage />);
+
+    await screen.findByText("Store 2 Terminal");
+    expect((screen.getByPlaceholderText(/Device Name/i) as HTMLInputElement).value).toBe("");
+
+    resolveStore1Devices?.([
+      {
+        id: "dev-s1",
+        device_name: "Stale Store 1 Terminal",
+        device_type: "pos_terminal",
+        sync_mode: "cloud",
+        is_online: true,
+        last_synced_at: "2026-12-15T10:00:00Z",
+      },
+    ]);
+    await waitFor(() => {
+      expect(screen.queryByText("Stale Store 1 Terminal")).not.toBeInTheDocument();
+    });
   });
 });

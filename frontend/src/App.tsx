@@ -23,8 +23,9 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { apiFetch, hasPermission, NotificationItem } from "./api/client";
+import { apiFetch, hasPermission, NotificationItem, NotificationPreferences } from "./api/client";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import { playNotificationBeep } from "./utils/sound";
 import { safeHttpUrl } from "./utils/url";
 import { AccountingPage } from "./pages/AccountingPage";
 import { ActivitySearchPage } from "./pages/ActivitySearchPage";
@@ -78,9 +79,12 @@ function AppShell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const activeStoreId = activeStore?.store_id;
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const initializedNotifStoreRef = useRef<string | null>(null);
 
   const {
     data: notifications = [],
+    isFetched: notificationsFetched,
     refetch: refetchNotifications,
   } = useQuery<NotificationItem[]>({
     queryKey: ["notifications", activeStoreId],
@@ -90,7 +94,16 @@ function AppShell() {
     refetchOnWindowFocus: true,
   });
 
+  const { data: notifPrefs } = useQuery<NotificationPreferences>({
+    queryKey: ["notification-preferences", activeStoreId],
+    queryFn: () =>
+      apiFetch<NotificationPreferences>(`/stores/${activeStoreId}/notifications/preferences`),
+    enabled: Boolean(activeStoreId && user && !isLocked),
+  });
+
   useEffect(() => {
+    initializedNotifStoreRef.current = null;
+    seenNotifIdsRef.current.clear();
     setShowNotifDrawer(false);
     setShowSearchDropdown(false);
     setSearchQuery("");
@@ -100,6 +113,7 @@ function AppShell() {
 
     const handleRefresh = () => {
       void queryClient.invalidateQueries({ queryKey: ["notifications", activeStoreId] });
+      void queryClient.invalidateQueries({ queryKey: ["notification-preferences", activeStoreId] });
     };
 
     window.addEventListener("pasaley:notifications-refresh", handleRefresh);
@@ -107,6 +121,24 @@ function AppShell() {
       window.removeEventListener("pasaley:notifications-refresh", handleRefresh);
     };
   }, [activeStoreId, queryClient]);
+
+  useEffect(() => {
+    if (!activeStoreId || !notificationsFetched) return;
+    if (initializedNotifStoreRef.current !== activeStoreId) {
+      seenNotifIdsRef.current = new Set(notifications.map((n) => n.id));
+      initializedNotifStoreRef.current = activeStoreId;
+      return;
+    }
+    const hasNewUnread = notifications.some(
+      (n) => !n.is_read && !seenNotifIdsRef.current.has(n.id)
+    );
+    for (const n of notifications) {
+      seenNotifIdsRef.current.add(n.id);
+    }
+    if (hasNewUnread && notifPrefs?.sound_enabled) {
+      playNotificationBeep();
+    }
+  }, [activeStoreId, notifications, notificationsFetched, notifPrefs?.sound_enabled]);
 
   useEffect(() => {
     setShowNotifDrawer(false);
@@ -466,6 +498,7 @@ function AppShell() {
             <div ref={notifContainerRef} className="notif-wrapper">
               <button
                 className="btn btn-secondary"
+                aria-label={unreadCount > 0 ? `Notifications (${unreadCount} unread)` : "Notifications"}
                 aria-expanded={showNotifDrawer}
                 aria-haspopup="true"
                 onClick={() => {
@@ -547,13 +580,20 @@ function AppShell() {
             </div>
 
             {user.app_lock_enabled && (
-              <button className="btn btn-secondary" onClick={lockApp} style={{ padding: "8px 10px" }} title="Lock App">
+              <button
+                className="btn btn-secondary"
+                aria-label="Lock app"
+                onClick={lockApp}
+                style={{ padding: "8px 10px" }}
+                title="Lock App"
+              >
                 <Lock size={16} />
               </button>
             )}
 
             <select
               className="select store-select"
+              aria-label="Select active store"
               value={activeStore.store_id}
               onChange={(e) => setActiveStoreId(e.target.value)}
             >

@@ -1138,4 +1138,52 @@ describe("PosCheckoutPage tax calculation", () => {
       expect(body.tax_rate).toBeUndefined();
     });
   });
+
+  it("plays checkout success chime when cached sound_enabled preference is true", async () => {
+    const start = vi.fn();
+    const stop = vi.fn();
+    const origAudio = window.AudioContext;
+    class MockAudio {
+      state = "running";
+      currentTime = 0;
+      destination = {};
+      createOscillator = () => ({
+        type: "sine",
+        frequency: { setValueAtTime: vi.fn() },
+        connect: vi.fn(),
+        start,
+        stop,
+      });
+      createGain = () => ({
+        gain: { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+        connect: vi.fn(),
+      });
+    }
+    window.AudioContext = MockAudio as unknown as typeof AudioContext;
+
+    try {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      qc.setQueryData(["notification-preferences", "store-1"], {
+        transaction_alerts: true,
+        stock_alerts: true,
+        in_app_enabled: true,
+        email_enabled: false,
+        sound_enabled: true,
+      });
+      render(
+        <QueryClientProvider client={qc}>
+          <PosCheckoutPage />
+        </QueryClientProvider>
+      );
+
+      fireEvent.click(await screen.findByText("Organic Tea"));
+      fireEvent.click(screen.getByRole("button", { name: /Checkout & Pay/i }));
+
+      await waitFor(() => {
+        expect(start).toHaveBeenCalledTimes(2);
+      });
+    } finally {
+      window.AudioContext = origAudio;
+    }
+  });
 });

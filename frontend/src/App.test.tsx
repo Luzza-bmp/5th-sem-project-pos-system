@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import { __resetSoundStateForTests } from "./utils/sound";
 
 const mockApiFetch = vi.fn();
 
@@ -75,6 +76,15 @@ describe("AppShell popovers (BUG-20)", () => {
     };
     vi.useFakeTimers();
     mockApiFetch.mockImplementation((path: string) => {
+      if (path.includes("/notifications/preferences")) {
+        return Promise.resolve({
+          transaction_alerts: true,
+          stock_alerts: true,
+          in_app_enabled: true,
+          email_enabled: false,
+          sound_enabled: true,
+        });
+      }
       if (path.includes("/notifications")) {
         return Promise.resolve([
           {
@@ -417,5 +427,93 @@ describe("AppShell popovers (BUG-20)", () => {
     fireEvent.click(screen.getByText(/Asha Kirana/));
     expect(window.location.pathname).toBe("/parties");
     expect(window.location.search).toBe("?tab=customer&q=Asha%20Kirana");
+  });
+
+  it("renders accessible aria-labels on topbar notification bell, lock button, and store selector", () => {
+    mockAuthState.user = { ...mockAuthState.user, app_lock_enabled: true };
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByRole("button", { name: /Notifications/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Lock app" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Select active store" })).toBeInTheDocument();
+    mockAuthState.user = { ...mockAuthState.user, app_lock_enabled: false };
+  });
+
+  it("plays notification beep only on newly arriving unread alerts when sound_enabled is true", async () => {
+    __resetSoundStateForTests();
+    const start = vi.fn();
+    const stop = vi.fn();
+    const origAudio = window.AudioContext;
+    class MockAudio {
+      state = "running";
+      currentTime = 0;
+      destination = {};
+      createOscillator = () => ({
+        type: "sine",
+        frequency: { setValueAtTime: vi.fn() },
+        connect: vi.fn(),
+        start,
+        stop,
+      });
+      createGain = () => ({
+        gain: { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+        connect: vi.fn(),
+      });
+    }
+    window.AudioContext = MockAudio as unknown as typeof AudioContext;
+
+    try {
+      let poll = 0;
+      mockApiFetch.mockImplementation((path: string) => {
+        if (path.includes("/notifications/preferences")) {
+          return Promise.resolve({
+            transaction_alerts: true,
+            stock_alerts: true,
+            in_app_enabled: true,
+            email_enabled: false,
+            sound_enabled: true,
+          });
+        }
+        if (path.includes("/notifications")) {
+          poll += 1;
+          if (poll === 1) {
+            return Promise.resolve([
+              { id: "n-1", title: "Initial", message: "Initial", is_read: false },
+            ]);
+          }
+          return Promise.resolve([
+            { id: "n-2", title: "New Sale", message: "Sale", is_read: false },
+            { id: "n-1", title: "Initial", message: "Initial", is_read: false },
+          ]);
+        }
+        return Promise.resolve([]);
+      });
+
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <App />
+        </QueryClientProvider>
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(poll).toBe(1);
+      expect(start).toHaveBeenCalledTimes(0);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(poll).toBeGreaterThanOrEqual(2);
+      expect(start).toHaveBeenCalledTimes(1);
+    } finally {
+      window.AudioContext = origAudio;
+    }
   });
 });
