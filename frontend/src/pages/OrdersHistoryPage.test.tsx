@@ -318,4 +318,32 @@ describe("OrdersHistoryPage safety, wrapping, and modal errors", () => {
     expect(screen.getByText("INV-00001")).toBeInTheDocument();
     expect(screen.queryByText("INV-00099")).not.toBeInTheDocument();
   });
+
+  it("disables discount and omits it from PATCH when editing a paid invoice", async () => {
+    renderOrdersPage();
+
+    await screen.findByText("INV-00001");
+    fireEvent.click(screen.getByTitle("Edit Order"));
+
+    const discountInput = screen.getByPlaceholderText("Discount") as HTMLInputElement;
+    expect(discountInput).toBeDisabled();
+    expect(screen.getByText(/Discount is locked once payment is initiated or completed/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText("Customer / Supplier name"), {
+      target: { value: "Updated Walk-in" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    await waitFor(() => {
+      const patchCall = mockApiFetch.mock.calls.find(
+        ([p, o]) => p === "/stores/store-1/invoices/inv-1" && (o as RequestInit | undefined)?.method === "PATCH"
+      );
+      expect(patchCall).toBeDefined();
+      const body = JSON.parse(patchCall![1].body as string);
+      expect(body).toEqual({
+        customer_name: "Updated Walk-in",
+        notes: "",
+      });
+    });
+  });
 });

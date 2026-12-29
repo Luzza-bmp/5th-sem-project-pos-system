@@ -407,3 +407,70 @@ def test_cashier_rbac_on_create_invoice(client):
         ).status_code
         == 403
     )
+
+
+def test_immutable_financials_on_patch_invoice(client):
+    owner_headers, _, store_id, prod, _ = _setup_store_product_and_staff(client)
+
+    inv = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"items": [{"product_id": prod["id"], "qty": 2}]},
+        headers=owner_headers,
+    ).json()
+
+    # Draft invoice allows discount edit
+    draft_edit = client.patch(
+        f"/api/v1/stores/{store_id}/invoices/{inv['id']}",
+        json={"discount": "20.00", "notes": "Draft note"},
+        headers=owner_headers,
+    )
+    assert draft_edit.status_code == 200
+    assert Decimal(draft_edit.json()["total"]) == Decimal("380.00")
+
+    # Initiate payment -> pending_payment: discount edit blocked (409), metadata edit allowed (200)
+    pay = client.post(
+        f"/api/v1/stores/{store_id}/payments/initiate",
+        json={"invoice_id": inv["id"], "provider": "cash"},
+        headers=owner_headers,
+    ).json()
+    assert (
+        client.patch(
+            f"/api/v1/stores/{store_id}/invoices/{inv['id']}",
+            json={"discount": "50.00"},
+            headers=owner_headers,
+        ).status_code
+        == 409
+    )
+    pending_meta = client.patch(
+        f"/api/v1/stores/{store_id}/invoices/{inv['id']}",
+        json={"customer_name": "Pending Customer", "notes": "Updated while pending"},
+        headers=owner_headers,
+    )
+    assert pending_meta.status_code == 200
+    assert pending_meta.json()["customer_name"] == "Pending Customer"
+    assert Decimal(pending_meta.json()["total"]) == Decimal("380.00")
+
+    # Verify payment -> paid: discount edit blocked (409), metadata edit allowed (200)
+    ver = client.post(
+        f"/api/v1/stores/{store_id}/payments/verify",
+        json={"provider_ref": pay["provider_ref"], "paid_amount": "380.00", "simulate_outcome": "success"},
+        headers=owner_headers,
+    )
+    assert ver.status_code == 200
+    assert (
+        client.patch(
+            f"/api/v1/stores/{store_id}/invoices/{inv['id']}",
+            json={"discount": "0.00"},
+            headers=owner_headers,
+        ).status_code
+        == 409
+    )
+    paid_meta = client.patch(
+        f"/api/v1/stores/{store_id}/invoices/{inv['id']}",
+        json={"customer_name": "Paid Customer", "notes": "Receipt note"},
+        headers=owner_headers,
+    )
+    assert paid_meta.status_code == 200
+    assert paid_meta.json()["customer_name"] == "Paid Customer"
+    assert paid_meta.json()["notes"] == "Receipt note"
+    assert Decimal(paid_meta.json()["total"]) == Decimal("380.00")

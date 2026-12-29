@@ -131,14 +131,18 @@ export function OrdersHistoryPage() {
     setEditError(null);
     setIsSavingEdit(true);
     const targetStoreId = activeStore.store_id;
+    const isFinancialEditLocked = editing.status === "paid" || editing.status === "pending_payment";
+    const patchBody: Record<string, unknown> = {
+      customer_name: editCustomer,
+      notes: editNotes,
+    };
+    if (!isFinancialEditLocked) {
+      patchBody.discount = Number(editDiscount) || 0;
+    }
     try {
       await apiFetch(`/stores/${targetStoreId}/invoices/${editing.id}`, {
         method: "PATCH",
-        body: JSON.stringify({
-          customer_name: editCustomer,
-          discount: Number(editDiscount) || 0,
-          notes: editNotes,
-        }),
+        body: JSON.stringify(patchBody),
       });
       invalidateOrderQueries(targetStoreId);
       if (activeStoreIdRef.current !== targetStoreId) return;
@@ -376,9 +380,15 @@ export function OrdersHistoryPage() {
                   step="0.01"
                   min="0"
                   placeholder="Discount"
+                  disabled={editing.status === "paid" || editing.status === "pending_payment"}
                   value={editDiscount}
                   onChange={(e) => setEditDiscount(e.target.value)}
                 />
+                {(editing.status === "paid" || editing.status === "pending_payment") && (
+                  <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                    Discount is locked once payment is initiated or completed.
+                  </span>
+                )}
               </label>
               <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
                 Order Notes
