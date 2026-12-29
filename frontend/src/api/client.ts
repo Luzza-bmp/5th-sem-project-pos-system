@@ -84,6 +84,15 @@ export interface InvoiceItem {
   line_total: string;
 }
 
+export type PaymentCheckStatus = "pending" | "verified" | "failed" | "expired";
+
+export interface PaymentCheckResponse {
+  status: PaymentCheckStatus;
+  payment: Payment;
+  invoice: Invoice | null;
+  detail?: string | null;
+}
+
 export interface Payment {
   id: string;
   store_id: string;
@@ -93,6 +102,7 @@ export interface Payment {
   amount: string;
   status: "initiated" | "verified" | "failed" | "expired";
   qr_payload: string | null;
+  checkout_url: string | null;
   expires_at: string;
   verified_at: string | null;
   created_at: string;
@@ -128,6 +138,7 @@ export interface RestockLine {
   raw_item_name: string;
   requested_qty: number;
   unit_note: string | null;
+  note?: string | null;
   matched_product_id: string | null;
   matched_product_name: string | null;
   match_confidence: number;

@@ -20,6 +20,7 @@ export function AiRestockPage() {
 
   const [tab, setTab] = useState<"restock" | "assistant" | "extract">("restock");
   const [instruction, setInstruction] = useState("");
+  const [qtyOverrides, setQtyOverrides] = useState<Record<string, string>>({});
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [question, setQuestion] = useState("");
@@ -61,19 +62,44 @@ export function AiRestockPage() {
         method: "POST",
         body: JSON.stringify({ product_id: productId }),
       }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["restock-batches", storeId] }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      void queryClient.invalidateQueries({ queryKey: ["restock-batches", storeId] });
+    },
     onError: (e: Error) => setErrorMsg(e.message),
   });
 
+  const buildApproveDecision = (lineId: string, defaultQty: number) => {
+    const rawOverride = qtyOverrides[lineId];
+    if (rawOverride === undefined || rawOverride.trim() === "") {
+      return { line_id: lineId, action: "approve" as const };
+    }
+    const parsed = Number(rawOverride);
+    if (Number.isInteger(parsed) && parsed > 0 && parsed !== defaultQty) {
+      return { line_id: lineId, action: "approve" as const, final_quantity: parsed };
+    }
+    return { line_id: lineId, action: "approve" as const };
+  };
+
   const reviewMutation = useMutation({
-    mutationFn: ({ batchId, approveIds, rejectIds }: { batchId: string; approveIds: string[]; rejectIds: string[] }) =>
+    mutationFn: ({
+      batchId,
+      decisions,
+    }: {
+      batchId: string;
+      decisions: Array<{ line_id: string; action: "approve" | "reject"; final_quantity?: number }>;
+    }) =>
       apiFetch(`/stores/${storeId}/restock/batches/${batchId}/review`, {
         method: "POST",
-        body: JSON.stringify({ approve_line_ids: approveIds, reject_line_ids: rejectIds }),
+        body: JSON.stringify({ decisions }),
       }),
     onSuccess: () => {
+      setErrorMsg(null);
       void queryClient.invalidateQueries({ queryKey: ["restock-batches", storeId] });
       void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
+      void queryClient.invalidateQueries({ queryKey: ["stock-movements", storeId] });
+      void queryClient.invalidateQueries({ queryKey: ["summary", storeId] });
+      void queryClient.invalidateQueries({ queryKey: ["analytics", storeId] });
     },
     onError: (e: Error) => setErrorMsg(e.message),
   });
@@ -161,9 +187,9 @@ export function AiRestockPage() {
           </section>
 
           {batches.map((batch) => {
-            const approvableIds = batch.lines
-              .filter((l) => l.status === "pending" && l.matched_product_id)
-              .map((l) => l.id);
+            const approvableLines = batch.lines.filter(
+              (l) => l.status === "pending" && l.matched_product_id
+            );
             return (
               <section key={batch.id} className="card" style={{ padding: 18 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
@@ -173,12 +199,20 @@ export function AiRestockPage() {
                       Provider: {batch.ai_provider} · Status: {batch.status}
                     </div>
                   </div>
-                  {approvableIds.length > 0 && (
+                  {approvableLines.length > 0 && (
                     <button
                       className="btn btn-primary"
-                      onClick={() => reviewMutation.mutate({ batchId: batch.id, approveIds: approvableIds, rejectIds: [] })}
+                      disabled={reviewMutation.isPending}
+                      onClick={() =>
+                        reviewMutation.mutate({
+                          batchId: batch.id,
+                          decisions: approvableLines.map((l) =>
+                            buildApproveDecision(l.id, l.requested_qty)
+                          ),
+                        })
+                      }
                     >
-                      Approve All ({approvableIds.length})
+                      Approve All ({approvableLines.length})
                     </button>
                   )}
                 </div>
@@ -195,8 +229,30 @@ export function AiRestockPage() {
                   <tbody>
                     {batch.lines.map((line) => (
                       <tr key={line.id}>
-                        <td>{line.raw_item_name}</td>
-                        <td style={{ fontWeight: 700 }}>+{line.requested_qty}</td>
+                        <td>
+                          <div>{line.raw_item_name}</div>
+                          {line.note && (
+                            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{line.note}</div>
+                          )}
+                        </td>
+                        <td style={{ fontWeight: 700 }}>
+                          {line.status === "pending" ? (
+                            <input
+                              className="input"
+                              type="number"
+                              min={1}
+                              max={100000}
+                              aria-label={`Quantity for ${line.raw_item_name}`}
+                              value={qtyOverrides[line.id] ?? String(line.requested_qty)}
+                              onChange={(e) =>
+                                setQtyOverrides((prev) => ({ ...prev, [line.id]: e.target.value }))
+                              }
+                              style={{ width: 78, padding: "4px 8px" }}
+                            />
+                          ) : (
+                            `+${line.requested_qty}`
+                          )}
+                        </td>
                         <td>
                           {line.matched_product_name ? (
                             line.matched_product_name
@@ -230,14 +286,28 @@ export function AiRestockPage() {
                               <button
                                 className="btn btn-secondary"
                                 style={{ padding: "5px 8px" }}
-                                onClick={() => reviewMutation.mutate({ batchId: batch.id, approveIds: [line.id], rejectIds: [] })}
+                                aria-label={`Approve ${line.raw_item_name}`}
+                                disabled={reviewMutation.isPending}
+                                onClick={() =>
+                                  reviewMutation.mutate({
+                                    batchId: batch.id,
+                                    decisions: [buildApproveDecision(line.id, line.requested_qty)],
+                                  })
+                                }
                               >
                                 <Check size={13} />
                               </button>
                               <button
                                 className="btn btn-secondary"
                                 style={{ padding: "5px 8px" }}
-                                onClick={() => reviewMutation.mutate({ batchId: batch.id, approveIds: [], rejectIds: [line.id] })}
+                                aria-label={`Reject ${line.raw_item_name}`}
+                                disabled={reviewMutation.isPending}
+                                onClick={() =>
+                                  reviewMutation.mutate({
+                                    batchId: batch.id,
+                                    decisions: [{ line_id: line.id, action: "reject" }],
+                                  })
+                                }
                               >
                                 <X size={13} />
                               </button>

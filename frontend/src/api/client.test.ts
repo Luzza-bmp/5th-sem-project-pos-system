@@ -48,6 +48,18 @@ describe("monogramColors", () => {
   });
 });
 
+function readBlobText(blob: Blob): Promise<string> {
+  if (typeof blob.text === "function") {
+    return blob.text();
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(blob);
+  });
+}
+
 describe("token storage helpers", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -205,7 +217,7 @@ describe("apiFetch", () => {
     globalThis.fetch = fetchMock;
 
     const blob = await apiFetchBlob("/stores/1/reports/export/csv");
-    expect(await blob.text()).toBe("Invoice Number\n");
+    expect(await readBlobText(blob)).toBe("Invoice Number\n");
     expect(blob.type).toContain("text/csv");
     expect(fetchMock.mock.calls[0][1].credentials).toBe("include");
     expect(fetchMock).toHaveBeenCalledTimes(3);
