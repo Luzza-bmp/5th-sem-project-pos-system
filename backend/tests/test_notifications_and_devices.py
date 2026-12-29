@@ -256,3 +256,43 @@ def test_device_registration_and_cloud_checkin_rbac(client):
     assert checked_in.status_code == 200
     assert checked_in.json()["sync_mode"] == "cloud"
     assert checked_in.json()["is_online"] is True
+
+    # Offline registration sets is_online=False and logs audit events for both register and sync
+    offline_dev = client.post(
+        f"/api/v1/stores/{store_id}/devices",
+        headers=owner_headers,
+        json={"device_name": "Backup Tablet", "device_type": "tablet", "sync_mode": "offline"},
+    )
+    assert offline_dev.status_code == 201
+    assert offline_dev.json()["is_online"] is False
+
+    audit = client.get(f"/api/v1/stores/{store_id}/audit?limit=10", headers=owner_headers)
+    assert audit.status_code == 200
+    actions = [item["action"] for item in audit.json()["items"]]
+    assert "device.register" in actions
+    assert "device.sync" in actions
+
+
+def test_mark_all_notifications_read_is_per_user(client):
+    _, owner_headers, store_id = _register_and_create_store(client, email="readall-owner@pasaley.np")
+    cashier_headers, _ = _invite_and_accept_cashier(client, owner_headers, store_id, email="readall-cashier@pasaley.np")
+    prod_id = _create_product(client, owner_headers, store_id, sku="RA-01", stock_qty=6, low_stock_threshold=5)
+    _checkout(client, owner_headers, store_id, prod_id, qty=2)
+
+    owner_before = client.get(f"/api/v1/stores/{store_id}/notifications", headers=owner_headers)
+    cashier_before = client.get(f"/api/v1/stores/{store_id}/notifications", headers=cashier_headers)
+    assert len(owner_before.json()) == 2
+    assert all(not n["is_read"] for n in owner_before.json())
+    assert all(not n["is_read"] for n in cashier_before.json())
+
+    mark = client.post(f"/api/v1/stores/{store_id}/notifications/read-all", headers=owner_headers)
+    assert mark.status_code == 200
+
+    # Idempotent repeat call
+    mark2 = client.post(f"/api/v1/stores/{store_id}/notifications/read-all", headers=owner_headers)
+    assert mark2.status_code == 200
+
+    owner_after = client.get(f"/api/v1/stores/{store_id}/notifications", headers=owner_headers)
+    cashier_after = client.get(f"/api/v1/stores/{store_id}/notifications", headers=cashier_headers)
+    assert all(n["is_read"] for n in owner_after.json())
+    assert all(not n["is_read"] for n in cashier_after.json())

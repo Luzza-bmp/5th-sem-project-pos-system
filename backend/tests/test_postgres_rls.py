@@ -41,6 +41,7 @@ EXPECTED_RLS_TABLES = (
     "registered_devices",
     "notification_items",
     "notification_preferences",
+    "notification_reads",
 )
 
 
@@ -2772,3 +2773,142 @@ def test_rls_payments_hardening_and_finalize_verified_invoice(pg_conn):
             with pytest.raises(ProgrammingError):
                 with pg_conn.begin_nested():
                     pg_conn.execute(text(stmt), params)
+
+
+def test_notification_reads_rls_per_user_isolation(pg_conn):
+    owner_a, store_a, _, _ = _provision_tenant(pg_conn, "nread-owner")
+    staff_b, _, _, staff_b_email = _provision_tenant(pg_conn, "nread-staff")
+    outsider, _, _, _ = _provision_tenant(pg_conn, "nread-outsider")
+
+    _add_store_member(
+        pg_conn,
+        owner_id=owner_a,
+        store_id=store_a,
+        user_id=staff_b,
+        email=staff_b_email,
+        role="cashier",
+        status="active",
+    )
+
+    _set_rls_user(pg_conn, owner_a)
+    notif_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.notification_items (id, store_id, category, title, message, is_read)
+            VALUES (:id, :sid, 'transaction', 'Sale', 'Sale completed', FALSE)
+            """
+        ),
+        {"id": notif_id, "sid": store_a},
+    )
+
+    # Owner marks notification read for self
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.notification_reads (notification_id, user_id, store_id)
+            VALUES (:nid, :uid, :sid)
+            """
+        ),
+        {"nid": notif_id, "uid": owner_a, "sid": store_a},
+    )
+    owner_reads = pg_conn.execute(
+        text("SELECT user_id FROM public.notification_reads WHERE notification_id = :nid"),
+        {"nid": notif_id},
+    ).fetchall()
+    assert [r.user_id for r in owner_reads] == [owner_a]
+
+    # Staff B in the same store cannot see Owner's read row or insert a read row for Owner
+    _set_rls_user(pg_conn, staff_b)
+    staff_reads = pg_conn.execute(
+        text("SELECT user_id FROM public.notification_reads WHERE notification_id = :nid"),
+        {"nid": notif_id},
+    ).fetchall()
+    assert staff_reads == []
+
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.notification_reads (notification_id, user_id, store_id)
+                    VALUES (:nid, :uid, :sid)
+                    """
+                ),
+                {"nid": notif_id, "uid": owner_a, "sid": store_a},
+            )
+
+    # Outsider cannot insert read row into Store A
+    _set_rls_user(pg_conn, outsider)
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.notification_reads (notification_id, user_id, store_id)
+                    VALUES (:nid, :uid, :sid)
+                    """
+                ),
+                {"nid": notif_id, "uid": outsider, "sid": store_a},
+            )
+
+
+def test_members_update_via_invite_allows_clearing_custom_permissions_on_role_change(pg_conn):
+    owner_a, store_a, _, _ = _provision_tenant(pg_conn, "invrls-owner")
+    staff_u, _, staff_member_id, staff_email = _provision_tenant(pg_conn, "invrls-staff")
+
+    _add_store_member(
+        pg_conn,
+        owner_id=owner_a,
+        store_id=store_a,
+        user_id=staff_u,
+        email=staff_email,
+        role="cashier",
+        status="active",
+        custom_permissions_json='["audit:read"]',
+    )
+
+    _set_rls_user(pg_conn, owner_a)
+    invite_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.invites (id, store_id, email, role, token_hash, created_by_user_id, expires_at)
+            VALUES (:id, :sid, :email, 'manager', :th, :cb, now() + interval '1 day')
+            """
+        ),
+        {
+            "id": invite_id,
+            "sid": store_a,
+            "email": staff_email,
+            "th": uuid.uuid4().hex,
+            "cb": owner_a,
+        },
+    )
+
+    _set_rls_user(pg_conn, staff_u)
+    # Updating role to invited role ('manager') while clearing custom_permissions_json to '[]' succeeds
+    pg_conn.execute(
+        text(
+            """
+            UPDATE public.members
+            SET role = 'manager', custom_permissions_json = '[]'
+            WHERE store_id = :sid AND user_id = :uid
+            """
+        ),
+        {"sid": store_a, "uid": staff_u},
+    )
+
+    # Attempting to escalate custom_permissions_json via invite update is still blocked by RLS
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    UPDATE public.members
+                    SET role = 'manager', custom_permissions_json = '["store:manage"]'
+                    WHERE store_id = :sid AND user_id = :uid
+                    """
+                ),
+                {"sid": store_a, "uid": staff_u},
+            )

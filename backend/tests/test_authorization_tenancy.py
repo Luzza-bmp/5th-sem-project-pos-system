@@ -1086,3 +1086,50 @@ def test_all_role_permissions_are_enforced_on_routes():
 
     missing = ALL_PERMISSIONS - enforced
     assert missing == set(), f"Unenforced permissions in ROLE_PERMISSIONS: {sorted(missing)}"
+
+
+def test_global_search_gates_invoices_and_parties_by_permission(client, monkeypatch):
+    from app.dependencies import ROLE_PERMISSIONS
+
+    store, owner_token, _mgr_token, cashier_token, _mgr_m, _cashier_m = _setup_roles_store(client, "searchrbac")
+    store_id = store["id"]
+    owner_h = {"Authorization": f"Bearer {owner_token}"}
+    cashier_h = {"Authorization": f"Bearer {cashier_token}"}
+
+    # Seed a product, party, and invoice all matching "Alpha"
+    prod = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=owner_h,
+        json={"name": "Alpha Tea", "sku": "ALP-1", "category": "Tea", "unit_type": "pcs", "unit_price": "100.00", "cost_price": "50.00", "stock_qty": 10},
+    )
+    assert prod.status_code == 201
+    party = client.post(
+        f"/api/v1/stores/{store_id}/parties",
+        headers=owner_h,
+        json={"party_type": "customer", "name": "Alpha Customer"},
+    )
+    assert party.status_code == 201
+    inv = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        headers=owner_h,
+        json={"items": [{"product_id": prod.json()["id"], "qty": 1}], "customer_name": "Alpha Customer", "payment_method": "cash"},
+    )
+    assert inv.status_code == 201
+
+    # Restrict cashier role to only product:read (without reports:read or parties:read)
+    monkeypatch.setitem(ROLE_PERMISSIONS, "cashier", {"product:read"})
+
+    restricted_res = client.get(f"/api/v1/stores/{store_id}/search?q=Alpha", headers=cashier_h)
+    assert restricted_res.status_code == 200
+    body = restricted_res.json()
+    assert len(body["products"]) == 1
+    assert body["invoices"] == []
+    assert body["parties"] == []
+
+    # Owner with all permissions sees all three buckets
+    owner_res = client.get(f"/api/v1/stores/{store_id}/search?q=Alpha", headers=owner_h)
+    assert owner_res.status_code == 200
+    obody = owner_res.json()
+    assert len(obody["products"]) == 1
+    assert len(obody["invoices"]) == 1
+    assert len(obody["parties"]) == 1
