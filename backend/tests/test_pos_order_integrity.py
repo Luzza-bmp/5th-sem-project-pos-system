@@ -1,0 +1,186 @@
+import uuid
+from decimal import Decimal
+from unittest.mock import patch
+
+from app.models.invoice import Invoice
+from app.models.payment import Payment
+from app.models.stock_movement import StockMovement
+
+
+def _register_and_token(client, email: str, name: str) -> str:
+    res = client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "full_name": name, "password": "Password123!"},
+    )
+    assert res.status_code == 201
+    return res.json()["access_token"]
+
+
+def _setup_store_product_and_staff(client):
+    owner_token = _register_and_token(client, "integrity-owner@shop.np", "Owner")
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+    store = client.post(
+        "/api/v1/stores",
+        json={"name": "Integrity Mart"},
+        headers=owner_headers,
+    ).json()
+    store_id = store["id"]
+
+    prod = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        json={"name": "Basmati Rice", "unit_price": "200.00", "cost_price": "150.00", "stock_qty": 10},
+        headers=owner_headers,
+    ).json()
+
+    cashier_token = _register_and_token(client, "integrity-cashier@shop.np", "Cashier")
+    invite = client.post(
+        f"/api/v1/stores/{store_id}/invites",
+        json={"email": "integrity-cashier@shop.np", "role": "cashier"},
+        headers=owner_headers,
+    ).json()
+    assert (
+        client.post(
+            "/api/v1/stores/invites/accept",
+            json={"token": invite["invite_token"]},
+            headers={"Authorization": f"Bearer {cashier_token}"},
+        ).status_code
+        == 200
+    )
+    cashier_headers = {"Authorization": f"Bearer {cashier_token}"}
+    members = client.get(f"/api/v1/stores/{store_id}/members", headers=owner_headers).json()
+    cashier_member = next(m for m in members if m["email"] == "integrity-cashier@shop.np")
+    return owner_headers, cashier_headers, store_id, prod, cashier_member["id"]
+
+
+def _pay_and_verify(client, headers, store_id: str, invoice_id: str, amount: str) -> dict:
+    init_res = client.post(
+        f"/api/v1/stores/{store_id}/payments/initiate",
+        json={"invoice_id": invoice_id, "provider": "cash"},
+        headers=headers,
+    )
+    assert init_res.status_code == 201
+    pay = init_res.json()
+    ver_res = client.post(
+        f"/api/v1/stores/{store_id}/payments/verify",
+        json={"provider_ref": pay["provider_ref"], "paid_amount": amount, "simulate_outcome": "success"},
+        headers=headers,
+    )
+    assert ver_res.status_code == 200
+    return ver_res.json()
+
+
+def test_invoice_state_machine_and_pending_payment_void(client, db_session):
+    owner_headers, _, store_id, prod, _ = _setup_store_product_and_staff(client)
+
+    # 1. Draft invoice cannot be returned (/return only allowed on paid)
+    draft_inv = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"items": [{"product_id": prod["id"], "qty": 1}]},
+        headers=owner_headers,
+    ).json()
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{draft_inv['id']}/return",
+            json={"reason": "Not paid yet"},
+            headers=owner_headers,
+        ).status_code
+        == 409
+    )
+
+    # 2. Pending payment invoice cannot be returned, but can be voided (marking initiated payment failed)
+    init_res = client.post(
+        f"/api/v1/stores/{store_id}/payments/initiate",
+        json={"invoice_id": draft_inv["id"], "provider": "cash"},
+        headers=owner_headers,
+    )
+    assert init_res.status_code == 201
+    payment_id = uuid.UUID(init_res.json()["id"])
+
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{draft_inv['id']}/return",
+            json={"reason": "Pending payment"},
+            headers=owner_headers,
+        ).status_code
+        == 409
+    )
+    void_res = client.post(
+        f"/api/v1/stores/{store_id}/invoices/{draft_inv['id']}/void",
+        headers=owner_headers,
+    )
+    assert void_res.status_code == 200
+    assert void_res.json()["status"] == "cancelled"
+
+    payment_row = db_session.get(Payment, payment_id)
+    assert payment_row is not None
+    assert payment_row.status == "failed"
+
+    # Idempotent repeat void returns 200
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{draft_inv['id']}/void",
+            headers=owner_headers,
+        ).status_code
+        == 200
+    )
+
+    # Cancelled invoice cannot transition to refunded or be finalized
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{draft_inv['id']}/return",
+            json={"reason": "Try return cancelled"},
+            headers=owner_headers,
+        ).status_code
+        == 409
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{draft_inv['id']}/finalize",
+            headers=owner_headers,
+        ).status_code
+        == 409
+    )
+
+    # 3. Paid invoice -> returned -> cannot be voided or finalized
+    paid_inv = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"items": [{"product_id": prod["id"], "qty": 2}]},
+        headers=owner_headers,
+    ).json()
+    _pay_and_verify(client, owner_headers, store_id, paid_inv["id"], paid_inv["total"])
+
+    ret_res = client.post(
+        f"/api/v1/stores/{store_id}/invoices/{paid_inv['id']}/return",
+        json={"reason": "Customer returned items"},
+        headers=owner_headers,
+    )
+    assert ret_res.status_code == 200
+    assert ret_res.json()["status"] == "refunded"
+
+    # Idempotent repeat return returns 200 without double-restoring stock
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{paid_inv['id']}/return",
+            json={"reason": "Duplicate return"},
+            headers=owner_headers,
+        ).status_code
+        == 200
+    )
+    products_after = client.get(f"/api/v1/stores/{store_id}/products", headers=owner_headers).json()
+    assert products_after[0]["stock_qty"] == 10
+
+    # Refunded invoice cannot transition to cancelled or be finalized
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{paid_inv['id']}/void",
+            headers=owner_headers,
+        ).status_code
+        == 409
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{paid_inv['id']}/finalize",
+            headers=owner_headers,
+        ).status_code
+        == 409
+    )

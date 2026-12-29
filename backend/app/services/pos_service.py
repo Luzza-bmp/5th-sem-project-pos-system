@@ -243,6 +243,15 @@ def finalize_invoice(
     if invoice.status == "cancelled":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cancelled invoice cannot be finalized")
 
+    if invoice.status == "refunded":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Refunded invoice cannot be finalized")
+
+    if invoice.status not in {"draft", "pending", "pending_payment"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Invoice in status '{invoice.status}' cannot be finalized",
+        )
+
     verified_payment = (
         db.query(Payment)
         .filter(
@@ -485,6 +494,12 @@ def void_or_return_invoice(
     target_status: str,
     reason: str | None = None,
 ) -> Invoice:
+    if target_status not in {"cancelled", "refunded"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported target status '{target_status}'",
+        )
+
     invoice = (
         db.query(Invoice)
         .filter(Invoice.id == invoice_id, Invoice.store_id == store_id)
@@ -495,6 +510,17 @@ def void_or_return_invoice(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
     if invoice.status == target_status:
         return _reload_invoice_with_relations(db, store_id, invoice.id)
+
+    if invoice.status in {"cancelled", "refunded"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot transition invoice from '{invoice.status}' to '{target_status}'",
+        )
+    if target_status == "refunded" and invoice.status != "paid":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only paid invoices can be returned/refunded",
+        )
 
     was_paid = invoice.status == "paid"
     if was_paid:
@@ -525,6 +551,22 @@ def void_or_return_invoice(
                         note=f"{target_status.title()} {invoice.invoice_number}: {reason or ''}".strip(),
                     )
                 )
+    else:
+        payments = (
+            db.query(Payment)
+            .filter(Payment.invoice_id == invoice.id, Payment.store_id == store_id)
+            .with_for_update()
+            .all()
+        )
+        if any(p.status == "verified" for p in payments):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot void an unpaid invoice with a verified payment",
+            )
+        for payment in payments:
+            if payment.status in {"pending", "initiated"}:
+                payment.status = "failed"
+                payment.raw_response = json.dumps({"reason": "order_voided"})
 
     invoice.status = target_status
     if reason:
