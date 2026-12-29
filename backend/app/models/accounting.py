@@ -1,7 +1,7 @@
 from decimal import Decimal
 import uuid
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Numeric, String, Text, UniqueConstraint, Uuid as UUID
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Numeric, String, Text, UniqueConstraint, Uuid as UUID, text
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
@@ -30,6 +30,13 @@ class CashAccount(Base):
     __table_args__ = (
         CheckConstraint("account_type IN ('cash', 'bank')", name="ck_cash_account_type_valid"),
         UniqueConstraint("store_id", "name", name="uq_cash_account_store_name"),
+        Index(
+            "uq_cash_account_store_default",
+            "store_id",
+            unique=True,
+            sqlite_where=text("is_default = 1"),
+            postgresql_where=text("is_default IS TRUE"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)

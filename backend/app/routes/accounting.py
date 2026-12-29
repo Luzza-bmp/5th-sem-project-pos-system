@@ -1,4 +1,4 @@
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import uuid
 from datetime import datetime
 from typing import Literal
@@ -20,6 +20,10 @@ from app.schemas.common import MAX_NUMERIC_12_2, require_non_blank
 from app.services.audit_service import log_audit
 
 router = APIRouter(prefix="/stores/{store_id}/accounting", tags=["Accounting & Cash"])
+
+
+def _money(value: Decimal) -> float:
+    return float(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 class CategoryCreateRequest(BaseModel):
@@ -234,6 +238,17 @@ def create_category(
     )
     db.add(cat)
     try:
+        db.flush()
+        log_audit(
+            db,
+            store_id=ctx.store.id,
+            actor_user_id=ctx.user.id,
+            actor_name=ctx.user.full_name or ctx.user.email,
+            action="accounting.category_created",
+            entity_type="ledger_category",
+            entity_id=str(cat.id),
+            summary=f"Created {cat.kind} category '{cat.name}'",
+        )
         db.commit()
     except IntegrityError as exc:
         db.rollback()
@@ -253,7 +268,12 @@ def list_cash_accounts(
     if _can_write_accounting(ctx):
         seed_store_accounting_defaults(db, ctx.store.id)
         db.commit()
-    return db.query(CashAccount).filter(CashAccount.store_id == ctx.store.id).order_by(CashAccount.created_at.asc()).all()
+    return (
+        db.query(CashAccount)
+        .filter(CashAccount.store_id == ctx.store.id)
+        .order_by(CashAccount.created_at.asc(), CashAccount.id.asc())
+        .all()
+    )
 
 
 @router.post("/accounts", response_model=CashAccountOut, status_code=status.HTTP_201_CREATED)
@@ -269,14 +289,57 @@ def create_cash_account(
         balance=payload.balance,
         is_default=payload.is_default,
     )
-    db.add(acc)
     try:
+        if payload.is_default:
+            try:
+                dialect_name = db.get_bind().dialect.name
+            except Exception:
+                dialect_name = ""
+            if dialect_name == "postgresql":
+                db.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtext(CAST(:sid AS text)))"),
+                    {"sid": str(ctx.store.id)},
+                )
+            existing_defaults = (
+                db.query(CashAccount)
+                .filter(CashAccount.store_id == ctx.store.id, CashAccount.is_default.is_(True))
+                .with_for_update()
+                .all()
+            )
+            for existing in existing_defaults:
+                existing.is_default = False
+            if existing_defaults:
+                db.flush()
+
+        db.add(acc)
+        db.flush()
+        log_audit(
+            db,
+            store_id=ctx.store.id,
+            actor_user_id=ctx.user.id,
+            actor_name=ctx.user.full_name or ctx.user.email,
+            action="accounting.account_created",
+            entity_type="cash_account",
+            entity_id=str(acc.id),
+            summary=f"Created {acc.account_type} account '{acc.name}'",
+        )
         db.commit()
     except IntegrityError as exc:
         db.rollback()
+        err_msg = str(getattr(exc, "orig", exc))
+        if "uq_cash_account_store_default" in err_msg:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A default cash account already exists for this store.",
+            ) from exc
+        if "uq_cash_account_store_name" in err_msg or "cash_accounts.store_id, cash_accounts.name" in err_msg:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A cash account with this name already exists.",
+            ) from exc
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="A cash account with this name already exists.",
+            detail="Could not create cash account due to a conflict.",
         ) from exc
     db.refresh(acc)
     return acc
@@ -291,7 +354,7 @@ def list_entries(
     query = db.query(FinancialEntry).filter(FinancialEntry.store_id == ctx.store.id)
     if entry_type:
         query = query.filter(FinancialEntry.entry_type == entry_type)
-    return query.order_by(FinancialEntry.entry_date.desc()).limit(200).all()
+    return query.order_by(FinancialEntry.entry_date.desc(), FinancialEntry.id.desc()).limit(200).all()
 
 
 @router.post("/entries", response_model=EntryOut, status_code=status.HTTP_201_CREATED)
@@ -315,7 +378,12 @@ def create_entry(
             )
 
     if payload.cash_account_id:
-        acc = db.query(CashAccount).filter(CashAccount.id == payload.cash_account_id, CashAccount.store_id == ctx.store.id).first()
+        acc = (
+            db.query(CashAccount)
+            .filter(CashAccount.id == payload.cash_account_id, CashAccount.store_id == ctx.store.id)
+            .with_for_update()
+            .first()
+        )
         if acc is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cash account not found")
         new_balance = (
@@ -340,6 +408,7 @@ def create_entry(
         created_by_user_id=ctx.user.id,
     )
     db.add(entry)
+    db.flush()
     log_audit(
         db,
         store_id=ctx.store.id,
@@ -347,6 +416,7 @@ def create_entry(
         actor_name=ctx.user.full_name or ctx.user.email,
         action=f"accounting.{payload.entry_type}",
         entity_type="financial_entry",
+        entity_id=str(entry.id),
         summary=f"Recorded {payload.entry_type} of {payload.amount}: {payload.description}",
     )
     db.commit()
@@ -359,63 +429,81 @@ def get_financial_statement(
     ctx: StoreContext = Depends(require_permission("accounting:read")),
     db: Session = Depends(get_db),
 ):
-    pos_sales = (
+    gross_pos_sales_raw = (
         db.query(func.coalesce(func.sum(Invoice.total), 0))
         .filter(Invoice.store_id == ctx.store.id, Invoice.status == "paid", Invoice.order_type == "sale")
         .scalar()
     )
-    pos_purchases = (
+    pos_sales_tax_raw = (
+        db.query(func.coalesce(func.sum(Invoice.tax_amount), 0))
+        .filter(Invoice.store_id == ctx.store.id, Invoice.status == "paid", Invoice.order_type == "sale")
+        .scalar()
+    )
+    pos_purchases_raw = (
         db.query(func.coalesce(func.sum(Invoice.total), 0))
         .filter(Invoice.store_id == ctx.store.id, Invoice.status == "paid", Invoice.order_type == "purchase")
         .scalar()
     )
-    manual_income = (
+    manual_income_raw = (
         db.query(func.coalesce(func.sum(FinancialEntry.amount), 0))
         .filter(FinancialEntry.store_id == ctx.store.id, FinancialEntry.entry_type == "income")
         .scalar()
     )
-    manual_expense = (
+    manual_expense_raw = (
         db.query(func.coalesce(func.sum(FinancialEntry.amount), 0))
         .filter(FinancialEntry.store_id == ctx.store.id, FinancialEntry.entry_type == "expense")
         .scalar()
     )
-    total_cash = (
+    total_cash_raw = (
         db.query(func.coalesce(func.sum(CashAccount.balance), 0))
         .filter(CashAccount.store_id == ctx.store.id)
         .scalar()
     )
-    total_receivables = (
+    total_receivables_raw = (
         db.query(func.coalesce(func.sum(Party.receivable_balance), 0))
         .filter(Party.store_id == ctx.store.id)
         .scalar()
     )
-    total_payables = (
+    total_payables_raw = (
         db.query(func.coalesce(func.sum(Party.payable_balance), 0))
         .filter(Party.store_id == ctx.store.id)
         .scalar()
     )
 
-    total_income = Decimal(str(pos_sales)) + Decimal(str(manual_income))
-    total_expense = Decimal(str(pos_purchases)) + Decimal(str(manual_expense))
+    gross_pos_sales = Decimal(str(gross_pos_sales_raw))
+    pos_sales_tax = Decimal(str(pos_sales_tax_raw))
+    pos_sales_net = gross_pos_sales - pos_sales_tax
+    pos_purchases = Decimal(str(pos_purchases_raw))
+    manual_income = Decimal(str(manual_income_raw))
+    manual_expense = Decimal(str(manual_expense_raw))
+    total_cash = Decimal(str(total_cash_raw))
+    total_receivables = Decimal(str(total_receivables_raw))
+    total_payables = Decimal(str(total_payables_raw))
+
+    total_income = pos_sales_net + manual_income
+    total_expense = pos_purchases + manual_expense
     net_profit = total_income - total_expense
+    net_position = total_cash + total_receivables - total_payables
 
     return {
         "currency_code": ctx.store.currency_code,
         "income": {
-            "pos_sales": float(pos_sales),
-            "other_income": float(manual_income),
-            "total_income": float(total_income),
+            "gross_pos_sales": _money(gross_pos_sales),
+            "tax_collected": _money(pos_sales_tax),
+            "pos_sales": _money(pos_sales_net),
+            "other_income": _money(manual_income),
+            "total_income": _money(total_income),
         },
         "expenses": {
-            "pos_purchases": float(pos_purchases),
-            "operating_expenses": float(manual_expense),
-            "total_expenses": float(total_expense),
+            "pos_purchases": _money(pos_purchases),
+            "operating_expenses": _money(manual_expense),
+            "total_expenses": _money(total_expense),
         },
-        "net_profit": float(net_profit),
+        "net_profit": _money(net_profit),
         "balance_sheet": {
-            "cash_and_bank": float(total_cash),
-            "accounts_receivable": float(total_receivables),
-            "accounts_payable": float(total_payables),
-            "net_position": float(Decimal(str(total_cash)) + Decimal(str(total_receivables)) - Decimal(str(total_payables))),
+            "cash_and_bank": _money(total_cash),
+            "accounts_receivable": _money(total_receivables),
+            "accounts_payable": _money(total_payables),
+            "net_position": _money(net_position),
         },
     }

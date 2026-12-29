@@ -2074,7 +2074,21 @@ def test_rls_accounting_tables_and_append_only_entries(pg_conn):
             text("INSERT INTO public.financial_entries (id, store_id, entry_type, amount, description) VALUES (:id, :sid, 'income', 25.00, 'OK')"),
             {"id": uuid.uuid4(), "sid": store_a},
         )
-        assert pg_conn.execute(text("UPDATE public.cash_accounts SET balance = 1000.00 WHERE id = :id"), {"id": acc_id}).rowcount == 1
+        pg_conn.execute(
+            text("SELECT id FROM public.cash_accounts WHERE id = :id FOR UPDATE"),
+            {"id": acc_id},
+        ).fetchone()
+        assert pg_conn.execute(
+            text("UPDATE public.cash_accounts SET balance = 1000.00, is_default = FALSE WHERE id = :id"),
+            {"id": acc_id},
+        ).rowcount == 1
+        pg_conn.execute(
+            text(
+                "INSERT INTO public.audit_events (id, store_id, actor_user_id, actor_name, device_name, action, entity_type, entity_id, summary) "
+                "VALUES (:id, :sid, :uid, 'Tester', 'Web Browser', 'accounting.account_created', 'cash_account', :eid, 'Created account')"
+            ),
+            {"id": uuid.uuid4(), "sid": store_a, "uid": uid, "eid": str(acc_id)},
+        )
 
     # financial_entries UPDATE is revoked (append-only) even for owner
     for uid in (owner_id, mgr_id, rw_cashier_id):
