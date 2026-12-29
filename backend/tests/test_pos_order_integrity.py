@@ -266,3 +266,54 @@ def test_paid_purchase_reversal_blocks_negative_stock_and_succeeds_when_sufficie
     )
     assert movement.delta_qty == -2
     assert movement.balance_after == 2
+
+
+def test_cross_tenant_party_id_validation(client):
+    owner_a_headers, _, store_a_id, prod_a, _ = _setup_store_product_and_staff(client)
+    owner_b_token = _register_and_token(client, "party-owner-b@shop.np", "Owner B")
+    owner_b_headers = {"Authorization": f"Bearer {owner_b_token}"}
+    store_b_id = client.post("/api/v1/stores", json={"name": "Store B"}, headers=owner_b_headers).json()["id"]
+
+    party_a = client.post(
+        f"/api/v1/stores/{store_a_id}/parties",
+        json={"party_type": "customer", "name": "Store A Customer"},
+        headers=owner_a_headers,
+    ).json()
+    party_b = client.post(
+        f"/api/v1/stores/{store_b_id}/parties",
+        json={"party_type": "customer", "name": "Store B Customer"},
+        headers=owner_b_headers,
+    ).json()
+
+    # Cross-store party_id -> 404
+    cross_res = client.post(
+        f"/api/v1/stores/{store_a_id}/invoices",
+        json={"party_id": party_b["id"], "items": [{"product_id": prod_a["id"], "qty": 1}]},
+        headers=owner_a_headers,
+    )
+    assert cross_res.status_code == 404
+
+    # Non-existent UUID -> 404
+    missing_res = client.post(
+        f"/api/v1/stores/{store_a_id}/invoices",
+        json={"party_id": str(uuid.uuid4()), "items": [{"product_id": prod_a["id"], "qty": 1}]},
+        headers=owner_a_headers,
+    )
+    assert missing_res.status_code == 404
+
+    # Malformed UUID -> 422
+    bad_uuid_res = client.post(
+        f"/api/v1/stores/{store_a_id}/invoices",
+        json={"party_id": "not-a-uuid", "items": [{"product_id": prod_a["id"], "qty": 1}]},
+        headers=owner_a_headers,
+    )
+    assert bad_uuid_res.status_code == 422
+
+    # Same-store party_id -> 201
+    ok_res = client.post(
+        f"/api/v1/stores/{store_a_id}/invoices",
+        json={"party_id": party_a["id"], "items": [{"product_id": prod_a["id"], "qty": 1}]},
+        headers=owner_a_headers,
+    )
+    assert ok_res.status_code == 201
+    assert ok_res.json()["party_id"] == party_a["id"]

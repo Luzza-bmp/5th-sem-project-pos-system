@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.models.invoice import Invoice
 from app.models.item import InvoiceItem
+from app.models.party import Party
 from app.models.payment import Payment
 from app.models.product import Product
 from app.models.stock_movement import StockMovement
@@ -96,6 +97,18 @@ def create_invoice(
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Only managers and owners can add custom items to an invoice",
+            )
+
+    if payload.party_id is not None:
+        party = (
+            db.query(Party)
+            .filter(Party.id == payload.party_id, Party.store_id == store_id)
+            .first()
+        )
+        if party is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Party not found in this store",
             )
 
     # Aggregate requested quantities and optional price overrides per product_id
