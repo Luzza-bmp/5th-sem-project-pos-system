@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import datetime
 from decimal import Decimal
@@ -9,6 +10,7 @@ from app.schemas.common import PG_INT32_MAX, require_non_blank
 from app.security import validate_http_url, validate_photo_url
 
 MAX_CSV_CHARS = 2_000_000
+MAX_PRODUCT_JSON_CHARS = 16_384
 NON_NULLABLE_PRODUCT_UPDATE_FIELDS = (
     "name",
     "category",
@@ -19,6 +21,29 @@ NON_NULLABLE_PRODUCT_UPDATE_FIELDS = (
     "is_active",
     "is_downloadable",
 )
+
+
+def _validate_product_json(
+    value: str | None,
+    *,
+    field_label: str,
+    require_container: bool = False,
+) -> str | None:
+    """Normalize blank strings to None and enforce size and valid JSON format."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_PRODUCT_JSON_CHARS:
+        raise ValueError(f"{field_label} must be at most {MAX_PRODUCT_JSON_CHARS} characters")
+    try:
+        parsed = json.loads(cleaned)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field_label} must be valid JSON") from exc
+    if require_container and not isinstance(parsed, (list, dict)):
+        raise ValueError(f"{field_label} must be a JSON array or object")
+    return cleaned
 
 
 class ProductCreateRequest(BaseModel):
@@ -62,6 +87,16 @@ class ProductCreateRequest(BaseModel):
     @classmethod
     def check_download_url(cls, value: str | None) -> str | None:
         return validate_http_url(value, "download_url")
+
+    @field_validator("variants_json")
+    @classmethod
+    def check_variants_json(cls, value: str | None) -> str | None:
+        return _validate_product_json(value, field_label="variants_json", require_container=True)
+
+    @field_validator("metadata_json")
+    @classmethod
+    def check_metadata_json(cls, value: str | None) -> str | None:
+        return _validate_product_json(value, field_label="metadata_json")
 
 
 class ProductUpdateRequest(BaseModel):
@@ -118,6 +153,16 @@ class ProductUpdateRequest(BaseModel):
     @classmethod
     def check_download_url(cls, value: str | None) -> str | None:
         return validate_http_url(value, "download_url")
+
+    @field_validator("variants_json")
+    @classmethod
+    def check_variants_json(cls, value: str | None) -> str | None:
+        return _validate_product_json(value, field_label="variants_json", require_container=True)
+
+    @field_validator("metadata_json")
+    @classmethod
+    def check_metadata_json(cls, value: str | None) -> str | None:
+        return _validate_product_json(value, field_label="metadata_json")
 
 
 class StockAdjustRequest(BaseModel):
@@ -179,7 +224,7 @@ class StockCountItemInput(BaseModel):
 
 class StockCountCreateRequest(BaseModel):
     title: str = Field(min_length=2, max_length=200)
-    notes: str | None = None
+    notes: str | None = Field(default=None, max_length=1000)
     items: list[StockCountItemInput] = Field(min_length=1)
 
     @field_validator("title")
@@ -189,6 +234,14 @@ class StockCountCreateRequest(BaseModel):
         if len(cleaned) < 2:
             raise ValueError("title must contain at least 2 non-whitespace characters")
         return cleaned
+
+    @field_validator("notes")
+    @classmethod
+    def normalize_notes(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
 
     @field_validator("items")
     @classmethod

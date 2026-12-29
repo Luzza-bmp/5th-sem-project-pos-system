@@ -24,3 +24,8 @@ def require_non_blank_optional(
     if value is None:
         return None
     return require_non_blank(value, min_length=min_length, field_label=field_label)
+
+
+def escape_like_pattern(value: str) -> str:
+    """Escape SQL LIKE/ILIKE wildcard characters (\\, %, _) for literal substring matching."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

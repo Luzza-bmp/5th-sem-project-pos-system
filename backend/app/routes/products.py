@@ -19,6 +19,7 @@ from app.models.restock_line import RestockLine
 from app.models.stock_count import StockCount
 from app.models.stock_movement import StockMovement
 from app.models.user import User
+from app.schemas.common import escape_like_pattern
 from app.schemas.pos import (
     PG_INT32_MAX,
     CsvImportRequest,
@@ -77,14 +78,16 @@ def list_products(
     if not include_inactive:
         query = query.filter(Product.is_active.is_(True))
     if q:
-        pattern = f"%{q.strip()}%"
-        query = query.filter(
-            or_(
-                Product.name.ilike(pattern),
-                Product.sku.ilike(pattern),
-                Product.category.ilike(pattern),
+        cleaned_q = q.strip()
+        if cleaned_q:
+            pattern = f"%{escape_like_pattern(cleaned_q)}%"
+            query = query.filter(
+                or_(
+                    Product.name.ilike(pattern, escape="\\"),
+                    Product.sku.ilike(pattern, escape="\\"),
+                    Product.category.ilike(pattern, escape="\\"),
+                )
             )
-        )
     return (
         query.order_by(Product.name.asc(), Product.id.asc())
         .offset(offset)
@@ -180,11 +183,10 @@ def delete_product(
     ctx: StoreContext = Depends(require_permission("product:write")),
     db: Session = Depends(get_db),
 ):
-    product = (
-        db.query(Product)
-        .filter(Product.id == product_id, Product.store_id == ctx.store.id)
-        .first()
-    )
+    product_query = db.query(Product).filter(Product.id == product_id, Product.store_id == ctx.store.id)
+    if permanent:
+        product_query = product_query.with_for_update()
+    product = product_query.first()
     if product is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
 
@@ -241,7 +243,14 @@ def delete_product(
         entity_id=product_id_str,
         summary=f"Permanently deleted product '{product_name}'",
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot permanently delete product because it is referenced by other records. Archive it instead.",
+        ) from exc
     return {"status": "deleted", "product_id": product_id_str, "permanent": True}
 
 
@@ -433,73 +442,116 @@ def import_products_csv(
 
     reader = csv.DictReader(io.StringIO(csv_text))
     if reader.fieldnames:
-        reader.fieldnames = [h.lstrip("\ufeff").strip() if h else "" for h in reader.fieldnames]
+        normalized_headers: list[str] = []
+        seen_headers: set[str] = set()
+        for raw_header in reader.fieldnames:
+            norm = raw_header.lstrip("\ufeff").strip().lower() if raw_header else ""
+            if norm:
+                if norm in seen_headers:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"CSV contains duplicate header column '{norm}'",
+                    )
+                seen_headers.add(norm)
+            normalized_headers.append(norm)
+        if "unit_price" in seen_headers and "price" in seen_headers:
+            raise HTTPException(
+                status_code=422,
+                detail="CSV cannot contain both 'unit_price' and 'price' header columns",
+            )
+        if "stock_qty" in seen_headers and "stock" in seen_headers:
+            raise HTTPException(
+                status_code=422,
+                detail="CSV cannot contain both 'stock_qty' and 'stock' header columns",
+            )
+        reader.fieldnames = normalized_headers
+
+    present_columns = {h for h in (reader.fieldnames or []) if h}
+    has_category = "category" in present_columns
+    has_unit_type = "unit_type" in present_columns
+    has_unit_price = bool(present_columns & {"unit_price", "price"})
+    has_cost_price = "cost_price" in present_columns
+    has_stock_qty = bool(present_columns & {"stock_qty", "stock"})
+    has_mrp = "mrp" in present_columns
 
     created = 0
     updated = 0
     errors: list[str] = []
     seen_skus: set[str] = set()
     row_count = 0
+    parsed_rows: list[dict[str, object]] = []
+    batch_skus: list[str] = []
 
     try:
         for idx, row in enumerate(reader, start=2):
             row_count += 1
             if row_count > MAX_CSV_ROWS:
-                db.rollback()
                 raise HTTPException(
                     status_code=422,
                     detail=f"CSV exceeds maximum limit of {MAX_CSV_ROWS} rows",
                 )
 
-            name = (row.get("name") or row.get("Name") or "").strip()
+            name = (row.get("name") or "").strip()
             if not name:
                 errors.append(f"Row {idx}: missing product name")
                 continue
             if len(name) > 180:
                 errors.append(f"Row {idx} ({name[:30]}): product name exceeds 180 characters")
                 continue
+
+            unit_price_raw = (row.get("unit_price") or row.get("price") or "").strip()
+            cost_price_raw = (row.get("cost_price") or "").strip()
+            stock_qty_raw = (row.get("stock_qty") or row.get("stock") or "").strip()
+            mrp_raw = (row.get("mrp") or "").strip()
+
             try:
-                unit_price = Decimal(str(row.get("unit_price") or row.get("price") or "0").strip())
-                cost_price = Decimal(str(row.get("cost_price") or "0").strip())
-                stock_qty = int(str(row.get("stock_qty") or row.get("stock") or "0").strip())
-                mrp_raw = (row.get("mrp") or "").strip()
+                unit_price = Decimal(unit_price_raw) if unit_price_raw else None
+                cost_price = Decimal(cost_price_raw) if cost_price_raw else None
+                stock_qty = int(stock_qty_raw) if stock_qty_raw else None
                 mrp = Decimal(mrp_raw) if mrp_raw else None
             except (InvalidOperation, ValueError) as exc:
                 errors.append(f"Row {idx} ({name}): invalid numeric value ({exc})")
                 continue
 
             if (
-                not unit_price.is_finite()
-                or not cost_price.is_finite()
+                (unit_price is not None and not unit_price.is_finite())
+                or (cost_price is not None and not cost_price.is_finite())
                 or (mrp is not None and not mrp.is_finite())
             ):
                 errors.append(f"Row {idx} ({name}): numeric values must be finite")
                 continue
-            if unit_price < 0 or cost_price < 0 or stock_qty < 0 or (mrp is not None and mrp < 0):
+            if (
+                (unit_price is not None and unit_price < 0)
+                or (cost_price is not None and cost_price < 0)
+                or (stock_qty is not None and stock_qty < 0)
+                or (mrp is not None and mrp < 0)
+            ):
                 errors.append(
                     f"Row {idx} ({name}): unit_price, cost_price, mrp, and stock_qty must be non-negative"
                 )
                 continue
-            if stock_qty > PG_INT32_MAX:
+            if stock_qty is not None and stock_qty > PG_INT32_MAX:
                 errors.append(f"Row {idx} ({name}): stock_qty exceeds 32-bit integer maximum")
                 continue
             if (
-                unit_price > MAX_NUMERIC_12_2
-                or cost_price > MAX_NUMERIC_12_2
+                (unit_price is not None and unit_price > MAX_NUMERIC_12_2)
+                or (cost_price is not None and cost_price > MAX_NUMERIC_12_2)
                 or (mrp is not None and mrp > MAX_NUMERIC_12_2)
             ):
                 errors.append(f"Row {idx} ({name}): price value exceeds allowed maximum")
                 continue
             if (
-                unit_price != unit_price.quantize(TWO_DECIMALS)
-                or cost_price != cost_price.quantize(TWO_DECIMALS)
+                (unit_price is not None and unit_price != unit_price.quantize(TWO_DECIMALS))
+                or (cost_price is not None and cost_price != cost_price.quantize(TWO_DECIMALS))
                 or (mrp is not None and mrp != mrp.quantize(TWO_DECIMALS))
             ):
                 errors.append(f"Row {idx} ({name}): price values may have at most 2 decimal places")
                 continue
 
-            unit_price = unit_price.quantize(TWO_DECIMALS)
-            cost_price = cost_price.quantize(TWO_DECIMALS)
+            if unit_price is not None:
+                unit_price = unit_price.quantize(TWO_DECIMALS)
+            if cost_price is not None:
+                cost_price = cost_price.quantize(TWO_DECIMALS)
             if mrp is not None:
                 mrp = mrp.quantize(TWO_DECIMALS)
 
@@ -512,33 +564,81 @@ def import_products_csv(
                     errors.append(f"Row {idx} ({name}): duplicate SKU '{sku}' in CSV")
                     continue
                 seen_skus.add(sku)
+                batch_skus.append(sku)
 
-            category = (row.get("category") or "General").strip() or "General"
-            if len(category) > 80:
+            category_raw = (row.get("category") or "").strip()
+            if category_raw and len(category_raw) > 80:
                 errors.append(f"Row {idx} ({name}): category exceeds 80 characters")
                 continue
-            unit_type = (row.get("unit_type") or "pcs").strip() or "pcs"
-            if len(unit_type) > 24:
+            unit_type_raw = (row.get("unit_type") or "").strip()
+            if unit_type_raw and len(unit_type_raw) > 24:
                 errors.append(f"Row {idx} ({name}): unit_type exceeds 24 characters")
                 continue
 
-            existing = None
-            if sku:
-                existing = db.query(Product).filter(Product.store_id == ctx.store.id, Product.sku == sku).first()
+            parsed_rows.append(
+                {
+                    "idx": idx,
+                    "name": name,
+                    "sku": sku,
+                    "category_raw": category_raw,
+                    "unit_type_raw": unit_type_raw,
+                    "unit_price": unit_price,
+                    "cost_price": cost_price,
+                    "stock_qty": stock_qty,
+                    "mrp": mrp,
+                }
+            )
+    except csv.Error as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=422,
+            detail=f"Malformed CSV content: {exc}",
+        ) from exc
 
-            if existing:
-                if not existing.is_active:
-                    errors.append(f"Row {idx} ({name}): SKU '{sku}' belongs to an archived product; restore it first")
-                    continue
-                prev_qty = existing.stock_qty
-                existing.name = name
-                existing.category = category
-                existing.unit_type = unit_type
+    # Lock existing products in deterministic UUID order to prevent lost stock updates or deadlocks.
+    existing_by_sku: dict[str, Product] = {}
+    if batch_skus:
+        locked_products = (
+            db.query(Product)
+            .filter(Product.store_id == ctx.store.id, Product.sku.in_(batch_skus))
+            .order_by(Product.id.asc())
+            .with_for_update()
+            .all()
+        )
+        existing_by_sku = {p.sku: p for p in locked_products if p.sku is not None}
+
+    for parsed in parsed_rows:
+        idx = parsed["idx"]
+        name = str(parsed["name"])
+        sku = parsed["sku"]
+        category_raw = str(parsed["category_raw"])
+        unit_type_raw = str(parsed["unit_type_raw"])
+        unit_price = parsed["unit_price"]
+        cost_price = parsed["cost_price"]
+        stock_qty = parsed["stock_qty"]
+        mrp = parsed["mrp"]
+
+        existing = existing_by_sku.get(sku) if isinstance(sku, str) else None
+        if existing is not None:
+            if not existing.is_active:
+                errors.append(f"Row {idx} ({name}): SKU '{sku}' belongs to an archived product; restore it first")
+                continue
+            existing.name = name
+            if has_category and category_raw:
+                existing.category = category_raw
+            if has_unit_type and unit_type_raw:
+                existing.unit_type = unit_type_raw
+            if has_unit_price and unit_price is not None:
                 existing.unit_price = unit_price
+            if has_cost_price and cost_price is not None:
                 existing.cost_price = cost_price
-                existing.stock_qty = stock_qty
+            if has_mrp and mrp is not None:
                 existing.mrp = mrp
-                delta = stock_qty - prev_qty
+            if has_stock_qty and stock_qty is not None:
+                prev_qty = existing.stock_qty
+                new_qty = int(stock_qty)
+                existing.stock_qty = new_qty
+                delta = new_qty - prev_qty
                 if delta != 0:
                     db.add(
                         StockMovement(
@@ -547,48 +647,45 @@ def import_products_csv(
                             actor_user_id=ctx.user.id,
                             movement_type="adjustment",
                             delta_qty=delta,
-                            balance_after=stock_qty,
+                            balance_after=new_qty,
                             reference_type="csv_import",
                             reference_id=existing.id,
                             note="CSV import stock update",
                         )
                     )
-                updated += 1
-            else:
-                p = Product(
-                    store_id=ctx.store.id,
-                    name=name,
-                    sku=sku,
-                    category=category,
-                    unit_type=unit_type,
-                    unit_price=unit_price,
-                    cost_price=cost_price,
-                    stock_qty=stock_qty,
-                    mrp=mrp,
-                )
-                db.add(p)
-                db.flush()
-                if stock_qty > 0:
-                    db.add(
-                        StockMovement(
-                            store_id=ctx.store.id,
-                            product_id=p.id,
-                            actor_user_id=ctx.user.id,
-                            movement_type="restock",
-                            delta_qty=stock_qty,
-                            balance_after=stock_qty,
-                            reference_type="csv_import",
-                            reference_id=p.id,
-                            note="CSV import opening stock",
-                        )
+            updated += 1
+        else:
+            final_unit_price = unit_price if unit_price is not None else Decimal("0.00")
+            final_cost_price = cost_price if cost_price is not None else Decimal("0.00")
+            final_stock_qty = int(stock_qty) if stock_qty is not None else 0
+            p = Product(
+                store_id=ctx.store.id,
+                name=name,
+                sku=sku if isinstance(sku, str) else None,
+                category=category_raw or "General",
+                unit_type=unit_type_raw or "pcs",
+                unit_price=final_unit_price,
+                cost_price=final_cost_price,
+                stock_qty=final_stock_qty,
+                mrp=mrp,
+            )
+            db.add(p)
+            db.flush()
+            if final_stock_qty > 0:
+                db.add(
+                    StockMovement(
+                        store_id=ctx.store.id,
+                        product_id=p.id,
+                        actor_user_id=ctx.user.id,
+                        movement_type="restock",
+                        delta_qty=final_stock_qty,
+                        balance_after=final_stock_qty,
+                        reference_type="csv_import",
+                        reference_id=p.id,
+                        note="CSV import opening stock",
                     )
-                created += 1
-    except csv.Error as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=422,
-            detail=f"Malformed CSV content: {exc}",
-        ) from exc
+                )
+            created += 1
 
     log_audit(
         db,
@@ -638,7 +735,15 @@ def create_stock_count(
     for item in payload.items:
         p = products.get(item.product_id)
         if p is None:
-            continue
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Product not found in this store: {item.product_id}",
+            )
+        if not p.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot include archived product '{p.name}' in a stock count. Restore it first.",
+            )
         enriched.append(
             {
                 "product_id": str(p.id),
@@ -743,7 +848,15 @@ def reconcile_stock_count(
                 .first()
             )
             if p is None:
-                continue
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot reconcile stock count because product {pid} no longer exists",
+                )
+            if not p.is_active:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot reconcile archived product '{p.name}'. Restore it first.",
+                )
             delta = counted_qty - p.stock_qty
             if delta != 0:
                 p.stock_qty = counted_qty
