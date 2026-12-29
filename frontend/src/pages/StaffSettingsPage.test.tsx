@@ -405,4 +405,51 @@ describe("StaffSettingsPage", () => {
     expect(screen.queryByRole("columnheader", { name: "Salary" })).not.toBeInTheDocument();
     expect(screen.queryByText(/0\.00 \/ monthly/)).not.toBeInTheDocument();
   });
+
+  it("resets invite tokens, modals, and errors on storeId change and enforces min=0 on salary input", async () => {
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path.endsWith("/members") && !options?.method) {
+        return Promise.resolve(sampleMembers);
+      }
+      if (path === "/stores/store-1/invites" && options?.method === "POST") {
+        return Promise.resolve({ invite_token: "tok-store-1-secret" });
+      }
+      return Promise.resolve({});
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    const { rerender } = render(
+      <QueryClientProvider client={queryClient}>
+        <StaffSettingsPage />
+      </QueryClientProvider>
+    );
+
+    await screen.findByText("Store Manager");
+    fireEvent.change(screen.getByPlaceholderText("Staff email address"), {
+      target: { value: "new@shop.np" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Generate Invite Token/i }));
+    await screen.findByText("tok-store-1-secret");
+
+    // Open Edit Staff modal and verify salary min="0"
+    const editButtons = screen.getAllByRole("button", { name: /Edit Staff/i });
+    fireEvent.click(editButtons[1]);
+    const salaryInput = screen.getByPlaceholderText("Salary Amount") as HTMLInputElement;
+    expect(salaryInput.min).toBe("0");
+
+    // Switch store -> createdToken and modal must reset
+    mockActiveStore = { ...defaultActiveStore, store_id: "store-2", store_name: "Store 2" };
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <StaffSettingsPage />
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText("tok-store-1-secret")).not.toBeInTheDocument();
+      expect(screen.queryByPlaceholderText("Salary Amount")).not.toBeInTheDocument();
+    });
+  });
 });

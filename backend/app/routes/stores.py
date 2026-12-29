@@ -3,6 +3,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db, set_rls_creating_store_context
@@ -128,10 +129,10 @@ def create_store(
             name=payload.name.strip(),
             theme_color=payload.theme_color.upper(),
             currency_code=payload.currency_code.upper(),
-            address=payload.address,
-            phone=payload.phone,
-            business_category=payload.business_category,
-            store_photo_url=payload.store_photo_url,
+            address=(payload.address.strip() or None) if isinstance(payload.address, str) else None,
+            phone=(payload.phone.strip() or None) if isinstance(payload.phone, str) else None,
+            business_category=(payload.business_category.strip() or None) if isinstance(payload.business_category, str) else None,
+            store_photo_url=(payload.store_photo_url.strip() or None) if isinstance(payload.store_photo_url, str) else None,
             setup_completed=payload.setup_completed,
         )
         db.add(store)
@@ -397,7 +398,7 @@ def accept_invite(
     db: Session = Depends(get_db),
 ):
     token_digest = hash_token(payload.token)
-    invite = db.query(Invite).filter(Invite.token_hash == token_digest).first()
+    invite = db.query(Invite).filter(Invite.token_hash == token_digest).with_for_update().first()
     if invite is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid invitation token")
 
@@ -424,6 +425,8 @@ def accept_invite(
     if existing_member is not None:
         if existing_member.role == "owner" and invite.role != "owner":
             _ensure_other_active_owner(db, invite.store_id, existing_member.id)
+        if existing_member.role != invite.role:
+            existing_member.custom_permissions_json = json.dumps([])
         existing_member.role = invite.role
         existing_member.is_active = True
         member = existing_member
@@ -436,9 +439,19 @@ def accept_invite(
         )
         db.add(member)
 
-    db.flush()
-    invite.accepted_at = datetime.now(timezone.utc)
-    db.commit()
+    try:
+        db.flush()
+        invite.accepted_at = datetime.now(timezone.utc)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        refreshed_invite = db.query(Invite).filter(Invite.token_hash == token_digest).first()
+        if refreshed_invite is not None and refreshed_invite.accepted_at is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Invitation already accepted")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Membership was updated concurrently; please retry",
+        )
     db.refresh(member)
 
     store = db.get(Store, invite.store_id)

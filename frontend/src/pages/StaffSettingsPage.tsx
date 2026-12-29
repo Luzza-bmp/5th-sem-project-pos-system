@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Shield, Store as StoreIcon, UserPlus } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { apiFetch, StoreMember } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
@@ -121,6 +121,29 @@ export function StaffSettingsPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const [savingMember, setSavingMember] = useState(false);
+  const activeStoreIdRef = useRef(storeId);
+  activeStoreIdRef.current = storeId;
+
+  useEffect(() => {
+    setInviteEmail("");
+    setInviteRole("cashier");
+    setCreatedToken(null);
+    setNewStoreName("");
+    setAcceptToken("");
+    setEditingMember(null);
+    setEditRole("cashier");
+    setSalaryAmount("0");
+    setSalaryCycle("monthly");
+    setCustomPerms([]);
+    setShowPermissions(false);
+    setTogglingMemberId(null);
+    setRemovingMemberId(null);
+    setConfirmDisableMember(null);
+    setConfirmRemoveMember(null);
+    setErrorMsg(null);
+    setEditError(null);
+    setSavingMember(false);
+  }, [storeId]);
 
   const { data: members = [] } = useQuery({
     queryKey: ["members", storeId],
@@ -193,8 +216,9 @@ export function StaffSettingsPage() {
     setEditError(null);
     setSavingMember(true);
     const editedSelf = user?.id === editingMember.user_id;
+    const targetStoreId = storeId;
     try {
-      await apiFetch(`/stores/${storeId}/members/${editingMember.id}`, {
+      await apiFetch(`/stores/${targetStoreId}/members/${editingMember.id}`, {
         method: "PATCH",
         body: JSON.stringify({
           role: editRole,
@@ -206,17 +230,21 @@ export function StaffSettingsPage() {
           ),
         }),
       });
-      setEditingMember(null);
-      setEditError(null);
-      setShowPermissions(false);
-      await queryClient.invalidateQueries({ queryKey: ["members", storeId] });
+      await queryClient.invalidateQueries({ queryKey: ["members", targetStoreId] });
       if (editedSelf) {
         await refreshSession();
       }
+      if (activeStoreIdRef.current !== targetStoreId) return;
+      setEditingMember(null);
+      setEditError(null);
+      setShowPermissions(false);
     } catch (err) {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setEditError((err as Error).message);
     } finally {
-      setSavingMember(false);
+      if (activeStoreIdRef.current === targetStoreId) {
+        setSavingMember(false);
+      }
     }
   };
 
@@ -506,6 +534,7 @@ export function StaffSettingsPage() {
                   <input
                     className="input"
                     type="number"
+                    min="0"
                     step="0.01"
                     placeholder="Salary Amount"
                     value={salaryAmount}
