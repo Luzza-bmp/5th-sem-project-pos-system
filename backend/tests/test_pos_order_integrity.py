@@ -474,3 +474,44 @@ def test_immutable_financials_on_patch_invoice(client):
     assert paid_meta.json()["customer_name"] == "Paid Customer"
     assert paid_meta.json()["notes"] == "Receipt note"
     assert Decimal(paid_meta.json()["total"]) == Decimal("380.00")
+
+
+def test_invoice_number_collision_retry_and_numeric_overflow_guards(client):
+    owner_headers, _, store_id, prod, _ = _setup_store_product_and_staff(client)
+
+    first = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"items": [{"product_id": prod["id"], "qty": 1}]},
+        headers=owner_headers,
+    )
+    assert first.status_code == 201
+    existing_number = first.json()["invoice_number"]
+
+    # Simulate concurrent collision where _generate_invoice_number returns an existing number
+    with patch("app.services.pos_service._generate_invoice_number", return_value=existing_number):
+        retried = client.post(
+            f"/api/v1/stores/{store_id}/invoices",
+            json={"items": [{"product_id": prod["id"], "qty": 1}]},
+            headers=owner_headers,
+        )
+    assert retried.status_code == 201
+    assert retried.json()["invoice_number"] != existing_number
+
+    # Numeric(12, 2) line_total overflow (5,000,000,000.00 * 3 > 9,999,999,999.99) -> 422
+    overflow_line = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"items": [{"product_id": prod["id"], "qty": 3, "unit_price": "5000000000.00"}]},
+        headers=owner_headers,
+    )
+    assert overflow_line.status_code == 422
+
+    # Numeric(12, 2) total overflow with exclusive tax (9,999,999,999.00 + 13% tax) -> 422
+    overflow_tax = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={
+            "tax_rate": "13.00",
+            "items": [{"product_id": prod["id"], "qty": 1, "unit_price": "9999999999.00"}],
+        },
+        headers=owner_headers,
+    )
+    assert overflow_tax.status_code == 422

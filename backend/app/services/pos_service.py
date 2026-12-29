@@ -7,7 +7,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from fastapi import HTTPException, status
 from sqlalchemy import text, update
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.invoice import Invoice
@@ -19,6 +19,36 @@ from app.models.stock_movement import StockMovement
 from app.models.store import Store
 from app.schemas.pos import InvoiceCreateRequest, InvoiceUpdateRequest
 from app.services.audit_service import create_notification, log_audit
+
+MAX_NUMERIC_12_2 = Decimal("9999999999.99")
+
+
+def _validate_numeric_12_2(value: Decimal, field_label: str) -> None:
+    if value > MAX_NUMERIC_12_2 or value < -MAX_NUMERIC_12_2:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"{field_label} exceeds maximum supported amount ({MAX_NUMERIC_12_2})",
+        )
+
+
+def _is_invoice_number_collision(exc: IntegrityError) -> bool:
+    orig = exc.orig
+    diag = getattr(orig, "diag", None)
+    constraint_name = getattr(diag, "constraint_name", None)
+    if constraint_name == "uq_invoice_store_number":
+        return True
+    msg = str(orig).lower()
+    return (
+        "uq_invoice_store_number" in msg
+        or "invoices.store_id, invoices.invoice_number" in msg
+    )
+
+
+def _generate_fallback_invoice_number(order_type: str = "sale") -> str:
+    prefix = "PUR" if order_type == "purchase" else "INV"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+    suffix = uuid.uuid4().hex[:8].upper()
+    return f"{prefix}-{stamp}-{suffix}"
 
 
 def _reload_invoice_with_relations(db: Session, store_id: uuid.UUID, invoice_id: uuid.UUID) -> Invoice:
@@ -176,6 +206,7 @@ def create_invoice(
             else product.unit_price,
         )
         line_total = (effective_price * qty).quantize(Decimal("0.01"))
+        _validate_numeric_12_2(line_total, "Line total")
         subtotal += line_total
         invoice_items.append(
             InvoiceItem(
@@ -191,6 +222,7 @@ def create_invoice(
     custom_items_serialized = []
     for ci in payload.custom_items:
         line_total = (ci.unit_price * ci.qty).quantize(Decimal("0.01"))
+        _validate_numeric_12_2(line_total, "Custom item line total")
         subtotal += line_total
         custom_items_serialized.append(
             {
@@ -200,6 +232,8 @@ def create_invoice(
                 "line_total": str(line_total),
             }
         )
+
+    _validate_numeric_12_2(subtotal, "Invoice subtotal")
 
     if payload.discount > subtotal:
         raise HTTPException(
@@ -223,33 +257,71 @@ def create_invoice(
         effective_tax_rate,
         effective_is_tax_inclusive,
     )
-    invoice = Invoice(
-        store_id=store_id,
-        cashier_user_id=cashier_user_id,
-        invoice_number=_generate_invoice_number(db, store_id, payload.order_type),
-        customer_name=payload.customer_name.strip() if payload.customer_name else None,
-        status="draft",
-        order_type=payload.order_type,
-        payment_method=payload.payment_method,
-        party_id=payload.party_id,
-        notes=payload.notes,
-        custom_items_json=json.dumps(custom_items_serialized) if custom_items_serialized else None,
-        subtotal=subtotal,
-        discount=payload.discount,
-        tax_rate=effective_tax_rate,
-        tax_amount=tax_amount,
-        is_tax_inclusive=effective_is_tax_inclusive,
-        total=total,
-        items=invoice_items,
-    )
-    db.add(invoice)
+    _validate_numeric_12_2(tax_amount, "Tax amount")
+    _validate_numeric_12_2(total, "Invoice total")
+
+    is_postgres = db.bind is not None and db.bind.dialect.name == "postgresql"
+    if is_postgres:
+        db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+            {"lock_key": f"inv_num:{store_id}:{payload.order_type}"},
+        )
+
+    invoice: Invoice | None = None
+    for attempt in range(5):
+        invoice_number = (
+            _generate_invoice_number(db, store_id, payload.order_type)
+            if attempt == 0
+            else _generate_fallback_invoice_number(payload.order_type)
+        )
+        candidate = Invoice(
+            store_id=store_id,
+            cashier_user_id=cashier_user_id,
+            invoice_number=invoice_number,
+            customer_name=payload.customer_name.strip() if payload.customer_name else None,
+            status="draft",
+            order_type=payload.order_type,
+            payment_method=payload.payment_method,
+            party_id=payload.party_id,
+            notes=payload.notes,
+            custom_items_json=json.dumps(custom_items_serialized) if custom_items_serialized else None,
+            subtotal=subtotal,
+            discount=payload.discount,
+            tax_rate=effective_tax_rate,
+            tax_amount=tax_amount,
+            is_tax_inclusive=effective_is_tax_inclusive,
+            total=total,
+            items=[
+                InvoiceItem(
+                    product_id=it.product_id,
+                    product_name_snapshot=it.product_name_snapshot,
+                    unit_type_snapshot=it.unit_type_snapshot,
+                    qty=it.qty,
+                    unit_price=it.unit_price,
+                    line_total=it.line_total,
+                )
+                for it in invoice_items
+            ],
+        )
+        try:
+            with db.begin_nested():
+                db.add(candidate)
+                db.flush()
+            invoice = candidate
+            break
+        except IntegrityError as exc:
+            if _is_invoice_number_collision(exc) and attempt < 4:
+                continue
+            raise
+
+    if invoice is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Could not allocate a unique invoice number; please retry",
+        )
+
     db.commit()
-    return (
-        db.query(Invoice)
-        .options(joinedload(Invoice.items), joinedload(Invoice.payments))
-        .filter(Invoice.id == invoice.id)
-        .one()
-    )
+    return _reload_invoice_with_relations(db, store_id, invoice.id)
 
 
 def finalize_invoice(
@@ -502,6 +574,8 @@ def update_invoice(
             invoice.tax_rate,
             invoice.is_tax_inclusive,
         )
+        _validate_numeric_12_2(tax_amount, "Tax amount")
+        _validate_numeric_12_2(total, "Invoice total")
         invoice.discount = payload.discount
         invoice.tax_amount = tax_amount
         invoice.total = total
