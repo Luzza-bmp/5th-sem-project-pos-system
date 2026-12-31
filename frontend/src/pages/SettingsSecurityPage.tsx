@@ -21,6 +21,8 @@ export function SettingsSecurityPage() {
 
   const [fullName, setFullName] = useState(user?.full_name || "");
   const [phone, setPhone] = useState(user?.phone || "");
+  const [isSavingStore, setIsSavingStore] = useState(false);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
 
   const [pin, setPin] = useState("");
   const [pinCurrentPassword, setPinCurrentPassword] = useState("");
@@ -36,6 +38,17 @@ export function SettingsSecurityPage() {
 
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const storeId = activeStore?.store_id;
+  const activeStoreIdRef = useRef(storeId);
+  activeStoreIdRef.current = storeId;
+  const isOwner = activeStore?.role === "owner";
+  const storeSettingsDisabled = !isOwner || isSavingStore || pendingLogout;
+
+  useEffect(() => {
+    setMessage(null);
+    setError(null);
+  }, [storeId]);
 
   useEffect(() => {
     if (!activeStore) return;
@@ -63,11 +76,11 @@ export function SettingsSecurityPage() {
   }, [userId, userFullName, userPhone, userAppLockEnabled]);
 
   useEffect(() => {
-    applyThemeColor(themeColor);
+    applyThemeColor(isOwner ? themeColor : activeStore?.theme_color);
     return () => {
       applyThemeColor(activeStore?.theme_color);
     };
-  }, [themeColor, activeStore?.theme_color]);
+  }, [isOwner, themeColor, activeStore?.theme_color]);
 
   useEffect(() => {
     return () => {
@@ -86,7 +99,7 @@ export function SettingsSecurityPage() {
 
   const handleSaveStore = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (pendingLogout) return;
+    if (!isOwner || isSavingStore || pendingLogout) return;
     setError(null);
     setMessage(null);
     const trimmedTaxRate = taxRate.trim();
@@ -100,8 +113,10 @@ export function SettingsSecurityPage() {
       setError("Store Photo URL must be a valid http:// or https:// URL.");
       return;
     }
+    const targetStoreId = activeStore.store_id;
+    setIsSavingStore(true);
     try {
-      await apiFetch(`/stores/${activeStore.store_id}`, {
+      await apiFetch(`/stores/${targetStoreId}`, {
         method: "PATCH",
         body: JSON.stringify({
           name: storeName,
@@ -116,17 +131,22 @@ export function SettingsSecurityPage() {
         }),
       });
       await refreshSession();
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setMessage("Store settings & color preferences saved.");
     } catch (err) {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setError((err as Error).message);
+    } finally {
+      setIsSavingStore(false);
     }
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (pendingLogout) return;
+    if (isSavingProfile || pendingLogout) return;
     setError(null);
     setMessage(null);
+    setIsSavingProfile(true);
     try {
       await apiFetch("/auth/profile", {
         method: "PATCH",
@@ -136,6 +156,8 @@ export function SettingsSecurityPage() {
       setMessage("Profile updated.");
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setIsSavingProfile(false);
     }
   };
 
@@ -265,11 +287,11 @@ export function SettingsSecurityPage() {
           <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
             <StoreIcon size={17} /> Store Settings & Photo
           </div>
-          <input className="input" placeholder="Store Name" value={storeName} onChange={(e) => setStoreName(e.target.value)} required />
-          <input className="input" placeholder="Business Category (e.g., Retail & Grocery)" maxLength={100} value={businessCategory} onChange={(e) => setBusinessCategory(e.target.value)} />
-          <input className="input" placeholder="Store Address" maxLength={255} value={address} onChange={(e) => setAddress(e.target.value)} />
+          <input className="input" placeholder="Store Name" value={storeName} onChange={(e) => setStoreName(e.target.value)} disabled={storeSettingsDisabled} required />
+          <input className="input" placeholder="Business Category (e.g., Retail & Grocery)" maxLength={100} value={businessCategory} onChange={(e) => setBusinessCategory(e.target.value)} disabled={storeSettingsDisabled} />
+          <input className="input" placeholder="Store Address" maxLength={255} value={address} onChange={(e) => setAddress(e.target.value)} disabled={storeSettingsDisabled} />
           <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 8 }}>
-            <input className="input" placeholder="Store Phone" maxLength={30} value={storePhone} onChange={(e) => setStorePhone(e.target.value)} />
+            <input className="input" placeholder="Store Phone" maxLength={30} value={storePhone} onChange={(e) => setStorePhone(e.target.value)} disabled={storeSettingsDisabled} />
             <input
               className="input"
               type="number"
@@ -280,22 +302,24 @@ export function SettingsSecurityPage() {
               aria-label="Default Tax Rate (%)"
               value={taxRate}
               onChange={(e) => setTaxRate(e.target.value)}
+              disabled={storeSettingsDisabled}
             />
           </div>
-          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: storeSettingsDisabled ? "not-allowed" : "pointer" }}>
             <input
               type="checkbox"
               aria-label="Tax Inclusive Pricing"
               checked={isTaxInclusive}
               onChange={(e) => setIsTaxInclusive(e.target.checked)}
+              disabled={storeSettingsDisabled}
             />
             Prices include tax (tax-inclusive)
           </label>
           <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
             Default tax rate (%) is automatically applied to sales at POS checkout (can be overridden per cart).
           </div>
-          <input className="input" placeholder="Store Photo URL (https://...)" value={storePhotoUrl} onChange={(e) => setStorePhotoUrl(e.target.value)} />
-          <select className="select" value={currencyCode} onChange={(e) => setCurrencyCode(e.target.value)}>
+          <input className="input" placeholder="Store Photo URL (https://...)" value={storePhotoUrl} onChange={(e) => setStorePhotoUrl(e.target.value)} disabled={storeSettingsDisabled} />
+          <select className="select" value={currencyCode} onChange={(e) => setCurrencyCode(e.target.value)} disabled={storeSettingsDisabled}>
             <option value="NPR">NPR</option>
             <option value="USD">USD</option>
             <option value="INR">INR</option>
@@ -309,6 +333,8 @@ export function SettingsSecurityPage() {
               <button
                 key={c}
                 type="button"
+                aria-label={`Select theme color ${c}`}
+                disabled={storeSettingsDisabled}
                 onClick={() => setThemeColor(c)}
                 style={{
                   width: 28,
@@ -316,20 +342,29 @@ export function SettingsSecurityPage() {
                   borderRadius: "50%",
                   background: c,
                   border: themeColor === c ? "3px solid #18181b" : "2px solid #fff",
-                  cursor: "pointer",
+                  cursor: storeSettingsDisabled ? "not-allowed" : "pointer",
+                  opacity: storeSettingsDisabled ? 0.6 : 1,
                 }}
               />
             ))}
             <input
               type="color"
+              aria-label="Custom theme color"
+              disabled={storeSettingsDisabled}
               value={themeColor}
               onChange={(e) => setThemeColor(e.target.value)}
-              style={{ width: 36, height: 28, border: "none", background: "transparent", cursor: "pointer" }}
+              style={{
+                width: 36,
+                height: 28,
+                border: "none",
+                background: "transparent",
+                cursor: storeSettingsDisabled ? "not-allowed" : "pointer",
+              }}
             />
           </div>
 
-          <button className="btn btn-primary" type="submit" disabled={activeStore.role !== "owner" || pendingLogout}>
-            <Save size={15} /> {activeStore.role === "owner" ? "Save Store Settings" : "Owner Only"}
+          <button className="btn btn-primary" type="submit" disabled={storeSettingsDisabled}>
+            <Save size={15} /> {isSavingStore ? "Saving..." : isOwner ? "Save Store Settings" : "Owner Only"}
           </button>
         </form>
 
@@ -338,8 +373,8 @@ export function SettingsSecurityPage() {
             <div style={{ fontWeight: 700 }}>Owner / Staff Profile</div>
             <input className="input" placeholder="Full Name" value={fullName} onChange={(e) => setFullName(e.target.value)} required />
             <input className="input" placeholder="Phone Number" value={phone} onChange={(e) => setPhone(e.target.value)} />
-            <button className="btn btn-secondary" type="submit" disabled={pendingLogout}>
-              Update Profile
+            <button className="btn btn-secondary" type="submit" disabled={isSavingProfile || pendingLogout}>
+              {isSavingProfile ? "Updating..." : "Update Profile"}
             </button>
           </form>
 

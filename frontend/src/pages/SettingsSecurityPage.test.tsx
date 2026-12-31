@@ -7,12 +7,24 @@ const mockRefreshSession = vi.fn();
 const mockLockApp = vi.fn();
 const mockLogout = vi.fn();
 
-const mockActiveStore = {
+let mockActiveStore: {
+  store_id: string;
+  store_name: string;
+  theme_color: string;
+  currency_code: string;
+  role: "owner" | "manager" | "cashier";
+  store_photo_url?: string;
+  address?: string;
+  phone?: string;
+  business_category?: string;
+  tax_rate?: string;
+  is_tax_inclusive?: boolean;
+} = {
   store_id: "store-1",
   store_name: "Pasaley Mart",
   theme_color: "#D81B60",
   currency_code: "NPR",
-  role: "owner" as const,
+  role: "owner",
   store_photo_url: "https://example.com/logo.png",
   address: "Durbar Marg, Kathmandu",
   phone: "9801112222",
@@ -55,6 +67,19 @@ describe("SettingsSecurityPage store profile fields", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     currentUser = { ...mockUser };
+    mockActiveStore = {
+      store_id: "store-1",
+      store_name: "Pasaley Mart",
+      theme_color: "#D81B60",
+      currency_code: "NPR",
+      role: "owner",
+      store_photo_url: "https://example.com/logo.png",
+      address: "Durbar Marg, Kathmandu",
+      phone: "9801112222",
+      business_category: "Retail & Grocery",
+      tax_rate: "13.00",
+      is_tax_inclusive: false,
+    };
     mockRefreshSession.mockResolvedValue(undefined);
     mockApiFetch.mockResolvedValue({});
   });
@@ -332,5 +357,69 @@ describe("SettingsSecurityPage store profile fields", () => {
     expect(mockLogout).not.toHaveBeenCalled();
     unmount3();
     expect(mockLogout).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables Store Settings inputs and theme pickers for non-owners without mutating theme", () => {
+    mockActiveStore = { ...mockActiveStore, role: "manager", theme_color: "#D81B60" };
+    render(<SettingsSecurityPage />);
+
+    expect(screen.getByPlaceholderText("Store Name")).toBeDisabled();
+    expect(screen.getByPlaceholderText("Business Category (e.g., Retail & Grocery)")).toBeDisabled();
+    expect(screen.getByPlaceholderText("Store Address")).toBeDisabled();
+    expect(screen.getByPlaceholderText("Store Phone")).toBeDisabled();
+    expect(screen.getByLabelText("Default Tax Rate (%)")).toBeDisabled();
+    expect(screen.getByLabelText("Tax Inclusive Pricing")).toBeDisabled();
+    expect(screen.getByPlaceholderText("Store Photo URL (https://...)")).toBeDisabled();
+    expect(screen.getByLabelText("Custom theme color")).toBeDisabled();
+
+    const bluePresetBtn = screen.getByLabelText("Select theme color #1E88E5");
+    expect(bluePresetBtn).toBeDisabled();
+    fireEvent.click(bluePresetBtn);
+    expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#D81B60");
+    expect(screen.getByRole("button", { name: /Owner Only/i })).toBeDisabled();
+  });
+
+  it("shows pending states on Store & Profile save buttons and clears banners on store switch", async () => {
+    let resolveStorePatch!: () => void;
+    let resolveProfilePatch!: () => void;
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path === "/stores/store-1") {
+        return new Promise<void>((res) => {
+          resolveStorePatch = res;
+        });
+      }
+      if (path === "/auth/profile") {
+        return new Promise<void>((res) => {
+          resolveProfilePatch = res;
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    const { rerender } = render(<SettingsSecurityPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Save Store Settings/i }));
+    const savingStoreBtn = await screen.findByRole("button", { name: "Saving..." });
+    expect(savingStoreBtn).toBeDisabled();
+    resolveStorePatch();
+
+    expect(await screen.findByText("Store settings & color preferences saved.")).toBeInTheDocument();
+
+    // Same-store refreshSession update must preserve the banner
+    mockActiveStore = { ...mockActiveStore };
+    rerender(<SettingsSecurityPage />);
+    expect(screen.getByText("Store settings & color preferences saved.")).toBeInTheDocument();
+
+    // Profile pending state
+    fireEvent.click(screen.getByRole("button", { name: /Update Profile/i }));
+    const updatingProfileBtn = await screen.findByRole("button", { name: "Updating..." });
+    expect(updatingProfileBtn).toBeDisabled();
+    resolveProfilePatch();
+    expect(await screen.findByText("Profile updated.")).toBeInTheDocument();
+
+    // Switching store clears banners
+    mockActiveStore = { ...mockActiveStore, store_id: "store-2", store_name: "Second Store" };
+    rerender(<SettingsSecurityPage />);
+    expect(screen.queryByText("Profile updated.")).not.toBeInTheDocument();
   });
 });
