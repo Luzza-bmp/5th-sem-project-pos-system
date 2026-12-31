@@ -57,8 +57,18 @@ vi.mock("./pages/PosCheckoutPage", () => ({
   PosCheckoutPage: () => <div>POS Page</div>,
 }));
 
+vi.mock("./pages/InventoryPage", () => ({
+  InventoryPage: () => <div>Inventory Page</div>,
+}));
+
 vi.mock("./pages/AiRestockPage", () => ({
   AiRestockPage: () => <div>AI Restock Page</div>,
+}));
+
+vi.mock("./pages/SyncDevicesPage", () => ({
+  SyncDevicesPage: () => {
+    throw new Error("Chunk load failed");
+  },
 }));
 
 describe("AppShell popovers (BUG-20)", () => {
@@ -253,7 +263,7 @@ describe("AppShell popovers (BUG-20)", () => {
     expect(notifBtn).not.toHaveTextContent("1");
   });
 
-  it("gates AI Assistant nav link and /ai-restock route by ai:propose permission", () => {
+  it("gates AI Assistant nav link and /ai-restock route by ai:propose permission", async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     window.history.pushState({}, "", "/ai-restock");
 
@@ -268,6 +278,9 @@ describe("AppShell popovers (BUG-20)", () => {
         <App />
       </QueryClientProvider>
     );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
     expect(screen.queryByRole("link", { name: /AI Assistant/i })).not.toBeInTheDocument();
     expect(screen.queryByText("AI Restock Page")).not.toBeInTheDocument();
     expect(screen.getByText("POS Page")).toBeInTheDocument();
@@ -285,6 +298,9 @@ describe("AppShell popovers (BUG-20)", () => {
         <App />
       </QueryClientProvider>
     );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
     expect(screen.getByRole("link", { name: /AI Assistant/i })).toBeInTheDocument();
     expect(screen.getByText("AI Restock Page")).toBeInTheDocument();
     unmount2();
@@ -301,8 +317,31 @@ describe("AppShell popovers (BUG-20)", () => {
         <App />
       </QueryClientProvider>
     );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
     expect(screen.getByRole("link", { name: /AI Assistant/i })).toBeInTheDocument();
     expect(screen.getByText("AI Restock Page")).toBeInTheDocument();
+  });
+
+  it("renders RouteErrorBoundary fallback when a lazy route fails to render", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      window.history.pushState({}, "", "/sync");
+      render(
+        <QueryClientProvider client={queryClient}>
+          <App />
+        </QueryClientProvider>
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByText("Failed to load this page.")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Reload page/i })).toBeInTheDocument();
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 
   it("disables App Lock Unlock button while PIN verification is pending and prevents double-submit (H-15)", async () => {

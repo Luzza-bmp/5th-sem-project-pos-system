@@ -21,26 +21,56 @@ import {
   X,
 } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { Component, ErrorInfo, lazy, ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { apiFetch, hasPermission, NotificationItem, NotificationPreferences } from "./api/client";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { playNotificationBeep } from "./utils/sound";
 import { safeHttpUrl } from "./utils/url";
-import { AccountingPage } from "./pages/AccountingPage";
-import { ActivitySearchPage } from "./pages/ActivitySearchPage";
-import { AiRestockPage } from "./pages/AiRestockPage";
 import { AuthPage } from "./pages/AuthPage";
-import { DashboardPage } from "./pages/DashboardPage";
-import { InventoryPage } from "./pages/InventoryPage";
-import { InvoicesReportsPage } from "./pages/InvoicesReportsPage";
-import { OrdersHistoryPage } from "./pages/OrdersHistoryPage";
-import { PartiesPage } from "./pages/PartiesPage";
-import { PosCheckoutPage } from "./pages/PosCheckoutPage";
-import { SettingsSecurityPage } from "./pages/SettingsSecurityPage";
-import { StaffSettingsPage } from "./pages/StaffSettingsPage";
-import { StockOperationsPage } from "./pages/StockOperationsPage";
-import { SyncDevicesPage } from "./pages/SyncDevicesPage";
+
+const AccountingPage = lazy(() => import("./pages/AccountingPage").then((m) => ({ default: m.AccountingPage })));
+const ActivitySearchPage = lazy(() => import("./pages/ActivitySearchPage").then((m) => ({ default: m.ActivitySearchPage })));
+const AiRestockPage = lazy(() => import("./pages/AiRestockPage").then((m) => ({ default: m.AiRestockPage })));
+const DashboardPage = lazy(() => import("./pages/DashboardPage").then((m) => ({ default: m.DashboardPage })));
+const InventoryPage = lazy(() => import("./pages/InventoryPage").then((m) => ({ default: m.InventoryPage })));
+const InvoicesReportsPage = lazy(() => import("./pages/InvoicesReportsPage").then((m) => ({ default: m.InvoicesReportsPage })));
+const OrdersHistoryPage = lazy(() => import("./pages/OrdersHistoryPage").then((m) => ({ default: m.OrdersHistoryPage })));
+const PartiesPage = lazy(() => import("./pages/PartiesPage").then((m) => ({ default: m.PartiesPage })));
+const PosCheckoutPage = lazy(() => import("./pages/PosCheckoutPage").then((m) => ({ default: m.PosCheckoutPage })));
+const SettingsSecurityPage = lazy(() => import("./pages/SettingsSecurityPage").then((m) => ({ default: m.SettingsSecurityPage })));
+const StaffSettingsPage = lazy(() => import("./pages/StaffSettingsPage").then((m) => ({ default: m.StaffSettingsPage })));
+const StockOperationsPage = lazy(() => import("./pages/StockOperationsPage").then((m) => ({ default: m.StockOperationsPage })));
+const SyncDevicesPage = lazy(() => import("./pages/SyncDevicesPage").then((m) => ({ default: m.SyncDevicesPage })));
+
+class RouteErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("Route render error:", error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="card" style={{ padding: 24, display: "grid", gap: 12, justifyItems: "start" }}>
+          <div style={{ fontWeight: 700, color: "var(--danger)" }}>Failed to load this page.</div>
+          <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
+            Please check your connection and reload to fetch the latest app bundle.
+          </div>
+          <button type="button" className="btn btn-primary" onClick={() => window.location.reload()}>
+            Reload page
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 interface SearchResults {
   products: Array<{ id: string; name: string; sku: string | null; unit_price: number; stock_qty: number }>;
@@ -607,25 +637,35 @@ function AppShell() {
         </header>
 
         <main className="page-content">
-          <Routes>
-            <Route path="/" element={<PosCheckoutPage />} />
-            <Route path="/dashboard" element={<DashboardPage />} />
-            <Route path="/orders" element={<OrdersHistoryPage />} />
-            <Route path="/inventory" element={<InventoryPage />} />
-            <Route path="/stock" element={<StockOperationsPage />} />
-            <Route path="/parties" element={<PartiesPage />} />
-            <Route path="/staff" element={<StaffSettingsPage />} />
-            <Route path="/accounting" element={<AccountingPage />} />
-            <Route path="/reports" element={<InvoicesReportsPage />} />
-            <Route
-              path="/ai-restock"
-              element={hasPermission(activeStore, "ai:propose") ? <AiRestockPage /> : <Navigate to="/" replace />}
-            />
-            <Route path="/activity" element={<ActivitySearchPage />} />
-            <Route path="/sync" element={<SyncDevicesPage />} />
-            <Route path="/settings" element={<SettingsSecurityPage />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
+          <RouteErrorBoundary key={location.pathname}>
+            <Suspense
+              fallback={
+                <div className="card" style={{ padding: 24, color: "var(--text-muted)" }}>
+                  Loading page...
+                </div>
+              }
+            >
+              <Routes>
+                <Route path="/" element={<PosCheckoutPage />} />
+                <Route path="/dashboard" element={<DashboardPage />} />
+                <Route path="/orders" element={<OrdersHistoryPage />} />
+                <Route path="/inventory" element={<InventoryPage />} />
+                <Route path="/stock" element={<StockOperationsPage />} />
+                <Route path="/parties" element={<PartiesPage />} />
+                <Route path="/staff" element={<StaffSettingsPage />} />
+                <Route path="/accounting" element={<AccountingPage />} />
+                <Route path="/reports" element={<InvoicesReportsPage />} />
+                <Route
+                  path="/ai-restock"
+                  element={hasPermission(activeStore, "ai:propose") ? <AiRestockPage /> : <Navigate to="/" replace />}
+                />
+                <Route path="/activity" element={<ActivitySearchPage />} />
+                <Route path="/sync" element={<SyncDevicesPage />} />
+                <Route path="/settings" element={<SettingsSecurityPage />} />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </Suspense>
+          </RouteErrorBoundary>
         </main>
       </div>
     </div>
