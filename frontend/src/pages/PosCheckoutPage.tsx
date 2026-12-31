@@ -58,15 +58,33 @@ function parseNonNegativeNumber(raw: string): number | null {
   return parsed;
 }
 
+function parseTaxRateOverride(raw: string): { value: number | null; error: string | null } {
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return { value: null, error: null };
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) {
+    return { value: null, error: "Tax rate must be a valid number" };
+  }
+  if (parsed < 0 || parsed > 100) {
+    return { value: null, error: "Tax rate must be between 0% and 100%" };
+  }
+  return { value: parsed, error: null };
+}
+
 function sanitizeLoadedSessions(rawSessions: DraftSession[], canPurchase = true): DraftSession[] {
   return rawSessions.map((session) => {
     const orderType: "sale" | "purchase" =
       canPurchase && session.orderType === "purchase" ? "purchase" : "sale";
     const parsedDiscount = parseNonNegativeNumber(String(session.discount ?? "0"));
+    const rawTax = String(session.taxRateOverride ?? "");
+    const parsedTax = parseTaxRateOverride(rawTax);
     return {
       ...session,
       orderType,
       discount: parsedDiscount === null ? "0" : String(session.discount ?? "0"),
+      taxRateOverride: parsedTax.error ? "" : rawTax,
       cart: Array.isArray(session.cart)
         ? session.cart.map((line) => {
             const hasValidCustom =
@@ -124,13 +142,26 @@ export function PosCheckoutPage() {
   const { activeStore } = useAuth();
   const queryClient = useQueryClient();
   const storeId = activeStore?.store_id ?? "";
+  const activeStoreIdRef = useRef(storeId);
+  activeStoreIdRef.current = storeId;
   const canOverridePrice = activeStore?.role === "owner" || activeStore?.role === "manager";
   const canPurchase = hasPermission(activeStore, "product:write");
   const canOverrideFinancials =
     canOverridePrice || hasPermission(activeStore, "orders:manage");
   const storageKey = `pasaley_draft_carts_${storeId}`;
 
-  const [sessions, setSessions] = useState<DraftSession[]>([makeEmptySession(1)]);
+  const [sessionsState, setSessionsState] = useState<{ storeId: string; sessions: DraftSession[] }>(() => ({
+    storeId: "",
+    sessions: [makeEmptySession(1)],
+  }));
+  const sessions = sessionsState.sessions;
+  const sessionsStoreId = sessionsState.storeId;
+  const setSessions = (updater: DraftSession[] | ((prev: DraftSession[]) => DraftSession[])) => {
+    setSessionsState((prev) => ({
+      storeId: prev.storeId,
+      sessions: typeof updater === "function" ? updater(prev.sessions) : updater,
+    }));
+  };
   const [activeSessionId, setActiveSessionId] = useState<string>("");
   const [search, setSearch] = useState("");
   const [provider, setProvider] = useState<PaymentProvider>("cash");
@@ -149,6 +180,11 @@ export function PosCheckoutPage() {
     setPollDetail(null);
     setPaidReceipt(null);
     setErrorMsg(null);
+    setShowCustomModal(false);
+    setCustomName("");
+    setCustomQty("1");
+    setCustomPrice("");
+    setSearch("");
     finalizedPaymentIdRef.current = null;
   }, [storeId]);
 
@@ -160,7 +196,7 @@ export function PosCheckoutPage() {
         const parsed = JSON.parse(raw) as DraftSession[];
         if (Array.isArray(parsed) && parsed.length > 0) {
           const sanitized = sanitizeLoadedSessions(parsed, canPurchase);
-          setSessions(sanitized);
+          setSessionsState({ storeId, sessions: sanitized });
           setActiveSessionId(sanitized[0].id);
           return;
         }
@@ -169,12 +205,12 @@ export function PosCheckoutPage() {
       // ignore invalid cache
     }
     const fresh = makeEmptySession(1);
-    setSessions([fresh]);
+    setSessionsState({ storeId, sessions: [fresh] });
     setActiveSessionId(fresh.id);
   }, [storeId, storageKey, canPurchase]);
 
   useEffect(() => {
-    if (!storeId || sessions.length === 0) return;
+    if (!storeId || sessionsStoreId !== storeId || sessions.length === 0) return;
     const persistable = sessions.map((s) => ({
       ...s,
       cart: s.cart.map((l) => ({
@@ -183,8 +219,12 @@ export function PosCheckoutPage() {
         ...(l.customPrice !== undefined ? { customPrice: l.customPrice } : {}),
       })),
     }));
-    localStorage.setItem(storageKey, JSON.stringify(persistable));
-  }, [sessions, storeId, storageKey]);
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(persistable));
+    } catch {
+      // ignore storage quota/privacy errors
+    }
+  }, [sessions, sessionsStoreId, storeId, storageKey]);
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
 
@@ -199,13 +239,20 @@ export function PosCheckoutPage() {
     enabled: Boolean(storeId),
   });
 
-  const handlePaymentFinalized = (invoice: Invoice) => {
+  const handlePaymentFinalized = (invoice: Invoice, targetStoreId = storeId) => {
+    void queryClient.invalidateQueries({ queryKey: ["products", targetStoreId] });
+    void queryClient.invalidateQueries({ queryKey: ["stock-movements", targetStoreId] });
+    void queryClient.invalidateQueries({ queryKey: ["invoices", targetStoreId] });
+    void queryClient.invalidateQueries({ queryKey: ["summary", targetStoreId] });
+    void queryClient.invalidateQueries({ queryKey: ["analytics", targetStoreId] });
+    void queryClient.invalidateQueries({ queryKey: ["notifications", targetStoreId] });
+    if (activeStoreIdRef.current !== targetStoreId) return;
     setErrorMsg(null);
     setActivePayment(null);
     setPaidReceipt(invoice);
     const notifPrefs = queryClient.getQueryData<NotificationPreferences>([
       "notification-preferences",
-      storeId,
+      targetStoreId,
     ]);
     if (notifPrefs?.sound_enabled) {
       playCheckoutSuccessBeep();
@@ -218,11 +265,6 @@ export function PosCheckoutPage() {
       discount: "0",
       taxRateOverride: "",
     }));
-    void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
-    void queryClient.invalidateQueries({ queryKey: ["invoices", storeId] });
-    void queryClient.invalidateQueries({ queryKey: ["summary", storeId] });
-    void queryClient.invalidateQueries({ queryKey: ["analytics", storeId] });
-    void queryClient.invalidateQueries({ queryKey: ["notifications", storeId] });
   };
 
   const isTerminalPaymentStatus = (s: string) => s === "verified" || s === "failed" || s === "expired";
@@ -238,6 +280,7 @@ export function PosCheckoutPage() {
   );
   const isLiveKhaltiPolling = Boolean(
     activePayment &&
+      activePayment.payment.store_id === storeId &&
       activePayment.payment.provider === "khalti_test" &&
       activeKhaltiCheckoutUrl &&
       !isTerminalPaymentStatus((polledPayment ?? activePayment.payment).status)
@@ -246,11 +289,12 @@ export function PosCheckoutPage() {
   // Poll POST /payments/{id}/check every 4s for real Khalti payments until a terminal
   // state (verified/failed/expired) is reached and the finalized invoice is returned.
   const paymentStatusQuery = useQuery({
-    queryKey: ["paymentStatus", activePayment?.payment.id],
+    queryKey: ["paymentStatus", storeId, activePayment?.payment.id],
     queryFn: async () => {
       if (!activePayment?.payment.id) throw new Error("No payment id");
+      const targetStoreId = activePayment.payment.store_id || storeId;
       return apiFetch<PaymentCheckResponse>(
-        `/stores/${storeId}/payments/${activePayment.payment.id}/check`,
+        `/stores/${targetStoreId}/payments/${activePayment.payment.id}/check`,
         { method: "POST" }
       );
     },
@@ -262,7 +306,14 @@ export function PosCheckoutPage() {
   // Handle verified/terminal responses from POST /payments/{id}/check.
   useEffect(() => {
     const data = paymentStatusQuery.data;
-    if (!data || !activePayment || data.payment.id !== activePayment.payment.id) return;
+    if (
+      !data ||
+      !activePayment ||
+      data.payment.id !== activePayment.payment.id ||
+      activePayment.payment.store_id !== storeId
+    ) {
+      return;
+    }
 
     setPolledPayment(data.payment);
     setPollDetail(data.detail ?? null);
@@ -276,13 +327,15 @@ export function PosCheckoutPage() {
       finalizedPaymentIdRef.current = data.payment.id;
       setPolledPayment(null);
       setPollDetail(null);
-      handlePaymentFinalizedRef.current(data.invoice);
+      handlePaymentFinalizedRef.current(data.invoice, storeId);
     }
-  }, [paymentStatusQuery.data, activePayment]);
+  }, [paymentStatusQuery.data, activePayment, storeId]);
 
   const checkoutMutation = useMutation({
+    onMutate: () => storeId,
     mutationFn: async () => {
-      const invoice = await apiFetch<Invoice>(`/stores/${storeId}/invoices`, {
+      const targetStoreId = storeId;
+      const invoice = await apiFetch<Invoice>(`/stores/${targetStoreId}/invoices`, {
         method: "POST",
         body: JSON.stringify({
           customer_name: activeSession.customerName.trim() || null,
@@ -313,14 +366,14 @@ export function PosCheckoutPage() {
             : [],
         }),
       });
-      const payment = await apiFetch<Payment>(`/stores/${storeId}/payments/initiate`, {
+      const payment = await apiFetch<Payment>(`/stores/${targetStoreId}/payments/initiate`, {
         method: "POST",
         body: JSON.stringify({ invoice_id: invoice.id, provider }),
       });
       if (provider === "cash") {
         try {
           const verified = await apiFetch<{ payment: Payment; invoice: Invoice }>(
-            `/stores/${storeId}/payments/verify`,
+            `/stores/${targetStoreId}/payments/verify`,
             {
               method: "POST",
               body: JSON.stringify({
@@ -330,36 +383,40 @@ export function PosCheckoutPage() {
               }),
             }
           );
-          return { finalizedInvoice: verified.invoice, pending: null };
+          return { targetStoreId, finalizedInvoice: verified.invoice, pending: null };
         } catch (err) {
-          await apiFetch(`/stores/${storeId}/invoices/${invoice.id}/cancel-draft`, { method: "POST" }).catch(() => {});
-          void queryClient.invalidateQueries({ queryKey: ["invoices", storeId] });
-          void queryClient.invalidateQueries({ queryKey: ["products", storeId] });
+          await apiFetch(`/stores/${targetStoreId}/invoices/${invoice.id}/cancel-draft`, { method: "POST" }).catch(() => {});
+          void queryClient.invalidateQueries({ queryKey: ["invoices", targetStoreId] });
+          void queryClient.invalidateQueries({ queryKey: ["products", targetStoreId] });
           throw err;
         }
       }
-      return { finalizedInvoice: null, pending: { payment, invoice } };
+      return { targetStoreId, finalizedInvoice: null, pending: { payment, invoice } };
     },
     onSuccess: (data) => {
       if (data.finalizedInvoice) {
-        handlePaymentFinalized(data.finalizedInvoice);
+        handlePaymentFinalized(data.finalizedInvoice, data.targetStoreId);
         return;
       }
+      if (activeStoreIdRef.current !== data.targetStoreId) return;
       setErrorMsg(null);
       finalizedPaymentIdRef.current = null;
       setPollDetail(null);
       setActivePayment(data.pending);
       setPolledPayment(data.pending?.payment ?? null);
     },
-    onError: (err: Error) => {
+    onError: (err: Error, _vars, targetStoreId) => {
+      if (targetStoreId && activeStoreIdRef.current !== targetStoreId) return;
       setErrorMsg(err.message);
     },
   });
 
   const verifyMutation = useMutation({
+    onMutate: () => storeId,
     mutationFn: async (outcome: "success" | "failed" | "timeout") => {
       if (!activePayment) throw new Error("No active payment");
-      return apiFetch<{ payment: Payment; invoice: Invoice }>(`/stores/${storeId}/payments/verify`, {
+      const targetStoreId = storeId;
+      const result = await apiFetch<{ payment: Payment; invoice: Invoice }>(`/stores/${targetStoreId}/payments/verify`, {
         method: "POST",
         body: JSON.stringify({
           provider_ref: activePayment.payment.provider_ref,
@@ -367,29 +424,47 @@ export function PosCheckoutPage() {
           simulate_outcome: outcome,
         }),
       });
+      return { targetStoreId, invoice: result.invoice };
     },
     onSuccess: (data) => {
-      handlePaymentFinalizedRef.current(data.invoice);
+      handlePaymentFinalizedRef.current(data.invoice, data.targetStoreId);
     },
-    onError: (err: Error) => {
+    onError: (err: Error, _vars, targetStoreId) => {
+      if (targetStoreId && activeStoreIdRef.current !== targetStoreId) return;
       setErrorMsg(err.message);
     },
   });
 
   const cancelPaymentMutation = useMutation({
-    mutationFn: async (invoiceId: string) =>
-      apiFetch<Invoice>(`/stores/${storeId}/invoices/${invoiceId}/cancel-draft`, { method: "POST" }),
-    onSuccess: () => {
+    onMutate: () => storeId,
+    mutationFn: async (invoiceId: string) => {
+      const targetStoreId = storeId;
+      await apiFetch<Invoice>(`/stores/${targetStoreId}/invoices/${invoiceId}/cancel-draft`, { method: "POST" });
+      return { targetStoreId };
+    },
+    onSuccess: ({ targetStoreId }) => {
+      void queryClient.invalidateQueries({ queryKey: ["invoices", targetStoreId] });
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setActivePayment(null);
       setPolledPayment(null);
       setPollDetail(null);
       setErrorMsg(null);
-      void queryClient.invalidateQueries({ queryKey: ["invoices", storeId] });
     },
-    onError: (err: Error) => {
+    onError: (err: Error, _vars, targetStoreId) => {
+      if (targetStoreId && activeStoreIdRef.current !== targetStoreId) return;
       setErrorMsg(err.message);
     },
   });
+
+  const resolveLiveProduct = (productId: string, fallbackProduct: Product): Product => {
+    const fromCurrent = products.find((p) => p.id === productId);
+    if (fromCurrent) return fromCurrent;
+    const fromUnfiltered = queryClient
+      .getQueryData<Product[]>(["products", storeId, ""])
+      ?.find((p) => p.id === productId);
+    if (fromUnfiltered) return fromUnfiltered;
+    return fallbackProduct;
+  };
 
   const addToCart = (product: Product) => {
     setErrorMsg(null);
@@ -402,7 +477,7 @@ export function PosCheckoutPage() {
         }
         return {
           ...s,
-          cart: s.cart.map((l) => (l.product.id === product.id ? { ...l, qty: l.qty + 1 } : l)),
+          cart: s.cart.map((l) => (l.product.id === product.id ? { ...l, product, qty: l.qty + 1 } : l)),
         };
       }
       if (s.orderType === "sale" && product.stock_qty <= 0) {
@@ -414,6 +489,7 @@ export function PosCheckoutPage() {
   };
 
   const adjustQty = (productId: string, delta: number) => {
+    setErrorMsg(null);
     updateActiveSession((s) => ({
       ...s,
       cart: s.cart
@@ -421,8 +497,14 @@ export function PosCheckoutPage() {
           if (l.product.id !== productId) return l;
           const next = l.qty + delta;
           if (next <= 0) return null;
-          if (s.orderType === "sale" && next > l.product.stock_qty) return l;
-          return { ...l, qty: next };
+          const liveProduct = resolveLiveProduct(productId, l.product);
+          if (s.orderType === "sale" && delta > 0) {
+            if (next > liveProduct.stock_qty) {
+              setErrorMsg(`Only ${liveProduct.stock_qty} ${liveProduct.unit_type} available for ${liveProduct.name}`);
+              return { ...l, product: liveProduct };
+            }
+          }
+          return { ...l, product: liveProduct, qty: next };
         })
         .filter((l): l is CartLine => l !== null),
     }));
@@ -525,9 +607,11 @@ export function PosCheckoutPage() {
     : 0;
   const storeTaxRate = Number(activeStore?.tax_rate ?? 0) || 0;
   const isTaxInclusive = Boolean(activeStore?.is_tax_inclusive);
-  const rawTaxOverride = (activeSession.taxRateOverride ?? "").trim();
-  const hasTaxOverride = canOverrideFinancials && rawTaxOverride !== "";
-  const parsedTaxOverride = hasTaxOverride ? Math.min(100, Math.max(0, Number(rawTaxOverride) || 0)) : null;
+  const taxOverrideResult = canOverrideFinancials
+    ? parseTaxRateOverride(activeSession.taxRateOverride ?? "")
+    : { value: null, error: null };
+  const parsedTaxOverride = taxOverrideResult.value;
+  const taxOverrideError = taxOverrideResult.error;
   const effectiveTaxRate =
     parsedTaxOverride !== null ? parsedTaxOverride : activeSession.orderType === "sale" ? storeTaxRate : 0;
 
@@ -840,6 +924,11 @@ export function PosCheckoutPage() {
                   value={canOverrideFinancials ? (activeSession.taxRateOverride ?? "") : ""}
                   onChange={(e) => updateActiveSession((s) => ({ ...s, taxRateOverride: e.target.value }))}
                 />
+                {taxOverrideError && (
+                  <div role="alert" style={{ fontSize: 11, color: "var(--danger, #dc2626)", marginTop: 4 }}>
+                    {taxOverrideError}
+                  </div>
+                )}
               </div>
             </div>
             <div>
@@ -893,9 +982,13 @@ export function PosCheckoutPage() {
             style={{ width: "100%", padding: "12px 14px" }}
             disabled={
               (activeSession.cart.length === 0 && activeSession.customItems.length === 0) ||
+              Boolean(taxOverrideError) ||
               checkoutMutation.isPending
             }
-            onClick={() => checkoutMutation.mutate()}
+            onClick={() => {
+              if (taxOverrideError) return;
+              checkoutMutation.mutate();
+            }}
           >
             {checkoutMutation.isPending ? "Creating Order..." : `Checkout & Pay (${currency} ${total.toFixed(2)})`}
           </button>

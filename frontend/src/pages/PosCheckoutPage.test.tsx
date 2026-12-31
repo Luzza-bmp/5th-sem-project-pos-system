@@ -1186,4 +1186,216 @@ describe("PosCheckoutPage tax calculation", () => {
       window.AudioContext = origAudio;
     }
   });
+
+  it("resets custom modal and search on store switch without overwriting Store B localStorage drafts", async () => {
+    localStorage.setItem(
+      "pasaley_draft_carts_store-2",
+      JSON.stringify([
+        {
+          id: "cart-store-2",
+          label: "Store 2 Cart",
+          orderType: "sale",
+          customerName: "Sita",
+          discount: "0",
+          taxRateOverride: "",
+          cart: [],
+          customItems: [],
+        },
+      ])
+    );
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <PosCheckoutPage />
+      </QueryClientProvider>
+    );
+
+    fireEvent.click(await screen.findByText("Organic Tea"));
+    fireEvent.change(screen.getByPlaceholderText("Search name, SKU, category..."), {
+      target: { value: "Tea" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /\+ Custom Item/i }));
+    expect(screen.getByText("Add Custom Item")).toBeInTheDocument();
+
+    mockActiveStore = { ...mockActiveStore, store_id: "store-2", store_name: "Store Two" };
+    rerender(
+      <QueryClientProvider client={qc}>
+        <PosCheckoutPage />
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText("Add Custom Item")).not.toBeInTheDocument();
+      expect((screen.getByPlaceholderText("Search name, SKU, category...") as HTMLInputElement).value).toBe("");
+      expect(screen.getByText(/Store 2 Cart \(0\)/)).toBeInTheDocument();
+    });
+
+    const store2Saved = JSON.parse(localStorage.getItem("pasaley_draft_carts_store-2") || "[]");
+    expect(store2Saved).toHaveLength(1);
+    expect(store2Saved[0].id).toBe("cart-store-2");
+    expect(store2Saved[0].cart).toHaveLength(0);
+  });
+
+  it("checks cart qty against live products stock_qty instead of stale localStorage snapshot", async () => {
+    localStorage.setItem(
+      "pasaley_draft_carts_store-1",
+      JSON.stringify([
+        {
+          id: "cart-stale",
+          label: "Cart 1",
+          orderType: "sale",
+          customerName: "",
+          discount: "0",
+          taxRateOverride: "",
+          cart: [
+            {
+              product: {
+                id: "prod-1",
+                store_id: "store-1",
+                name: "Organic Tea",
+                sku: "TEA-01",
+                category: "Beverages",
+                unit_type: "pcs",
+                unit_price: "1000.00",
+                cost_price: "600.00",
+                stock_qty: 10,
+                low_stock_threshold: 2,
+                is_active: true,
+                created_at: "2026-12-01T00:00:00Z",
+              },
+              qty: 2,
+            },
+          ],
+          customItems: [],
+        },
+      ])
+    );
+
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.includes("/products")) {
+        return Promise.resolve([
+          {
+            id: "prod-1",
+            store_id: "store-1",
+            name: "Organic Tea",
+            sku: "TEA-01",
+            category: "Beverages",
+            unit_type: "pcs",
+            unit_price: "1000.00",
+            cost_price: "600.00",
+            stock_qty: 2,
+            low_stock_threshold: 2,
+            is_active: true,
+            created_at: "2026-12-01T00:00:00Z",
+          },
+        ]);
+      }
+      return Promise.resolve({});
+    });
+
+    renderPage();
+    await screen.findByText("2 pcs");
+
+    const unitPriceRow = screen.getByLabelText("Unit price for Organic Tea").closest("div")?.parentElement;
+    const buttons = unitPriceRow ? Array.from(unitPriceRow.querySelectorAll("button")) : [];
+    const plusButton = buttons[1];
+    expect(plusButton).toBeDefined();
+    fireEvent.click(plusButton!);
+
+    expect(await screen.findByText("Only 2 pcs available for Organic Tea")).toBeInTheDocument();
+  });
+
+  it("validates negative or >100 Cart Tax Rate overrides with inline error and disables checkout", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByText("Organic Tea"));
+
+    const taxInput = screen.getByLabelText("Cart Tax Rate (%)");
+    const checkoutBtn = screen.getByRole("button", { name: /Checkout & Pay/i });
+
+    fireEvent.change(taxInput, { target: { value: "-5" } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Tax rate must be between 0% and 100%");
+    expect(checkoutBtn).toBeDisabled();
+
+    fireEvent.change(taxInput, { target: { value: "150" } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Tax rate must be between 0% and 100%");
+    expect(checkoutBtn).toBeDisabled();
+
+    fireEvent.change(taxInput, { target: { value: "5" } });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(checkoutBtn).not.toBeDisabled();
+  });
+
+  it("invalidates stock-movements query on payment finalization", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+
+    render(
+      <QueryClientProvider client={qc}>
+        <PosCheckoutPage />
+      </QueryClientProvider>
+    );
+
+    fireEvent.click(await screen.findByText("Organic Tea"));
+    fireEvent.click(screen.getByRole("button", { name: /Checkout & Pay/i }));
+
+    await screen.findByText(/Receipt #INV-00001/i);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["stock-movements", "store-1"] });
+  });
+
+  it("ignores in-flight checkout failure from Store A after switching to Store B", async () => {
+    let rejectInvoice!: (err: Error) => void;
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path.includes("/products")) {
+        return Promise.resolve([
+          {
+            id: "prod-1",
+            store_id: "store-1",
+            name: "Organic Tea",
+            sku: "TEA-01",
+            category: "Beverages",
+            unit_type: "pcs",
+            unit_price: "1000.00",
+            cost_price: "600.00",
+            stock_qty: 10,
+            low_stock_threshold: 2,
+            is_active: true,
+            created_at: "2026-12-01T00:00:00Z",
+          },
+        ]);
+      }
+      if (path === "/stores/store-1/invoices" && opts?.method === "POST") {
+        return new Promise((_res, rej) => {
+          rejectInvoice = rej;
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <PosCheckoutPage />
+      </QueryClientProvider>
+    );
+
+    fireEvent.click(await screen.findByText("Organic Tea"));
+    fireEvent.click(screen.getByRole("button", { name: /Checkout & Pay/i }));
+
+    await waitFor(() => {
+      expect(typeof rejectInvoice).toBe("function");
+    });
+
+    mockActiveStore = { ...mockActiveStore, store_id: "store-2", store_name: "Store Two" };
+    rerender(
+      <QueryClientProvider client={qc}>
+        <PosCheckoutPage />
+      </QueryClientProvider>
+    );
+
+    rejectInvoice(new Error("Store A checkout failed"));
+    await waitFor(() => {
+      expect(screen.queryByText("Store A checkout failed")).not.toBeInTheDocument();
+    });
+  });
 });
