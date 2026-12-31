@@ -1,7 +1,7 @@
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.database import get_db
 from app.dependencies import StoreContext, require_permission, resolve_member_permissions
@@ -26,14 +26,16 @@ router = APIRouter(prefix="/stores/{store_id}/invoices", tags=["POS Invoices"])
 @router.get("", response_model=list[InvoiceOut])
 def list_invoices(
     limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     ctx: StoreContext = Depends(require_permission("reports:read")),
     db: Session = Depends(get_db),
 ):
     return (
         db.query(Invoice)
-        .options(joinedload(Invoice.items), joinedload(Invoice.payments))
+        .options(selectinload(Invoice.items), selectinload(Invoice.payments))
         .filter(Invoice.store_id == ctx.store.id)
-        .order_by(Invoice.created_at.desc())
+        .order_by(Invoice.created_at.desc(), Invoice.id.desc())
+        .offset(offset)
         .limit(limit)
         .all()
     )

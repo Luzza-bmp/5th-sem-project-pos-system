@@ -560,6 +560,9 @@ def update_invoice(
     if invoice.status in {"cancelled", "refunded"}:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cannot edit a voided or returned order")
 
+    if "discount" in payload.model_fields_set and payload.discount is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Discount cannot be null")
+
     if payload.discount is not None:
         if invoice.status in {"paid", "pending", "pending_payment"}:
             raise HTTPException(
@@ -580,10 +583,18 @@ def update_invoice(
         invoice.tax_amount = tax_amount
         invoice.total = total
 
-    if payload.customer_name is not None:
-        invoice.customer_name = payload.customer_name.strip() or None
-    if payload.notes is not None:
-        invoice.notes = payload.notes.strip() or None
+    if "customer_name" in payload.model_fields_set:
+        invoice.customer_name = (
+            payload.customer_name.strip() or None
+            if payload.customer_name is not None
+            else None
+        )
+    if "notes" in payload.model_fields_set:
+        invoice.notes = (
+            payload.notes.strip() or None
+            if payload.notes is not None
+            else None
+        )
 
     log_audit(
         db,

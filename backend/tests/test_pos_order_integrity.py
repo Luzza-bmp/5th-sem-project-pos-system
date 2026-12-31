@@ -515,3 +515,84 @@ def test_invoice_number_collision_retry_and_numeric_overflow_guards(client):
         headers=owner_headers,
     )
     assert overflow_tax.status_code == 422
+
+
+def test_list_invoices_offset_pagination_and_patch_null_fields(client):
+    owner_headers, _, store_id, prod, _ = _setup_store_product_and_staff(client)
+    prod2 = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        json={"name": "Masala Tea", "unit_price": "120.00", "cost_price": "80.00", "stock_qty": 10},
+        headers=owner_headers,
+    ).json()
+
+    created_ids: list[str] = []
+    for idx in range(3):
+        res = client.post(
+            f"/api/v1/stores/{store_id}/invoices",
+            json={
+                "customer_name": f"Customer {idx}",
+                "notes": f"Note {idx}",
+                "items": [
+                    {"product_id": prod["id"], "qty": 1},
+                    {"product_id": prod2["id"], "qty": 1},
+                ],
+            },
+            headers=owner_headers,
+        )
+        assert res.status_code == 201
+        created_ids.append(res.json()["id"])
+
+    page1 = client.get(f"/api/v1/stores/{store_id}/invoices?limit=2&offset=0", headers=owner_headers)
+    page2 = client.get(f"/api/v1/stores/{store_id}/invoices?limit=2&offset=2", headers=owner_headers)
+    assert page1.status_code == 200
+    assert page2.status_code == 200
+    p1_ids = [row["id"] for row in page1.json()]
+    p2_ids = [row["id"] for row in page2.json()]
+    assert len(p1_ids) == 2
+    assert len(p2_ids) == 1
+    assert set(p1_ids).isdisjoint(set(p2_ids))
+    assert set(p1_ids) | set(p2_ids) == set(created_ids)
+
+    target_id = created_ids[0]
+    # Omitted customer_name and notes must preserve existing values when updating discount
+    keep_res = client.patch(
+        f"/api/v1/stores/{store_id}/invoices/{target_id}",
+        json={"discount": "5.00"},
+        headers=owner_headers,
+    )
+    assert keep_res.status_code == 200
+    assert keep_res.json()["customer_name"] == "Customer 0"
+    assert keep_res.json()["notes"] == "Note 0"
+
+    # Explicit null clears customer_name and notes
+    clear_res = client.patch(
+        f"/api/v1/stores/{store_id}/invoices/{target_id}",
+        json={"customer_name": None, "notes": None},
+        headers=owner_headers,
+    )
+    assert clear_res.status_code == 200
+    assert clear_res.json()["customer_name"] is None
+    assert clear_res.json()["notes"] is None
+
+    # Whitespace-only strings also clear to None
+    client.patch(
+        f"/api/v1/stores/{store_id}/invoices/{target_id}",
+        json={"customer_name": "Restored", "notes": "Restored Note"},
+        headers=owner_headers,
+    )
+    ws_res = client.patch(
+        f"/api/v1/stores/{store_id}/invoices/{target_id}",
+        json={"customer_name": "   ", "notes": "   "},
+        headers=owner_headers,
+    )
+    assert ws_res.status_code == 200
+    assert ws_res.json()["customer_name"] is None
+    assert ws_res.json()["notes"] is None
+
+    # Explicit null discount is rejected
+    null_discount = client.patch(
+        f"/api/v1/stores/{store_id}/invoices/{target_id}",
+        json={"discount": None},
+        headers=owner_headers,
+    )
+    assert null_discount.status_code == 400

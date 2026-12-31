@@ -342,8 +342,130 @@ describe("OrdersHistoryPage safety, wrapping, and modal errors", () => {
       const body = JSON.parse(patchCall![1].body as string);
       expect(body).toEqual({
         customer_name: "Updated Walk-in",
-        notes: "",
+        notes: null,
       });
     });
+  });
+
+  it("shows loading state while orders are fetching and does not flash No orders found", async () => {
+    let resolveFetch!: (val: unknown) => void;
+    mockApiFetch.mockImplementation(
+      () =>
+        new Promise((res) => {
+          resolveFetch = res;
+        })
+    );
+
+    renderOrdersPage();
+    expect(screen.getByText("Loading orders...")).toBeInTheDocument();
+    expect(screen.queryByText("No orders found.")).not.toBeInTheDocument();
+
+    resolveFetch([]);
+    expect(await screen.findByText("No orders found.")).toBeInTheDocument();
+  });
+
+  it("validates returnReason length and editDiscount/customer_name null normalization", async () => {
+    const draftInvoice = {
+      ...sampleInvoices[0],
+      id: "inv-draft",
+      invoice_number: "INV-DRAFT",
+      status: "draft",
+      subtotal: "120.00",
+    };
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path.startsWith("/stores/store-1/invoices?") && !opts?.method) {
+        return Promise.resolve([sampleInvoices[0], draftInvoice]);
+      }
+      return Promise.resolve({});
+    });
+
+    renderOrdersPage();
+    await screen.findByText("INV-DRAFT");
+
+    // 1. Return reason < 2 trimmed chars is rejected client-side
+    fireEvent.click(screen.getByTitle("Process Return"));
+    fireEvent.change(screen.getByPlaceholderText("Reason for product return..."), {
+      target: { value: " a " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Return" }));
+    expect(await screen.findByText("Return reason must be at least 2 characters.")).toBeInTheDocument();
+    expect(
+      mockApiFetch.mock.calls.filter(([p]) => String(p).includes("/return"))
+    ).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    // 2. Draft edit: negative discount is rejected client-side; empty customer_name sends null
+    const editButtons = screen.getAllByTitle("Edit Order");
+    fireEvent.click(editButtons[1]);
+    fireEvent.change(screen.getByPlaceholderText("Discount"), { target: { value: "-5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    expect(await screen.findByText("Discount must be a valid non-negative number.")).toBeInTheDocument();
+    expect(
+      mockApiFetch.mock.calls.filter(([, o]) => (o as RequestInit | undefined)?.method === "PATCH")
+    ).toHaveLength(0);
+
+    fireEvent.change(screen.getByPlaceholderText("Discount"), { target: { value: "10" } });
+    fireEvent.change(screen.getByPlaceholderText("Customer / Supplier name"), { target: { value: "   " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    await waitFor(() => {
+      const patchCall = mockApiFetch.mock.calls.find(
+        ([p, o]) => p === "/stores/store-1/invoices/inv-draft" && (o as RequestInit | undefined)?.method === "PATCH"
+      );
+      expect(patchCall).toBeDefined();
+      expect(JSON.parse(patchCall![1].body as string)).toEqual({
+        customer_name: null,
+        notes: null,
+        discount: 10,
+      });
+    });
+  });
+
+  it("uses in-app confirmation modal for voiding orders and supports Load More pagination", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm");
+    const pageOne = Array.from({ length: 50 }, (_, idx) => ({
+      ...sampleInvoices[0],
+      id: `inv-${idx + 1}`,
+      invoice_number: `INV-${String(idx + 1).padStart(5, "0")}`,
+    }));
+    const pageTwo = [
+      {
+        ...sampleInvoices[0],
+        id: "inv-51",
+        invoice_number: "INV-00051",
+      },
+    ];
+
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path.startsWith("/stores/store-1/invoices?") && path.includes("offset=0") && !opts?.method) {
+        return Promise.resolve(pageOne);
+      }
+      if (path.startsWith("/stores/store-1/invoices?") && path.includes("offset=50") && !opts?.method) {
+        return Promise.resolve(pageTwo);
+      }
+      if (path === "/stores/store-1/invoices/inv-1/void" && opts?.method === "POST") {
+        return Promise.resolve({ ...pageOne[0], status: "cancelled" });
+      }
+      return Promise.resolve({});
+    });
+
+    renderOrdersPage();
+    await screen.findByText("INV-00001");
+
+    const loadMoreBtn = screen.getByRole("button", { name: "Load More Orders" });
+    fireEvent.click(loadMoreBtn);
+    await screen.findByText("INV-00051");
+    expect(screen.queryByRole("button", { name: "Load More Orders" })).not.toBeInTheDocument();
+
+    const voidButtons = screen.getAllByTitle("Void / Cancel Order");
+    fireEvent.click(voidButtons[0]);
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(screen.getByText("Void Order INV-00001")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Void" }));
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith("/stores/store-1/invoices/inv-1/void", { method: "POST" });
+    });
+    confirmSpy.mockRestore();
   });
 });

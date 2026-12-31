@@ -32,6 +32,8 @@ function parseCustomItems(raw: string | null | undefined): ParsedCustomItem[] {
   }
 }
 
+const ORDERS_PAGE_SIZE = 50;
+
 export function OrdersHistoryPage() {
   const { activeStore } = useAuth();
   const queryClient = useQueryClient();
@@ -40,6 +42,9 @@ export function OrdersHistoryPage() {
   const urlSearch = searchParams.get("q") ?? "";
   const loadSeqRef = useRef(0);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   const [searchQuery, setSearchQuery] = useState(urlSearch);
   const [filterStatus, setFilterStatus] = useState<string>("all");
   const [filterType, setFilterType] = useState<string>("all");
@@ -55,6 +60,8 @@ export function OrdersHistoryPage() {
   const [returning, setReturning] = useState<Invoice | null>(null);
   const [returnReason, setReturnReason] = useState("");
   const [returnError, setReturnError] = useState<string | null>(null);
+  const [voidingTarget, setVoidingTarget] = useState<Invoice | null>(null);
+  const [voidError, setVoidError] = useState<string | null>(null);
   const [receiptInvoice, setReceiptInvoice] = useState<Invoice | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [isReturning, setIsReturning] = useState(false);
@@ -77,7 +84,11 @@ export function OrdersHistoryPage() {
   );
 
   useEffect(() => {
+    loadSeqRef.current += 1;
     setInvoices([]);
+    setIsLoading(false);
+    setIsLoadingMore(false);
+    setHasMore(false);
     setFilterStatus("all");
     setFilterType("all");
     setEditing(null);
@@ -85,6 +96,8 @@ export function OrdersHistoryPage() {
     setReturning(null);
     setReturnReason("");
     setReturnError(null);
+    setVoidingTarget(null);
+    setVoidError(null);
     setReceiptInvoice(null);
     setIsSavingEdit(false);
     setIsReturning(false);
@@ -92,21 +105,42 @@ export function OrdersHistoryPage() {
     setError(null);
   }, [storeId]);
 
-  const loadOrders = useCallback(async () => {
-    if (!storeId) return;
-    const seq = ++loadSeqRef.current;
-    try {
-      const data = await apiFetch<Invoice[]>(`/stores/${storeId}/invoices?limit=150`);
-      if (seq !== loadSeqRef.current) return;
-      setInvoices(data);
-    } catch (e) {
-      if (seq !== loadSeqRef.current) return;
-      setError((e as Error).message);
-    }
-  }, [storeId]);
+  const loadOrders = useCallback(
+    async (offset = 0, append = false, limit = ORDERS_PAGE_SIZE) => {
+      if (!storeId) return;
+      const seq = ++loadSeqRef.current;
+      if (append) {
+        setIsLoadingMore(true);
+      } else {
+        setIsLoading(true);
+      }
+      try {
+        const data = await apiFetch<Invoice[]>(
+          `/stores/${storeId}/invoices?limit=${limit}&offset=${offset}`
+        );
+        if (seq !== loadSeqRef.current) return;
+        const rows = Array.isArray(data) ? data : [];
+        setInvoices((prev) => {
+          if (!append) return rows;
+          const seen = new Set(prev.map((inv) => inv.id));
+          return [...prev, ...rows.filter((inv) => !seen.has(inv.id))];
+        });
+        setHasMore(rows.length === limit);
+      } catch (e) {
+        if (seq !== loadSeqRef.current) return;
+        setError((e as Error).message);
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setIsLoading(false);
+          setIsLoadingMore(false);
+        }
+      }
+    },
+    [storeId]
+  );
 
   useEffect(() => {
-    void loadOrders();
+    void loadOrders(0, false);
   }, [loadOrders]);
 
   if (!activeStore) return null;
@@ -129,16 +163,26 @@ export function OrdersHistoryPage() {
     e.preventDefault();
     if (!editing || isSavingEdit) return;
     setEditError(null);
-    setIsSavingEdit(true);
     const targetStoreId = activeStore.store_id;
     const isFinancialEditLocked = editing.status === "paid" || editing.status === "pending_payment";
     const patchBody: Record<string, unknown> = {
-      customer_name: editCustomer,
-      notes: editNotes,
+      customer_name: editCustomer.trim() || null,
+      notes: editNotes.trim() || null,
     };
     if (!isFinancialEditLocked) {
-      patchBody.discount = Number(editDiscount) || 0;
+      const trimmedDiscount = editDiscount.trim();
+      const parsedDiscount = trimmedDiscount === "" ? 0 : Number(trimmedDiscount);
+      if (!Number.isFinite(parsedDiscount) || parsedDiscount < 0) {
+        setEditError("Discount must be a valid non-negative number.");
+        return;
+      }
+      if (parsedDiscount > Number(editing.subtotal)) {
+        setEditError("Discount cannot exceed subtotal.");
+        return;
+      }
+      patchBody.discount = parsedDiscount;
     }
+    setIsSavingEdit(true);
     try {
       await apiFetch(`/stores/${targetStoreId}/invoices/${editing.id}`, {
         method: "PATCH",
@@ -148,7 +192,7 @@ export function OrdersHistoryPage() {
       if (activeStoreIdRef.current !== targetStoreId) return;
       setEditing(null);
       setEditError(null);
-      await loadOrders();
+      await loadOrders(0, false, Math.min(200, Math.max(ORDERS_PAGE_SIZE, invoices.length)));
     } catch (err) {
       if (activeStoreIdRef.current !== targetStoreId) return;
       setEditError((err as Error).message);
@@ -159,20 +203,22 @@ export function OrdersHistoryPage() {
     }
   };
 
-  const handleVoid = async (inv: Invoice) => {
-    if (voidingId !== null) return;
-    if (!confirm(`Void order ${inv.invoice_number}? Stock will be restored if already paid.`)) return;
+  const handleConfirmVoid = async () => {
+    if (!voidingTarget || voidingId !== null) return;
+    setVoidError(null);
     setError(null);
-    setVoidingId(inv.id);
+    setVoidingId(voidingTarget.id);
     const targetStoreId = activeStore.store_id;
     try {
-      await apiFetch(`/stores/${targetStoreId}/invoices/${inv.id}/void`, { method: "POST" });
+      await apiFetch(`/stores/${targetStoreId}/invoices/${voidingTarget.id}/void`, { method: "POST" });
       invalidateOrderQueries(targetStoreId);
       if (activeStoreIdRef.current !== targetStoreId) return;
-      await loadOrders();
+      setVoidingTarget(null);
+      setVoidError(null);
+      await loadOrders(0, false, Math.min(200, Math.max(ORDERS_PAGE_SIZE, invoices.length)));
     } catch (err) {
       if (activeStoreIdRef.current !== targetStoreId) return;
-      setError((err as Error).message);
+      setVoidError((err as Error).message);
     } finally {
       if (activeStoreIdRef.current === targetStoreId) {
         setVoidingId(null);
@@ -184,19 +230,24 @@ export function OrdersHistoryPage() {
     e.preventDefault();
     if (!returning || isReturning) return;
     setReturnError(null);
+    const trimmedReason = returnReason.trim();
+    if (trimmedReason.length < 2) {
+      setReturnError("Return reason must be at least 2 characters.");
+      return;
+    }
     setIsReturning(true);
     const targetStoreId = activeStore.store_id;
     try {
       await apiFetch(`/stores/${targetStoreId}/invoices/${returning.id}/return`, {
         method: "POST",
-        body: JSON.stringify({ reason: returnReason }),
+        body: JSON.stringify({ reason: trimmedReason }),
       });
       invalidateOrderQueries(targetStoreId);
       if (activeStoreIdRef.current !== targetStoreId) return;
       setReturning(null);
       setReturnReason("");
       setReturnError(null);
-      await loadOrders();
+      await loadOrders(0, false, Math.min(200, Math.max(ORDERS_PAGE_SIZE, invoices.length)));
     } catch (err) {
       if (activeStoreIdRef.current !== targetStoreId) return;
       setReturnError((err as Error).message);
@@ -258,7 +309,13 @@ export function OrdersHistoryPage() {
             </tr>
           </thead>
           <tbody>
-            {filtered.length === 0 ? (
+            {isLoading && invoices.length === 0 ? (
+              <tr>
+                <td colSpan={8} style={{ textAlign: "center", color: "var(--text-muted)", padding: 24 }}>
+                  Loading orders...
+                </td>
+              </tr>
+            ) : filtered.length === 0 ? (
               <tr>
                 <td colSpan={8} style={{ textAlign: "center", color: "var(--text-muted)", padding: 24 }}>
                   No orders found.
@@ -323,7 +380,10 @@ export function OrdersHistoryPage() {
                           <button
                             className="btn btn-secondary"
                             style={{ padding: "5px 8px", fontSize: 12 }}
-                            onClick={() => handleVoid(inv)}
+                            onClick={() => {
+                              setVoidingTarget(inv);
+                              setVoidError(null);
+                            }}
                             disabled={voidingId !== null}
                             title="Void / Cancel Order"
                           >
@@ -353,9 +413,59 @@ export function OrdersHistoryPage() {
         </table>
       </div>
 
+      {hasMore && (
+        <div style={{ display: "flex", justifyContent: "center" }}>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={isLoadingMore}
+            onClick={() => void loadOrders(invoices.length, true)}
+          >
+            {isLoadingMore ? "Loading..." : "Load More Orders"}
+          </button>
+        </div>
+      )}
+
+      {voidingTarget && (
+        <div className="modal-backdrop">
+          <div className="modal-card">
+            <h3 style={{ marginTop: 0 }}>Void Order {voidingTarget.invoice_number}</h3>
+            {voidError && (
+              <div className="badge badge-danger" style={{ padding: "8px 12px", borderRadius: 10, marginBottom: 10, width: "100%" }}>
+                {voidError}
+              </div>
+            )}
+            <p style={{ fontSize: 13, color: "var(--text-muted)" }}>
+              Voiding this order will cancel it and restore catalog stock quantities if it was already paid.
+            </p>
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={voidingId !== null}
+                onClick={() => {
+                  setVoidingTarget(null);
+                  setVoidError(null);
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={voidingId !== null}
+                onClick={() => void handleConfirmVoid()}
+              >
+                {voidingId !== null ? "Voiding..." : "Confirm Void"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {editing && (
         <div className="modal-backdrop">
-          <form className="modal-card" onSubmit={handleSaveEdit}>
+          <form className="modal-card" onSubmit={handleSaveEdit} noValidate>
             <h3 style={{ marginTop: 0 }}>Edit Order {editing.invoice_number}</h3>
             {editError && (
               <div className="badge badge-danger" style={{ padding: "8px 12px", borderRadius: 10, marginBottom: 10, width: "100%" }}>
@@ -422,7 +532,7 @@ export function OrdersHistoryPage() {
 
       {returning && (
         <div className="modal-backdrop">
-          <form className="modal-card" onSubmit={handleReturn}>
+          <form className="modal-card" onSubmit={handleReturn} noValidate>
             <h3 style={{ marginTop: 0 }}>Return Order {returning.invoice_number}</h3>
             {returnError && (
               <div className="badge badge-danger" style={{ padding: "8px 12px", borderRadius: 10, marginBottom: 10, width: "100%" }}>
