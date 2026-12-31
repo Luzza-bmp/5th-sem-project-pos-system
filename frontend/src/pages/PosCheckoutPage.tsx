@@ -738,7 +738,7 @@ export function PosCheckoutPage() {
                     disabled={activeSession.orderType === "sale" && out}
                     style={{ opacity: activeSession.orderType === "sale" && out ? 0.55 : 1 }}
                   >
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                       {safeImageUrl(p.photo_url) ? (
                         <img
                           src={safeImageUrl(p.photo_url)!}
@@ -754,7 +754,7 @@ export function PosCheckoutPage() {
                         {out ? "Out" : `${p.stock_qty} ${p.unit_type}`}
                       </span>
                     </div>
-                    <div>
+                    <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
                       <div style={{ fontWeight: 700, fontSize: 14 }}>{p.name}</div>
                       <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{p.category}</div>
                     </div>
@@ -772,7 +772,7 @@ export function PosCheckoutPage() {
         </section>
 
         <aside className="card" style={{ padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 16 }}>
               <ShoppingCart size={18} /> {activeSession.label} ({activeSession.orderType.toUpperCase()})
             </div>
@@ -805,6 +805,7 @@ export function PosCheckoutPage() {
                     key={line.product.id}
                     style={{
                       display: "grid",
+                      gridTemplateColumns: "minmax(0, 1fr)",
                       gap: 6,
                       padding: "8px 10px",
                       background: "var(--surface-subtle)",
@@ -812,7 +813,7 @@ export function PosCheckoutPage() {
                     }}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-                      <div style={{ fontWeight: 600, fontSize: 13, minWidth: 0 }}>{line.product.name}</div>
+                      <div style={{ fontWeight: 600, fontSize: 13, minWidth: 0, overflowWrap: "anywhere" }}>{line.product.name}</div>
                       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                         <button className="btn btn-secondary" style={{ padding: "4px 7px" }} onClick={() => adjustQty(line.product.id, -1)}>
                           <Minus size={12} />
@@ -859,18 +860,20 @@ export function PosCheckoutPage() {
                       display: "flex",
                       justifyContent: "space-between",
                       alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 8,
                       padding: "8px 10px",
                       background: "var(--primary-soft)",
                       borderRadius: 10,
                       fontSize: 13,
                     }}
                   >
-                    <div>
+                    <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
                       <strong>{ci.name}</strong> (Custom) · {ci.qty} x {ci.unit_price.toFixed(2)}
                     </div>
                     <button
                       className="btn btn-secondary"
-                      style={{ padding: "4px 7px" }}
+                      style={{ padding: "4px 7px", flexShrink: 0 }}
                       onClick={() =>
                         updateActiveSession((s) => ({
                           ...s,
@@ -1005,7 +1008,7 @@ export function PosCheckoutPage() {
                 <input className="input" type="number" min="1" placeholder="Qty" value={customQty} onChange={(e) => setCustomQty(e.target.value)} required />
                 <input className="input" type="number" step="0.01" min="0" placeholder="Unit Price" value={customPrice} onChange={(e) => setCustomPrice(e.target.value)} required />
               </div>
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
                 <button type="button" className="btn btn-secondary" onClick={() => setShowCustomModal(false)}>
                   Cancel
                 </button>
@@ -1021,7 +1024,7 @@ export function PosCheckoutPage() {
       {activePayment && (
         <div className="modal-backdrop">
           <div className="modal-card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 16 }}>
                 {activePayment.payment.provider === "khalti_test" ? (
                   <>
@@ -1046,13 +1049,13 @@ export function PosCheckoutPage() {
             </div>
 
             {errorMsg && (
-              <div className="badge badge-danger" style={{ borderRadius: 10, padding: "8px 12px", marginBottom: 10 }}>
+              <div className="badge badge-danger" style={{ borderRadius: 10, padding: "8px 12px", marginBottom: 10, width: "100%", overflowWrap: "anywhere" }}>
                 {errorMsg}
               </div>
             )}
 
             <div style={{ textAlign: "center", padding: "10px 0 14px" }}>
-              <div style={{ fontSize: 13, color: "var(--text-muted)", marginBottom: 8 }}>
+              <div style={{ fontSize: 13, color: "var(--text-muted)", marginBottom: 8, overflowWrap: "anywhere" }}>
                 Bill #{activePayment.invoice.invoice_number} · {currency} {Number(activePayment.payment.amount).toFixed(2)}
               </div>
 
@@ -1062,15 +1065,15 @@ export function PosCheckoutPage() {
                   if (lp.checkout_url && safeHttpUrl(lp.checkout_url)) {
                     return (
                       <>
-                        <div style={{ display: "inline-block", padding: 14, background: "#fff", borderRadius: 12, border: "1px solid var(--border)" }}>
-                          <QRCodeSVG value={lp.checkout_url} size={170} />
+                        <div style={{ display: "inline-block", maxWidth: "100%", padding: 14, background: "#fff", borderRadius: 12, border: "1px solid var(--border)" }}>
+                          <QRCodeSVG value={lp.checkout_url} size={170} style={{ maxWidth: "100%", height: "auto", display: "block" }} />
                         </div>
                         <div style={{ marginTop: 10 }}>
                           <a
                             href={safeHttpUrl(lp.checkout_url)!}
                             target="_blank"
                             rel="noopener noreferrer"
-                            style={{ fontSize: 13, color: "var(--primary)", textDecoration: "underline" }}
+                            style={{ fontSize: 13, color: "var(--primary)", textDecoration: "underline", overflowWrap: "anywhere" }}
                           >
                             Open Khalti checkout (HTTPS)
                           </a>
@@ -1080,8 +1083,8 @@ export function PosCheckoutPage() {
                   }
                   if (lp.qr_payload) {
                     return (
-                      <div style={{ display: "inline-block", padding: 14, background: "#fff", borderRadius: 12, border: "1px solid var(--border)" }}>
-                        <QRCodeSVG value={lp.qr_payload} size={170} />
+                      <div style={{ display: "inline-block", maxWidth: "100%", padding: 14, background: "#fff", borderRadius: 12, border: "1px solid var(--border)" }}>
+                        <QRCodeSVG value={lp.qr_payload} size={170} style={{ maxWidth: "100%", height: "auto", display: "block" }} />
                       </div>
                     );
                   }
@@ -1103,7 +1106,7 @@ export function PosCheckoutPage() {
                         {label}
                       </span>
                       {pollDetail && (lp.status === "failed" || lp.status === "expired") && (
-                        <div style={{ marginTop: 6, fontSize: 12, color: "var(--danger, #dc2626)" }}>
+                        <div style={{ marginTop: 6, fontSize: 12, color: "var(--danger, #dc2626)", overflowWrap: "anywhere" }}>
                           {pollDetail}
                         </div>
                       )}
@@ -1119,7 +1122,7 @@ export function PosCheckoutPage() {
             </div>
 
             {activeKhaltiCheckoutUrl && activePayment.payment.provider === "khalti_test" ? (
-              <div style={{ display: "grid", gap: 8 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 8 }}>
                 {!isTerminalPaymentStatus((polledPayment ?? activePayment.payment).status) && (
                   <button
                     className="btn btn-primary"
@@ -1131,7 +1134,7 @@ export function PosCheckoutPage() {
                 )}
               </div>
             ) : (
-              <div style={{ display: "grid", gap: 8 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 8 }}>
                 <button
                   className="btn btn-primary"
                   disabled={verifyMutation.isPending || cancelPaymentMutation.isPending}
@@ -1185,7 +1188,7 @@ export function PosCheckoutPage() {
                 <span>{currency} {Number(paidReceipt.total).toFixed(2)}</span>
               </div>
             </div>
-            <div className="no-print" style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+            <div className="no-print" style={{ display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>
               <button className="btn btn-secondary" onClick={() => window.print()}>
                 <Printer size={14} /> Print Receipt
               </button>

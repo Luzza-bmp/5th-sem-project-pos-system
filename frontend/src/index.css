@@ -159,6 +159,8 @@ textarea {
 
 .table-wrap {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
 }
@@ -176,12 +178,18 @@ textarea {
   margin: 0 auto;
 }
 
+.page-content > * {
+  min-width: 0;
+}
+
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
   padding: 18px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .btn {
@@ -260,6 +268,12 @@ textarea {
   border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
+
+.table .badge {
+  white-space: nowrap;
 }
 
 .badge-success {
@@ -382,6 +396,7 @@ textarea {
   border-radius: 16px;
   max-width: 460px;
   width: 100%;
+  min-width: 0;
   max-height: calc(100vh - 32px);
   max-height: calc(100dvh - 32px);
   overflow-y: auto;
@@ -498,7 +513,7 @@ textarea {
 
 @media (max-width: 768px) {
   .grid-2 {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .topbar {
     position: relative;
@@ -522,6 +537,9 @@ textarea {
   }
   .page-content {
     padding: 14px;
+  }
+  .modal-backdrop {
+    padding: 12px;
   }
   .modal-card {
     padding: 18px;

@@ -202,7 +202,7 @@ export function AccountingPage() {
   };
 
   return (
-    <div style={{ display: "grid", gap: 16 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16 }}>
       <div>
         <h2 style={{ margin: 0 }}>Cash & Accounting</h2>
         <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
@@ -228,9 +228,9 @@ export function AccountingPage() {
       {error && <div className="badge badge-danger">{error}</div>}
 
       {tab === "entries" && (
-        <div style={{ display: "grid", gap: 16 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16 }}>
           {canWriteAccounting && (
-            <form className="card" style={{ padding: 16, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }} onSubmit={handleAddEntry}>
+            <form className="card" style={{ padding: 16, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(150px, 100%), 1fr))", gap: 10 }} onSubmit={handleAddEntry}>
               <select
                 className="select"
                 value={entryType}
@@ -268,8 +268,9 @@ export function AccountingPage() {
             </form>
           )}
 
-          <div className="card" style={{ padding: 0, overflowX: "auto" }}>
-            <table className="table">
+          <div className="card" style={{ padding: 0 }}>
+            <div className="table-wrap">
+              <table className="table">
               <thead>
                 <tr>
                   <th>Type</th>
@@ -308,21 +309,22 @@ export function AccountingPage() {
                   ))
                 )}
               </tbody>
-            </table>
+              </table>
+            </div>
           </div>
         </div>
       )}
 
       {tab === "accounts" && (
-        <div style={{ display: "grid", gap: 16 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16 }}>
           {canWriteAccounting && (
             <form className="card" style={{ padding: 16, display: "flex", gap: 10, flexWrap: "wrap" }} onSubmit={handleAddAccount}>
-              <input className="input" style={{ flex: "1 1 200px" }} placeholder="Account Name (e.g., Petty Cash)" value={newAccName} onChange={(e) => setNewAccName(e.target.value)} required />
-              <select className="select" style={{ width: 130 }} value={newAccType} onChange={(e) => setNewAccType(e.target.value as "cash" | "bank")}>
+              <input className="input" style={{ flex: "1 1 200px", minWidth: 0 }} placeholder="Account Name (e.g., Petty Cash)" value={newAccName} onChange={(e) => setNewAccName(e.target.value)} required />
+              <select className="select" style={{ flex: "1 1 120px", minWidth: 0, maxWidth: "100%" }} value={newAccType} onChange={(e) => setNewAccType(e.target.value as "cash" | "bank")}>
                 <option value="cash">Cash</option>
                 <option value="bank">Bank</option>
               </select>
-              <input className="input" style={{ width: 140 }} type="number" step="0.01" placeholder="Opening Balance" value={newAccBalance} onChange={(e) => setNewAccBalance(e.target.value)} />
+              <input className="input" style={{ flex: "1 1 130px", minWidth: 0, maxWidth: "100%" }} type="number" step="0.01" placeholder="Opening Balance" value={newAccBalance} onChange={(e) => setNewAccBalance(e.target.value)} />
               <button className="btn btn-primary" type="submit" disabled={isSubmittingAccount}>
                 <Wallet size={15} /> {isSubmittingAccount ? "Adding..." : "Add Account"}
               </button>
@@ -337,7 +339,7 @@ export function AccountingPage() {
               No cash accounts yet.
             </div>
           ) : (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(220px, 100%), 1fr))", gap: 14 }}>
               {accounts.map((a) => (
                 <div key={a.id} className="card" style={{ padding: 18 }}>
                   <div style={{ fontSize: 12, color: "var(--text-muted)", textTransform: "uppercase" }}>{a.account_type}</div>
@@ -353,11 +355,11 @@ export function AccountingPage() {
       )}
 
       {tab === "categories" && (
-        <div style={{ display: "grid", gap: 16 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16 }}>
           {canWriteAccounting && (
             <form className="card" style={{ padding: 16, display: "flex", gap: 10, flexWrap: "wrap" }} onSubmit={handleAddCategory}>
-              <input className="input" style={{ flex: "1 1 220px" }} placeholder="Category Name" value={newCatName} onChange={(e) => setNewCatName(e.target.value)} required />
-              <select className="select" style={{ width: 140 }} value={newCatKind} onChange={(e) => setNewCatKind(e.target.value as "income" | "expense")}>
+              <input className="input" style={{ flex: "1 1 200px", minWidth: 0 }} placeholder="Category Name" value={newCatName} onChange={(e) => setNewCatName(e.target.value)} required />
+              <select className="select" style={{ flex: "1 1 130px", minWidth: 0, maxWidth: "100%" }} value={newCatKind} onChange={(e) => setNewCatKind(e.target.value as "income" | "expense")}>
                 <option value="expense">Expense</option>
                 <option value="income">Income</option>
               </select>
@@ -411,7 +413,7 @@ export function AccountingPage() {
             Loading financial statement...
           </div>
         ) : !statement ? (
-          <div className="card" style={{ padding: 24, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+          <div className="card" style={{ padding: 24, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
             <div style={{ color: "var(--text-muted)", fontSize: 14 }}>
               Unable to load financial statement.
             </div>

@@ -277,7 +277,7 @@ export function StaffSettingsPage() {
   });
 
   return (
-    <div style={{ display: "grid", gap: 20 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 20 }}>
       {errorMsg && (
         <div className="badge badge-danger" style={{ padding: "10px 14px", borderRadius: 10 }}>
           {errorMsg}
@@ -437,8 +437,8 @@ export function StaffSettingsPage() {
           </form>
 
           {createdToken && (
-            <div style={{ marginTop: 12, padding: 12, background: "var(--primary-soft)", borderRadius: 10, fontSize: 13 }}>
-              <strong>Invite Token (share with staff):</strong> <code>{createdToken}</code>
+            <div style={{ marginTop: 12, padding: 12, background: "var(--primary-soft)", borderRadius: 10, fontSize: 13, overflowWrap: "anywhere" }}>
+              <strong>Invite Token (share with staff):</strong> <code style={{ wordBreak: "break-all" }}>{createdToken}</code>
             </div>
           )}
         </section>
@@ -449,9 +449,10 @@ export function StaffSettingsPage() {
           <h3 style={{ marginTop: 0, display: "flex", alignItems: "center", gap: 8 }}>
             <StoreIcon size={17} /> Create Another Store Workspace
           </h3>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <input
               className="input"
+              style={{ flex: "1 1 180px", minWidth: 0 }}
               placeholder="New store name..."
               value={newStoreName}
               onChange={(e) => setNewStoreName(e.target.value)}
@@ -468,9 +469,10 @@ export function StaffSettingsPage() {
 
         <section className="card" style={{ padding: 20 }}>
           <h3 style={{ marginTop: 0 }}>Join Store via Invite Token</h3>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <input
               className="input"
+              style={{ flex: "1 1 180px", minWidth: 0 }}
               placeholder="Paste invite token..."
               value={acceptToken}
               onChange={(e) => setAcceptToken(e.target.value)}
@@ -530,7 +532,7 @@ export function StaffSettingsPage() {
                     </div>
                   )}
                 </div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 8 }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(120px, 100%), 1fr))", gap: 8 }}>
                   <input
                     className="input"
                     type="number"
@@ -674,7 +676,7 @@ export function StaffSettingsPage() {
                   </div>
                 )}
 
-                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 8 }}>
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
                   <button
                     type="button"
                     className="btn btn-secondary"
@@ -706,7 +708,7 @@ export function StaffSettingsPage() {
               access to this store. Their historical sales, audit logs, and salary records will remain intact, and you
               can re-enable them later.
             </p>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -736,7 +738,7 @@ export function StaffSettingsPage() {
               Are you sure you want to permanently remove <strong>{confirmRemoveMember.full_name}</strong> (
               {confirmRemoveMember.email}) from this store? They will need a new invite to rejoin.
             </p>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
               <button
                 type="button"
                 className="btn btn-secondary"

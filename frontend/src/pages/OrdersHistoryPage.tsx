@@ -259,7 +259,7 @@ export function OrdersHistoryPage() {
   };
 
   return (
-    <div style={{ display: "grid", gap: 18 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 18 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
         <div>
           <h2 style={{ margin: 0 }}>Order History & Returns</h2>
@@ -267,21 +267,21 @@ export function OrdersHistoryPage() {
             Inspect sales & purchase orders, edit details, void orders, or process product returns.
           </div>
         </div>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", maxWidth: "100%" }}>
           <input
             className="input"
-            style={{ width: "auto", minWidth: 180, flex: "1 1 180px" }}
+            style={{ width: "auto", minWidth: 0, maxWidth: "100%", flex: "1 1 180px" }}
             placeholder="Search bill # or customer..."
             aria-label="Search orders"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
-          <select className="select" style={{ width: "auto" }} value={filterType} onChange={(e) => setFilterType(e.target.value)}>
+          <select className="select" style={{ width: "auto", maxWidth: "100%" }} value={filterType} onChange={(e) => setFilterType(e.target.value)}>
             <option value="all">All Types</option>
             <option value="sale">Sales</option>
             <option value="purchase">Purchases</option>
           </select>
-          <select className="select" style={{ width: "auto" }} aria-label="Filter by status" value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
+          <select className="select" style={{ width: "auto", maxWidth: "100%" }} aria-label="Filter by status" value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
             <option value="all">All Statuses</option>
             <option value="paid">Paid</option>
             <option value="pending_payment">Pending Payment</option>
@@ -294,8 +294,9 @@ export function OrdersHistoryPage() {
 
       {error && <div className="badge badge-danger">{error}</div>}
 
-      <div className="card" style={{ padding: 0, overflowX: "auto" }}>
-        <table className="table">
+      <div className="card" style={{ padding: 0 }}>
+        <div className="table-wrap">
+          <table className="table">
           <thead>
             <tr>
               <th>Bill #</th>
@@ -410,7 +411,8 @@ export function OrdersHistoryPage() {
               ))
             )}
           </tbody>
-        </table>
+          </table>
+        </div>
       </div>
 
       {hasMore && (
@@ -438,7 +440,7 @@ export function OrdersHistoryPage() {
             <p style={{ fontSize: 13, color: "var(--text-muted)" }}>
               Voiding this order will cancel it and restore catalog stock quantities if it was already paid.
             </p>
-            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -510,7 +512,7 @@ export function OrdersHistoryPage() {
                   onChange={(e) => setEditNotes(e.target.value)}
                 />
               </label>
-              <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>
                 <button
                   type="button"
                   className="btn btn-secondary"
@@ -551,7 +553,7 @@ export function OrdersHistoryPage() {
               onChange={(e) => setReturnReason(e.target.value)}
               style={{ marginBottom: 12 }}
             />
-            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -625,7 +627,7 @@ export function OrdersHistoryPage() {
                 </span>
               </div>
             </div>
-            <div className="no-print" style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 16 }}>
+            <div className="no-print" style={{ display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap", marginTop: 16 }}>
               <button className="btn btn-secondary" onClick={() => window.print()}>
                 <Printer size={14} /> Print
               </button>

@@ -454,7 +454,7 @@ export function InventoryPage() {
   const downloadableProducts = products.filter((p) => p.is_downloadable && p.is_active);
 
   return (
-    <div style={{ display: "grid", gap: 18 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 18 }}>
       <div>
         <h2 style={{ margin: 0 }}>Products, Variants & Catalog</h2>
         <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
@@ -534,7 +534,7 @@ export function InventoryPage() {
               <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
                 <PackagePlus size={17} /> Add Product with Variants, Photo & MRP
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(150px, 100%), 1fr))", gap: 10 }}>
                 <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
                   Product Name
                   <input className="input" placeholder="Product Name" value={name} onChange={(e) => setName(e.target.value)} required />
@@ -573,11 +573,11 @@ export function InventoryPage() {
                 </label>
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(220px, 100%), 1fr))", gap: 10 }}>
                 <input className="input" placeholder="Variants (comma-separated, e.g. Small, Medium, Large)" value={variantsText} onChange={(e) => setVariantsText(e.target.value)} />
                 <input className="input" placeholder="Metadata JSON or notes (e.g. Brand: CG)" value={metadataText} onChange={(e) => setMetadataText(e.target.value)} />
-                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                  <input className="input" placeholder="Photo URL" value={photoUrl} onChange={(e) => setPhotoUrl(e.target.value)} />
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", minWidth: 0 }}>
+                  <input className="input" style={{ flex: "1 1 160px", minWidth: 0 }} placeholder="Photo URL" value={photoUrl} onChange={(e) => setPhotoUrl(e.target.value)} />
                   <label className="btn btn-secondary" style={{ cursor: "pointer", whiteSpace: "nowrap" }}>
                     <Upload size={14} /> Upload
                     <input
@@ -596,7 +596,7 @@ export function InventoryPage() {
                   Downloadable Digital Product
                 </label>
                 {isDownloadable && (
-                  <input className="input" style={{ maxWidth: 320 }} placeholder="Download URL (https://...)" value={downloadUrl} onChange={(e) => setDownloadUrl(e.target.value)} />
+                  <input className="input" style={{ flex: "1 1 220px", maxWidth: "100%", minWidth: 0 }} placeholder="Download URL (https://...)" value={downloadUrl} onChange={(e) => setDownloadUrl(e.target.value)} />
                 )}
                 <button className="btn btn-primary" type="submit" disabled={createMutation.isPending} style={{ marginLeft: "auto" }}>
                   Save Product
@@ -606,7 +606,7 @@ export function InventoryPage() {
           )}
 
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-            <div style={{ position: "relative", flex: "1 1 260px", maxWidth: 360 }}>
+            <div style={{ position: "relative", flex: "1 1 260px", maxWidth: 360, width: "100%", minWidth: 0 }}>
               <Search size={15} style={{ position: "absolute", left: 11, top: 11, color: "var(--text-muted)" }} />
               <input
                 className="input"
@@ -646,8 +646,9 @@ export function InventoryPage() {
             </label>
           </div>
 
-          <div className="card" style={{ padding: 0, overflowX: "auto" }}>
-            <table className="table">
+          <div className="card" style={{ padding: 0 }}>
+            <div className="table-wrap">
+              <table className="table">
               <thead>
                 <tr>
                   <th>Product</th>
@@ -767,7 +768,8 @@ export function InventoryPage() {
                   ))
                 )}
               </tbody>
-            </table>
+              </table>
+            </div>
           </div>
         </>
       )}
@@ -791,8 +793,8 @@ export function InventoryPage() {
           ) : (
             <div style={{ display: "grid", gap: 10 }}>
               {downloadableProducts.map((p) => (
-                <div key={p.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: 12, border: "1px solid var(--border)", borderRadius: 10 }}>
-                  <div>
+                <div key={p.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, padding: 12, border: "1px solid var(--border)", borderRadius: 10 }}>
+                  <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
                     <div style={{ fontWeight: 700 }}>{p.name}</div>
                     <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
                       {p.category} · {activeStore?.currency_code} {Number(p.unit_price).toFixed(2)}
@@ -860,7 +862,7 @@ export function InventoryPage() {
 
             {editErrorMsg && <div className="badge badge-danger">{editErrorMsg}</div>}
 
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(150px, 100%), 1fr))", gap: 10 }}>
               <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
                 Product Name
                 <input className="input" value={editName} onChange={(e) => setEditName(e.target.value)} required />
@@ -923,7 +925,7 @@ export function InventoryPage() {
               </label>
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(220px, 100%), 1fr))", gap: 10 }}>
               <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
                 Variants (comma-separated)
                 <input className="input" value={editVariantsText} onChange={(e) => setEditVariantsText(e.target.value)} />
@@ -936,8 +938,8 @@ export function InventoryPage() {
 
             <div style={{ display: "grid", gap: 4, fontSize: 12 }}>
               Photo URL
-              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                <input className="input" value={editPhotoUrl} onChange={(e) => setEditPhotoUrl(e.target.value)} />
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", minWidth: 0 }}>
+                <input className="input" style={{ flex: "1 1 160px", minWidth: 0 }} value={editPhotoUrl} onChange={(e) => setEditPhotoUrl(e.target.value)} />
                 <label className="btn btn-secondary" style={{ cursor: "pointer", whiteSpace: "nowrap" }}>
                   <Upload size={14} /> Upload
                   <input
@@ -972,7 +974,7 @@ export function InventoryPage() {
               Current stock: {editingProduct.stock_qty} {editingProduct.unit_type} (use Stock Operations to adjust stock).
             </div>
 
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
               <button type="button" className="btn btn-secondary" onClick={closeEditModal}>
                 Cancel
               </button>
@@ -1013,7 +1015,7 @@ export function InventoryPage() {
                 Permanently delete <strong>{confirmAction.product.name}</strong>? This cannot be undone and is only allowed for products with no sales, stock movement, or restock history.
               </p>
             )}
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
               <button type="button" className="btn btn-secondary" onClick={() => setConfirmAction(null)}>
                 Cancel
               </button>

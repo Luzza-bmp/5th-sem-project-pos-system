@@ -82,7 +82,7 @@ export function DashboardPage() {
     analytics?.payment_breakdown.reduce((acc, item) => acc + item.amount, 0) ?? 0;
 
   return (
-    <div style={{ display: "grid", gap: 18 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 18 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
         <div>
           <h2 style={{ margin: 0 }}>Dashboard</h2>
@@ -120,7 +120,7 @@ export function DashboardPage() {
         </div>
       ) : (
         <>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(185px, 1fr))", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(185px, 100%), 1fr))", gap: 12 }}>
             <div className="card" style={{ padding: 16 }}>
               <div style={{ fontSize: 12, color: "var(--text-muted)" }}>Today&apos;s Sales</div>
               <div style={{ fontSize: 22, fontWeight: 800, color: "var(--primary)" }}>
@@ -182,11 +182,11 @@ export function DashboardPage() {
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(300px, 100%), 1fr))", gap: 16 }}>
             <div className="card" style={{ padding: 18 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14, gap: 8 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", marginBottom: 14, gap: 8 }}>
                 <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
                   <AlertTriangle size={17} /> Low Stock Alerts
                 </div>
-                <div style={{ display: "flex", gap: 6 }}>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                   {canWriteStock && (
                     <button className="btn btn-secondary" style={{ padding: "4px 10px", fontSize: 12 }} onClick={() => navigate("/stock")}>
                       Manage Stock
@@ -210,19 +210,20 @@ export function DashboardPage() {
                         display: "flex",
                         justifyContent: "space-between",
                         alignItems: "center",
+                        gap: 8,
                         padding: "8px 10px",
                         borderRadius: 8,
                         background: "var(--surface-subtle)",
                         fontSize: 13,
                       }}
                     >
-                      <div>
+                      <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
                         <div style={{ fontWeight: 600 }}>{item.name}</div>
                         <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
                           {item.stock_qty} left (min {item.low_stock_threshold})
                         </div>
                       </div>
-                      <span className={`badge ${item.stock_qty === 0 ? "badge-danger" : "badge-neutral"}`}>
+                      <span className={`badge ${item.stock_qty === 0 ? "badge-danger" : "badge-neutral"}`} style={{ flexShrink: 0 }}>
                         {item.stock_qty === 0 ? "Out of stock" : "Low"}
                       </span>
                     </div>
@@ -268,7 +269,7 @@ export function DashboardPage() {
             </div>
           </div>
 
-          <div className="card" style={{ padding: 0, overflowX: "auto" }}>
+          <div className="card" style={{ padding: 0 }}>
             <div
               style={{
                 padding: "14px 18px",
@@ -277,6 +278,8 @@ export function DashboardPage() {
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
+                flexWrap: "wrap",
+                gap: 8,
               }}
             >
               <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -289,34 +292,36 @@ export function DashboardPage() {
             {analytics.recent_orders.length === 0 ? (
               <div style={{ padding: 18, fontSize: 13, color: "var(--text-muted)" }}>No orders recorded today.</div>
             ) : (
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Bill #</th>
-                    <th>Type</th>
-                    <th>Customer</th>
-                    <th>Payment</th>
-                    <th>Status</th>
-                    <th>Total</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {analytics.recent_orders.slice(0, 8).map((o) => (
-                    <tr key={o.id}>
-                      <td style={{ fontWeight: 700 }}>{o.invoice_number}</td>
-                      <td>{o.order_type.toUpperCase()}</td>
-                      <td>{o.customer_name}</td>
-                      <td>{o.payment_method.toUpperCase()}</td>
-                      <td>
-                        <span className={`badge ${o.status === "paid" ? "badge-success" : "badge-neutral"}`}>{o.status}</span>
-                      </td>
-                      <td style={{ fontWeight: 700 }}>
-                        {currency} {o.total.toFixed(2)}
-                      </td>
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Bill #</th>
+                      <th>Type</th>
+                      <th>Customer</th>
+                      <th>Payment</th>
+                      <th>Status</th>
+                      <th>Total</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {analytics.recent_orders.slice(0, 8).map((o) => (
+                      <tr key={o.id}>
+                        <td style={{ fontWeight: 700, whiteSpace: "nowrap" }}>{o.invoice_number}</td>
+                        <td>{o.order_type.toUpperCase()}</td>
+                        <td>{o.customer_name}</td>
+                        <td>{o.payment_method.toUpperCase()}</td>
+                        <td>
+                          <span className={`badge ${o.status === "paid" ? "badge-success" : "badge-neutral"}`}>{o.status}</span>
+                        </td>
+                        <td style={{ fontWeight: 700, whiteSpace: "nowrap" }}>
+                          {currency} {o.total.toFixed(2)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </div>
         </>
