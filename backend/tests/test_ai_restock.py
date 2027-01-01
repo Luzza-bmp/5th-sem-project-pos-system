@@ -180,3 +180,9 @@ def test_groq_extraction_validation_closest_note_and_final_quantity_override(cli
 
     prods = client.get(f"/api/v1/stores/{store['id']}/products", headers=headers).json()
     assert next(p for p in prods if p["id"] == prod["id"])["stock_qty"] == 11
+
+
+def test_default_groq_model_uses_active_model():
+    from app.config import Settings
+
+    assert Settings.model_fields["groq_model"].default == "openai/gpt-oss-120b"

@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     refresh_token_expire_days: int = 7
 
     groq_api_key: str = ""
-    groq_model: str = "llama-3.3-70b-versatile"
+    groq_model: str = "openai/gpt-oss-120b"
 
     khalti_env: Literal["sandbox", "production"] = "sandbox"
     khalti_secret_key: str = ""
