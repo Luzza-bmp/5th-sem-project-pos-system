@@ -26,7 +26,7 @@ import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNaviga
 import { apiFetch, hasPermission, NotificationItem, NotificationPreferences } from "./api/client";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { playNotificationBeep } from "./utils/sound";
-import { safeHttpUrl } from "./utils/url";
+import { safeImageUrl } from "./utils/url";
 import { AuthPage } from "./pages/AuthPage";
 
 const AccountingPage = lazy(() => import("./pages/AccountingPage").then((m) => ({ default: m.AccountingPage })));
@@ -327,9 +327,9 @@ function AppShell() {
       <aside className={`sidebar ${mobileMenuOpen ? "open" : ""}`}>
         <div className="brand" style={{ justifyContent: "space-between" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            {safeHttpUrl(activeStore.store_photo_url) ? (
+            {safeImageUrl(activeStore.store_photo_url) ? (
               <img
-                src={safeHttpUrl(activeStore.store_photo_url)!}
+                src={safeImageUrl(activeStore.store_photo_url)!}
                 alt={activeStore.store_name}
                 style={{ width: 36, height: 36, borderRadius: 10, objectFit: "cover" }}
               />

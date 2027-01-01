@@ -1,6 +1,26 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsSecurityPage } from "./SettingsSecurityPage";
+
+function createTestQueryClient() {
+  return new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+}
+
+function renderWithQueryClient(ui: React.ReactElement, queryClient = createTestQueryClient()) {
+  const result = render(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>);
+  return {
+    ...result,
+    queryClient,
+    rerender: (nextUi: React.ReactElement) =>
+      result.rerender(<QueryClientProvider client={queryClient}>{nextUi}</QueryClientProvider>),
+  };
+}
 
 const mockApiFetch = vi.fn();
 const mockRefreshSession = vi.fn();
@@ -90,7 +110,7 @@ describe("SettingsSecurityPage store profile fields", () => {
   });
 
   it("populates address, store phone, business category, and tax rate from activeStore", () => {
-    render(<SettingsSecurityPage />);
+    renderWithQueryClient(<SettingsSecurityPage />);
 
     expect((screen.getByPlaceholderText("Business Category (e.g., Retail & Grocery)") as HTMLInputElement).value).toBe(
       "Retail & Grocery"
@@ -102,7 +122,7 @@ describe("SettingsSecurityPage store profile fields", () => {
   });
 
   it("submits updated store profile fields and normalizes empty optional values to null", async () => {
-    render(<SettingsSecurityPage />);
+    renderWithQueryClient(<SettingsSecurityPage />);
 
     fireEvent.change(screen.getByPlaceholderText("Business Category (e.g., Retail & Grocery)"), {
       target: { value: "Pharmacy" },
@@ -147,7 +167,7 @@ describe("SettingsSecurityPage store profile fields", () => {
   });
 
   it("shows validation error and skips PATCH when tax rate is out of range", async () => {
-    render(<SettingsSecurityPage />);
+    renderWithQueryClient(<SettingsSecurityPage />);
 
     fireEvent.change(screen.getByLabelText("Default Tax Rate (%)"), {
       target: { value: "120" },
@@ -161,7 +181,7 @@ describe("SettingsSecurityPage store profile fields", () => {
   });
 
   it("does not render Support & Issue Reporting or Support Email and never calls /support/tickets", () => {
-    render(<SettingsSecurityPage />);
+    renderWithQueryClient(<SettingsSecurityPage />);
 
     expect(screen.getByRole("heading", { name: "Settings & Security" })).toBeInTheDocument();
     expect(screen.queryByText(/Support & Issue Reporting/i)).not.toBeInTheDocument();
@@ -172,7 +192,7 @@ describe("SettingsSecurityPage store profile fields", () => {
   });
 
   it("syncs profile form fields when user updates after mount (BUG-26)", () => {
-    const { rerender } = render(<SettingsSecurityPage />);
+    const { rerender } = renderWithQueryClient(<SettingsSecurityPage />);
     expect((screen.getByPlaceholderText("Full Name") as HTMLInputElement).value).toBe("Store Owner");
     expect((screen.getByPlaceholderText("Phone Number") as HTMLInputElement).value).toBe("9800000000");
 
@@ -184,7 +204,7 @@ describe("SettingsSecurityPage store profile fields", () => {
   });
 
   it("submits current_password when saving PIN settings (BUG-09)", async () => {
-    render(<SettingsSecurityPage />);
+    renderWithQueryClient(<SettingsSecurityPage />);
 
     fireEvent.change(screen.getByLabelText("Current Password for PIN"), {
       target: { value: "StrongPass123" },
@@ -210,7 +230,7 @@ describe("SettingsSecurityPage store profile fields", () => {
   });
 
   it("blocks enabling Application Lock without a PIN and rejects non-4-to-6-digit PINs (M-13)", async () => {
-    render(<SettingsSecurityPage />);
+    renderWithQueryClient(<SettingsSecurityPage />);
 
     fireEvent.change(screen.getByLabelText("Current Password for PIN"), {
       target: { value: "StrongPass123" },
@@ -239,7 +259,7 @@ describe("SettingsSecurityPage store profile fields", () => {
       return Promise.resolve({});
     });
 
-    render(<SettingsSecurityPage />);
+    renderWithQueryClient(<SettingsSecurityPage />);
 
     fireEvent.change(screen.getByLabelText("Current Password for PIN"), {
       target: { value: "StrongPass123" },
@@ -263,7 +283,7 @@ describe("SettingsSecurityPage store profile fields", () => {
       return Promise.resolve({});
     });
 
-    render(<SettingsSecurityPage />);
+    renderWithQueryClient(<SettingsSecurityPage />);
 
     fireEvent.change(screen.getByLabelText("Current Password for PIN"), {
       target: { value: "StrongPass123" },
@@ -284,7 +304,7 @@ describe("SettingsSecurityPage store profile fields", () => {
     mockApiFetch.mockResolvedValue(undefined);
     mockLogout.mockResolvedValue(undefined);
 
-    const { unmount } = render(<SettingsSecurityPage />);
+    const { unmount } = renderWithQueryClient(<SettingsSecurityPage />);
 
     fireEvent.change(screen.getByPlaceholderText("Current Password"), {
       target: { value: "OldPass123" },
@@ -316,7 +336,7 @@ describe("SettingsSecurityPage store profile fields", () => {
 
     // Test Sign Out Now button and unmount guard
     mockLogout.mockClear();
-    const { unmount: unmount2 } = render(<SettingsSecurityPage />);
+    const { unmount: unmount2 } = renderWithQueryClient(<SettingsSecurityPage />);
     fireEvent.change(screen.getByPlaceholderText("Current Password"), {
       target: { value: "OldPass123" },
     });
@@ -340,7 +360,7 @@ describe("SettingsSecurityPage store profile fields", () => {
 
     // Unmounting while timer is still pending should still execute logout
     mockLogout.mockClear();
-    const { unmount: unmount3 } = render(<SettingsSecurityPage />);
+    const { unmount: unmount3 } = renderWithQueryClient(<SettingsSecurityPage />);
     fireEvent.change(screen.getByPlaceholderText("Current Password"), {
       target: { value: "OldPass123" },
     });
@@ -361,15 +381,16 @@ describe("SettingsSecurityPage store profile fields", () => {
 
   it("disables Store Settings inputs and theme pickers for non-owners without mutating theme", () => {
     mockActiveStore = { ...mockActiveStore, role: "manager", theme_color: "#D81B60" };
-    render(<SettingsSecurityPage />);
+    renderWithQueryClient(<SettingsSecurityPage />);
 
-    expect(screen.getByPlaceholderText("Store Name")).toBeDisabled();
-    expect(screen.getByPlaceholderText("Business Category (e.g., Retail & Grocery)")).toBeDisabled();
-    expect(screen.getByPlaceholderText("Store Address")).toBeDisabled();
-    expect(screen.getByPlaceholderText("Store Phone")).toBeDisabled();
+    expect(screen.getByLabelText("Store Name")).toBeDisabled();
+    expect(screen.getByLabelText("Business Category")).toBeDisabled();
+    expect(screen.getByLabelText("Store Address")).toBeDisabled();
+    expect(screen.getByLabelText("Store Phone")).toBeDisabled();
     expect(screen.getByLabelText("Default Tax Rate (%)")).toBeDisabled();
     expect(screen.getByLabelText("Tax Inclusive Pricing")).toBeDisabled();
-    expect(screen.getByPlaceholderText("Store Photo URL (https://...)")).toBeDisabled();
+    expect(screen.getByLabelText("Store Photo URL")).toBeDisabled();
+    expect(screen.getByLabelText("Currency")).toBeDisabled();
     expect(screen.getByLabelText("Custom theme color")).toBeDisabled();
 
     const bluePresetBtn = screen.getByLabelText("Select theme color #1E88E5");
@@ -396,7 +417,8 @@ describe("SettingsSecurityPage store profile fields", () => {
       return Promise.resolve({});
     });
 
-    const { rerender } = render(<SettingsSecurityPage />);
+    const { rerender, queryClient } = renderWithQueryClient(<SettingsSecurityPage />);
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
 
     fireEvent.click(screen.getByRole("button", { name: /Save Store Settings/i }));
     const savingStoreBtn = await screen.findByRole("button", { name: "Saving..." });
@@ -404,6 +426,8 @@ describe("SettingsSecurityPage store profile fields", () => {
     resolveStorePatch();
 
     expect(await screen.findByText("Store settings & color preferences saved.")).toBeInTheDocument();
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["summary", "store-1"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["analytics", "store-1"] });
 
     // Same-store refreshSession update must preserve the banner
     mockActiveStore = { ...mockActiveStore };
@@ -421,5 +445,32 @@ describe("SettingsSecurityPage store profile fields", () => {
     mockActiveStore = { ...mockActiveStore, store_id: "store-2", store_name: "Second Store" };
     rerender(<SettingsSecurityPage />);
     expect(screen.queryByText("Profile updated.")).not.toBeInTheDocument();
+  });
+
+  it("allows safe raster data:image/* store photo URLs, blocks SVG/XSS, and enforces Store Name bounds", async () => {
+    mockApiFetch.mockResolvedValue({});
+    renderWithQueryClient(<SettingsSecurityPage />);
+
+    const storeNameInput = screen.getByLabelText("Store Name") as HTMLInputElement;
+    expect(storeNameInput.minLength).toBe(2);
+    expect(storeNameInput.maxLength).toBe(150);
+
+    const photoInput = screen.getByLabelText("Store Photo URL") as HTMLInputElement;
+    fireEvent.change(photoInput, { target: { value: "data:image/svg+xml;base64,PHN2Zz4=" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Store Settings/i }));
+    expect(
+      await screen.findByText("Store Photo URL must be a valid http(s):// URL or raster data:image/* URL.")
+    ).toBeInTheDocument();
+    expect(mockApiFetch).not.toHaveBeenCalled();
+
+    const validDataUrl = "data:image/png;base64,iVBORw0KGgo=";
+    fireEvent.change(photoInput, { target: { value: validDataUrl } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Store Settings/i }));
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        "/stores/store-1",
+        expect.objectContaining({ method: "PATCH" })
+      );
+    });
   });
 });

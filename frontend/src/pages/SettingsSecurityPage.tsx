@@ -1,14 +1,16 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { KeyRound, Lock, Palette, Save, Store as StoreIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { apiFetch, setStoredToken, User } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { THEME_PRESETS, applyThemeColor } from "../utils/theme";
-import { safeHttpUrl } from "../utils/url";
+import { safeImageUrl } from "../utils/url";
 
 const COLOR_PRESETS = THEME_PRESETS.map((p) => p.value);
 
 export function SettingsSecurityPage() {
   const { user, activeStore, refreshSession, lockApp, logout } = useAuth();
+  const queryClient = useQueryClient();
   const [storeName, setStoreName] = useState(activeStore?.store_name || "");
   const [themeColor, setThemeColor] = useState(activeStore?.theme_color || "#D81B60");
   const [storePhotoUrl, setStorePhotoUrl] = useState(activeStore?.store_photo_url || "");
@@ -109,8 +111,8 @@ export function SettingsSecurityPage() {
       return;
     }
     const trimmedStorePhoto = storePhotoUrl.trim();
-    if (trimmedStorePhoto && !safeHttpUrl(trimmedStorePhoto)) {
-      setError("Store Photo URL must be a valid http:// or https:// URL.");
+    if (trimmedStorePhoto && !safeImageUrl(trimmedStorePhoto)) {
+      setError("Store Photo URL must be a valid http(s):// URL or raster data:image/* URL.");
       return;
     }
     const targetStoreId = activeStore.store_id;
@@ -130,6 +132,8 @@ export function SettingsSecurityPage() {
           is_tax_inclusive: isTaxInclusive,
         }),
       });
+      void queryClient.invalidateQueries({ queryKey: ["summary", targetStoreId] });
+      void queryClient.invalidateQueries({ queryKey: ["analytics", targetStoreId] });
       await refreshSession();
       if (activeStoreIdRef.current !== targetStoreId) return;
       setMessage("Store settings & color preferences saved.");
@@ -287,23 +291,83 @@ export function SettingsSecurityPage() {
           <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
             <StoreIcon size={17} /> Store Settings & Photo
           </div>
-          <input className="input" placeholder="Store Name" value={storeName} onChange={(e) => setStoreName(e.target.value)} disabled={storeSettingsDisabled} required />
-          <input className="input" placeholder="Business Category (e.g., Retail & Grocery)" maxLength={100} value={businessCategory} onChange={(e) => setBusinessCategory(e.target.value)} disabled={storeSettingsDisabled} />
-          <input className="input" placeholder="Store Address" maxLength={255} value={address} onChange={(e) => setAddress(e.target.value)} disabled={storeSettingsDisabled} />
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 8 }}>
-            <input className="input" placeholder="Store Phone" maxLength={30} value={storePhone} onChange={(e) => setStorePhone(e.target.value)} disabled={storeSettingsDisabled} />
+          <div style={{ display: "grid", gap: 4 }}>
+            <label htmlFor="store-settings-name" style={{ fontSize: 12, fontWeight: 600 }}>
+              Store Name
+            </label>
             <input
+              id="store-settings-name"
               className="input"
-              type="number"
-              min={0}
-              max={100}
-              step="0.01"
-              placeholder="Tax Rate (%)"
-              aria-label="Default Tax Rate (%)"
-              value={taxRate}
-              onChange={(e) => setTaxRate(e.target.value)}
+              placeholder="Store Name"
+              minLength={2}
+              maxLength={150}
+              value={storeName}
+              onChange={(e) => setStoreName(e.target.value)}
+              disabled={storeSettingsDisabled}
+              required
+            />
+          </div>
+          <div style={{ display: "grid", gap: 4 }}>
+            <label htmlFor="store-settings-category" style={{ fontSize: 12, fontWeight: 600 }}>
+              Business Category
+            </label>
+            <input
+              id="store-settings-category"
+              className="input"
+              placeholder="Business Category (e.g., Retail & Grocery)"
+              maxLength={100}
+              value={businessCategory}
+              onChange={(e) => setBusinessCategory(e.target.value)}
               disabled={storeSettingsDisabled}
             />
+          </div>
+          <div style={{ display: "grid", gap: 4 }}>
+            <label htmlFor="store-settings-address" style={{ fontSize: 12, fontWeight: 600 }}>
+              Store Address
+            </label>
+            <input
+              id="store-settings-address"
+              className="input"
+              placeholder="Store Address"
+              maxLength={255}
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              disabled={storeSettingsDisabled}
+            />
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 8 }}>
+            <div style={{ display: "grid", gap: 4 }}>
+              <label htmlFor="store-settings-phone" style={{ fontSize: 12, fontWeight: 600 }}>
+                Store Phone
+              </label>
+              <input
+                id="store-settings-phone"
+                className="input"
+                placeholder="Store Phone"
+                maxLength={30}
+                value={storePhone}
+                onChange={(e) => setStorePhone(e.target.value)}
+                disabled={storeSettingsDisabled}
+              />
+            </div>
+            <div style={{ display: "grid", gap: 4 }}>
+              <label htmlFor="store-settings-tax-rate" style={{ fontSize: 12, fontWeight: 600 }}>
+                Tax Rate (%)
+              </label>
+              <input
+                id="store-settings-tax-rate"
+                className="input"
+                type="number"
+                min={0}
+                max={100}
+                step="0.01"
+                placeholder="Tax Rate (%)"
+                aria-label="Default Tax Rate (%)"
+                value={taxRate}
+                onChange={(e) => setTaxRate(e.target.value)}
+                disabled={storeSettingsDisabled}
+              />
+            </div>
           </div>
           <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: storeSettingsDisabled ? "not-allowed" : "pointer" }}>
             <input
@@ -318,12 +382,35 @@ export function SettingsSecurityPage() {
           <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
             Default tax rate (%) is automatically applied to sales at POS checkout (can be overridden per cart).
           </div>
-          <input className="input" placeholder="Store Photo URL (https://...)" value={storePhotoUrl} onChange={(e) => setStorePhotoUrl(e.target.value)} disabled={storeSettingsDisabled} />
-          <select className="select" value={currencyCode} onChange={(e) => setCurrencyCode(e.target.value)} disabled={storeSettingsDisabled}>
-            <option value="NPR">NPR</option>
-            <option value="USD">USD</option>
-            <option value="INR">INR</option>
-          </select>
+          <div style={{ display: "grid", gap: 4 }}>
+            <label htmlFor="store-settings-photo-url" style={{ fontSize: 12, fontWeight: 600 }}>
+              Store Photo URL
+            </label>
+            <input
+              id="store-settings-photo-url"
+              className="input"
+              placeholder="Store Photo URL (https://... or data:image/...)"
+              value={storePhotoUrl}
+              onChange={(e) => setStorePhotoUrl(e.target.value)}
+              disabled={storeSettingsDisabled}
+            />
+          </div>
+          <div style={{ display: "grid", gap: 4 }}>
+            <label htmlFor="store-settings-currency" style={{ fontSize: 12, fontWeight: 600 }}>
+              Currency
+            </label>
+            <select
+              id="store-settings-currency"
+              className="select"
+              value={currencyCode}
+              onChange={(e) => setCurrencyCode(e.target.value)}
+              disabled={storeSettingsDisabled}
+            >
+              <option value="NPR">NPR</option>
+              <option value="USD">USD</option>
+              <option value="INR">INR</option>
+            </select>
+          </div>
 
           <div style={{ fontSize: 13, fontWeight: 600, display: "flex", alignItems: "center", gap: 6, marginTop: 4 }}>
             <Palette size={15} /> Color Preference
