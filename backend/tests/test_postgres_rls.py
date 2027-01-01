@@ -2912,3 +2912,204 @@ def test_members_update_via_invite_allows_clearing_custom_permissions_on_role_ch
                 ),
                 {"sid": store_a, "uid": staff_u},
             )
+
+
+def test_rls_invites_update_column_privileges_restricted(pg_conn):
+    """Meta-test: pasaley_app may only UPDATE accepted_at and revoked_at on public.invites."""
+    rows = pg_conn.execute(
+        text(
+            """
+            SELECT column_name
+            FROM information_schema.column_privileges
+            WHERE grantee = 'pasaley_app'
+              AND table_schema = 'public'
+              AND table_name = 'invites'
+              AND privilege_type = 'UPDATE'
+            """
+        )
+    ).scalars().all()
+    assert set(rows) == {"accepted_at", "revoked_at"}
+
+
+def test_rls_invites_update_privilege_escalation_blocked(pg_conn):
+    """Adversarial test: invitees and owners cannot tamper with invite columns or lifecycle states."""
+    from app.security import hash_token
+
+    owner_a, store_a, _, _ = _provision_tenant(pg_conn, "inv-hard-a")
+    _owner_b, store_b, _, _ = _provision_tenant(pg_conn, "inv-hard-b")
+    invitee_id, _, _, invitee_email = _provision_tenant(pg_conn, "inv-hard-target")
+
+    # 1. Owner A creates a pending cashier invite
+    _set_rls_user(pg_conn, owner_a)
+    invite_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.invites (id, store_id, email, role, token_hash, created_by_user_id, expires_at)
+            VALUES (:id, :sid, :email, 'cashier', :th, :cb, now() + interval '1 day')
+            """
+        ),
+        {
+            "id": invite_id,
+            "sid": store_a,
+            "email": invitee_email,
+            "th": hash_token(uuid.uuid4().hex),
+            "cb": owner_a,
+        },
+    )
+
+    # 2. Invitee cannot mutate role, store_id, expires_at, email, token_hash, or set revoked_at
+    _set_rls_user(pg_conn, invitee_id)
+    for sql, params in (
+        ("UPDATE public.invites SET role = 'owner' WHERE id = :iid", {"iid": invite_id}),
+        ("UPDATE public.invites SET store_id = :sb WHERE id = :iid", {"iid": invite_id, "sb": store_b}),
+        (
+            "UPDATE public.invites SET expires_at = now() + interval '10 days' WHERE id = :iid",
+            {"iid": invite_id},
+        ),
+        ("UPDATE public.invites SET email = 'other@example.com' WHERE id = :iid", {"iid": invite_id}),
+        ("UPDATE public.invites SET token_hash = 'tampered' WHERE id = :iid", {"iid": invite_id}),
+        ("UPDATE public.invites SET revoked_at = now() WHERE id = :iid", {"iid": invite_id}),
+    ):
+        with pytest.raises(ProgrammingError):
+            with pg_conn.begin_nested():
+                pg_conn.execute(text(sql), params)
+
+    # Cross-tenant owner takeover exploit chain must fail
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text(
+                    """
+                    INSERT INTO public.members (id, user_id, store_id, role, status)
+                    VALUES (:id, :uid, :sb, 'owner', 'active')
+                    """
+                ),
+                {"id": uuid.uuid4(), "uid": invitee_id, "sb": store_b},
+            )
+
+    # 3. Legitimate invitee accept succeeds, and un-accepting afterward is blocked
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.members (id, user_id, store_id, role, status)
+            VALUES (:id, :uid, :sid, 'cashier', 'active')
+            """
+        ),
+        {"id": uuid.uuid4(), "uid": invitee_id, "sid": store_a},
+    )
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.invites SET accepted_at = now() WHERE id = :iid"),
+            {"iid": invite_id},
+        ).rowcount
+        == 1
+    )
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.invites SET accepted_at = NULL WHERE id = :iid"),
+            {"iid": invite_id},
+        ).rowcount
+        == 0
+    )
+
+    # 4. Owner revokes a second invite; neither owner nor invitee can un-revoke or accept it
+    _set_rls_user(pg_conn, owner_a)
+    revoked_invite_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.invites (id, store_id, email, role, token_hash, created_by_user_id, expires_at)
+            VALUES (:id, :sid, :email, 'manager', :th, :cb, now() + interval '1 day')
+            """
+        ),
+        {
+            "id": revoked_invite_id,
+            "sid": store_a,
+            "email": invitee_email,
+            "th": hash_token(uuid.uuid4().hex),
+            "cb": owner_a,
+        },
+    )
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.invites SET revoked_at = now() WHERE id = :iid"),
+            {"iid": revoked_invite_id},
+        ).rowcount
+        == 1
+    )
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.invites SET revoked_at = NULL WHERE id = :iid"),
+            {"iid": revoked_invite_id},
+        ).rowcount
+        == 0
+    )
+
+    _set_rls_user(pg_conn, invitee_id)
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.invites SET accepted_at = now() WHERE id = :iid"),
+            {"iid": revoked_invite_id},
+        ).rowcount
+        == 0
+    )
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.invites SET revoked_at = NULL, accepted_at = now() WHERE id = :iid"),
+            {"iid": revoked_invite_id},
+        ).rowcount
+        == 0
+    )
+
+    # 5. Expired invite cannot be accepted by invitee
+    _set_rls_user(pg_conn, owner_a)
+    expired_invite_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.invites (id, store_id, email, role, token_hash, created_by_user_id, expires_at)
+            VALUES (:id, :sid, :email, 'manager', :th, :cb, now() - interval '1 hour')
+            """
+        ),
+        {
+            "id": expired_invite_id,
+            "sid": store_a,
+            "email": invitee_email,
+            "th": hash_token(uuid.uuid4().hex),
+            "cb": owner_a,
+        },
+    )
+    _set_rls_user(pg_conn, invitee_id)
+    assert (
+        pg_conn.execute(
+            text("UPDATE public.invites SET accepted_at = now() WHERE id = :iid"),
+            {"iid": expired_invite_id},
+        ).rowcount
+        == 0
+    )
+
+    # 6. Owner cannot forge acceptance on a pending invite addressed to another user
+    _set_rls_user(pg_conn, owner_a)
+    pending_invite_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.invites (id, store_id, email, role, token_hash, created_by_user_id, expires_at)
+            VALUES (:id, :sid, :email, 'manager', :th, :cb, now() + interval '1 day')
+            """
+        ),
+        {
+            "id": pending_invite_id,
+            "sid": store_a,
+            "email": invitee_email,
+            "th": hash_token(uuid.uuid4().hex),
+            "cb": owner_a,
+        },
+    )
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text("UPDATE public.invites SET accepted_at = now() WHERE id = :iid"),
+                {"iid": pending_invite_id},
+            )
