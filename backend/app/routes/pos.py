@@ -92,6 +92,7 @@ def finalize_pos_invoice(
         store_id=ctx.store.id,
         invoice_id=invoice_id,
         actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
     )
 
 
@@ -108,6 +109,7 @@ def edit_pos_invoice(
         invoice_id=invoice_id,
         payload=payload,
         actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
     )
 
 
@@ -122,6 +124,7 @@ def cancel_pos_draft_invoice(
         store_id=ctx.store.id,
         invoice_id=invoice_id,
         actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
     )
 
 
@@ -136,6 +139,7 @@ def void_pos_invoice(
         store_id=ctx.store.id,
         invoice_id=invoice_id,
         actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
         target_status="cancelled",
         reason="Order voided",
     )
@@ -153,6 +157,7 @@ def return_pos_invoice(
         store_id=ctx.store.id,
         invoice_id=invoice_id,
         actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
         target_status="refunded",
         reason=payload.reason,
     )

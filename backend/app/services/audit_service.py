@@ -3,6 +3,24 @@ from sqlalchemy.orm import Session
 
 from app.models.member import Member
 from app.models.operations import AuditEvent, NotificationItem, NotificationPreference
+from app.models.user import User
+
+
+def resolve_actor_name(
+    db: Session,
+    actor_user_id: uuid.UUID | None,
+    actor_name: str | None = None,
+) -> str:
+    """Resolve a human-readable actor name from explicit input or the Users table."""
+    if isinstance(actor_name, str) and actor_name.strip():
+        return actor_name.strip()
+    if actor_user_id is not None:
+        user = db.get(User, actor_user_id)
+        if user is not None:
+            resolved = (user.full_name or user.email or "").strip()
+            if resolved:
+                return resolved
+    return "System"
 
 
 def log_audit(

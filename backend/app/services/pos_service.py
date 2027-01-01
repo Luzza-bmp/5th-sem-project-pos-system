@@ -19,7 +19,7 @@ from app.models.product import Product
 from app.models.stock_movement import StockMovement
 from app.models.store import Store
 from app.schemas.pos import InvoiceCreateRequest, InvoiceUpdateRequest
-from app.services.audit_service import create_notification, log_audit
+from app.services.audit_service import create_notification, log_audit, resolve_actor_name
 from app.services.reporting_service import normalize_payment_method
 
 MAX_NUMERIC_12_2 = Decimal("9999999999.99")
@@ -357,6 +357,7 @@ def finalize_invoice(
     store_id: uuid.UUID,
     invoice_id: uuid.UUID,
     actor_user_id: uuid.UUID,
+    actor_name: str | None = None,
     commit: bool = True,
 ) -> Invoice:
     # Lock the invoice row without joinedload so PostgreSQL FOR UPDATE never fails on outer joins.
@@ -554,7 +555,7 @@ def finalize_invoice(
             db,
             store_id=store_id,
             actor_user_id=actor_user_id,
-            actor_name="POS Cashier",
+            actor_name=resolve_actor_name(db, actor_user_id, actor_name),
             action=f"invoice.finalize.{invoice.order_type}",
             entity_type="invoice",
             entity_id=str(invoice.id),
@@ -585,6 +586,7 @@ def update_invoice(
     invoice_id: uuid.UUID,
     payload: InvoiceUpdateRequest,
     actor_user_id: uuid.UUID,
+    actor_name: str | None = None,
 ) -> Invoice:
     invoice = (
         db.query(Invoice)
@@ -637,7 +639,7 @@ def update_invoice(
         db,
         store_id=store_id,
         actor_user_id=actor_user_id,
-        actor_name="Staff",
+        actor_name=resolve_actor_name(db, actor_user_id, actor_name),
         action="invoice.edit",
         entity_type="invoice",
         entity_id=str(invoice.id),
@@ -653,6 +655,7 @@ def void_or_return_invoice(
     store_id: uuid.UUID,
     invoice_id: uuid.UUID,
     actor_user_id: uuid.UUID,
+    actor_name: str | None = None,
     target_status: str,
     reason: str | None = None,
 ) -> Invoice:
@@ -795,7 +798,7 @@ def void_or_return_invoice(
             db,
             store_id=store_id,
             actor_user_id=actor_user_id,
-            actor_name="Staff",
+            actor_name=resolve_actor_name(db, actor_user_id, actor_name),
             action=f"invoice.{target_status}",
             entity_type="invoice",
             entity_id=str(invoice.id),
@@ -821,6 +824,7 @@ def cancel_draft_invoice(
     store_id: uuid.UUID,
     invoice_id: uuid.UUID,
     actor_user_id: uuid.UUID,
+    actor_name: str | None = None,
 ) -> Invoice:
     """Cancel an unpaid draft/pending invoice created by the same cashier during checkout."""
     # Lock the invoice row before checking status/payments to serialize against concurrent verify_payment.
@@ -865,7 +869,7 @@ def cancel_draft_invoice(
             db,
             store_id=store_id,
             actor_user_id=actor_user_id,
-            actor_name="POS Cashier",
+            actor_name=resolve_actor_name(db, actor_user_id, actor_name),
             action="invoice.cancelled",
             entity_type="invoice",
             entity_id=str(invoice.id),

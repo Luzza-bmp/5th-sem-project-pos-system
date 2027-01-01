@@ -507,6 +507,7 @@ def verify_payment(
     *,
     store_id: uuid.UUID,
     actor_user_id: uuid.UUID,
+    actor_name: str | None = None,
     payload: PaymentVerifyRequest,
 ) -> tuple[Payment, Invoice]:
     payment = (
@@ -681,6 +682,7 @@ def verify_payment(
         store_id=store_id,
         invoice_id=payment.invoice_id,
         actor_user_id=actor_user_id,
+        actor_name=actor_name,
         commit=False,
     )
     db.commit()
@@ -694,6 +696,7 @@ def check_payment_status(
     *,
     store_id: uuid.UUID,
     actor_user_id: uuid.UUID,
+    actor_name: str | None = None,
     payment_id: uuid.UUID,
 ) -> tuple[str, Payment, Invoice | None, str | None]:
     """
@@ -737,6 +740,7 @@ def check_payment_status(
             db,
             store_id=store_id,
             actor_user_id=actor_user_id,
+            actor_name=actor_name,
             payload=PaymentVerifyRequest(
                 provider_ref=payment.provider_ref,
                 paid_amount=payment.amount,

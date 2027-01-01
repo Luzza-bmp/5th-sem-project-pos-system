@@ -47,6 +47,7 @@ def verify_store_payment(
         db,
         store_id=ctx.store.id,
         actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
         payload=payload,
     )
     return PaymentVerifyResponse(
@@ -66,6 +67,7 @@ def check_store_payment_status(
         db,
         store_id=ctx.store.id,
         actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
         payment_id=payment_id,
     )
     return PaymentCheckResponse(

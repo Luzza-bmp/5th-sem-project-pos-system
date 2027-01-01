@@ -596,3 +596,84 @@ def test_list_invoices_offset_pagination_and_patch_null_fields(client):
         headers=owner_headers,
     )
     assert null_discount.status_code == 400
+
+
+def test_pos_audit_logs_record_real_actor_names_and_no_hardcoded_placeholders(client, db_session):
+    """BUG-28: POS/order/payment audit logs record the real authenticated user, not placeholders."""
+    import ast
+    from pathlib import Path
+    from app.models.operations import AuditEvent
+
+    owner_headers, _, store_id, prod, _ = _setup_store_product_and_staff(client)
+
+    # 1. Create & finalize via payment verify
+    inv = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"items": [{"product_id": prod["id"], "qty": 1}]},
+        headers=owner_headers,
+    ).json()
+    _pay_and_verify(client, owner_headers, store_id, inv["id"], inv["total"])
+
+    # 2. Edit & return
+    assert (
+        client.patch(
+            f"/api/v1/stores/{store_id}/invoices/{inv['id']}",
+            json={"notes": "Updated note"},
+            headers=owner_headers,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{inv['id']}/return",
+            json={"reason": "Customer return"},
+            headers=owner_headers,
+        ).status_code
+        == 200
+    )
+
+    # 3. Draft & cancel-draft
+    draft = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"items": [{"product_id": prod["id"], "qty": 1}]},
+        headers=owner_headers,
+    ).json()
+    assert (
+        client.post(
+            f"/api/v1/stores/{store_id}/invoices/{draft['id']}/cancel-draft",
+            headers=owner_headers,
+        ).status_code
+        == 200
+    )
+
+    events = (
+        db_session.query(AuditEvent)
+        .filter(AuditEvent.store_id == uuid.UUID(store_id))
+        .all()
+    )
+    invoice_actions = {e.action: e.actor_name for e in events if e.entity_type == "invoice"}
+    assert invoice_actions["invoice.finalize.sale"] == "Owner"
+    assert invoice_actions["invoice.edit"] == "Owner"
+    assert invoice_actions["invoice.refunded"] == "Owner"
+    assert invoice_actions["invoice.cancelled"] == "Owner"
+
+    # Repo-wide AST meta-test: no log_audit() call in backend/app/ may pass hardcoded placeholder actors.
+    forbidden_actors = {"POS Cashier", "Staff", "Admin", "User"}
+    app_root = Path(__file__).resolve().parents[1] / "app"
+    for py_file in app_root.rglob("*.py"):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                func_name = (
+                    node.func.id
+                    if isinstance(node.func, ast.Name)
+                    else node.func.attr
+                    if isinstance(node.func, ast.Attribute)
+                    else None
+                )
+                if func_name == "log_audit":
+                    for kw in node.keywords:
+                        if kw.arg == "actor_name" and isinstance(kw.value, ast.Constant):
+                            assert kw.value.value not in forbidden_actors, (
+                                f"Hardcoded actor_name {kw.value.value!r} in {py_file}:{node.lineno}"
+                            )
