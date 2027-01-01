@@ -169,6 +169,19 @@ export interface StoreReportSummary {
   pending_restock_batches: number;
 }
 
+export interface StoreInvite {
+  id: string;
+  store_id: string;
+  email: string;
+  role: "manager" | "cashier" | "owner";
+  created_by_user_id?: string | null;
+  expires_at: string;
+  accepted_at?: string | null;
+  revoked_at?: string | null;
+  created_at: string;
+  status: "pending" | "accepted" | "revoked" | "expired";
+}
+
 export interface StoreMember {
   id: string;
   user_id: string;
