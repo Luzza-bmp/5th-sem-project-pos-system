@@ -26,6 +26,7 @@ from app.schemas.store import (
     InviteAcceptRequest,
     InviteCreateRequest,
     InviteCreateResponse,
+    InviteOut,
     MemberOut,
     MemberRoleUpdateRequest,
     StoreCreateRequest,
@@ -40,6 +41,30 @@ router = APIRouter(prefix="/stores", tags=["Stores & Staff"])
 
 def _ensure_utc(dt: datetime) -> datetime:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _invite_to_out(invite: Invite) -> InviteOut:
+    now = datetime.now(timezone.utc)
+    if invite.revoked_at is not None:
+        invite_status = "revoked"
+    elif invite.accepted_at is not None:
+        invite_status = "accepted"
+    elif now > _ensure_utc(invite.expires_at):
+        invite_status = "expired"
+    else:
+        invite_status = "pending"
+    return InviteOut(
+        id=invite.id,
+        store_id=invite.store_id,
+        email=invite.email,
+        role=invite.role,
+        created_by_user_id=invite.created_by_user_id,
+        expires_at=invite.expires_at,
+        accepted_at=invite.accepted_at,
+        revoked_at=invite.revoked_at,
+        created_at=invite.created_at,
+        status=invite_status,
+    )
 
 
 def _parse_custom_permissions(member: StockMember) -> list[str]:
@@ -272,17 +297,19 @@ def update_member_role(
                 detail="You cannot modify your own role or permissions",
             )
 
-    if member.user_id == ctx.user.id and not payload.is_active:
+    if member.user_id == ctx.user.id and payload.is_active is False:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You cannot deactivate your own account")
 
-    if member.role == "owner" and not payload.is_active:
+    effective_is_active = member.is_active if payload.is_active is None else payload.is_active
+    if (member.role == "owner" or payload.role == "owner") and not effective_is_active:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Owner accounts cannot be disabled")
 
     if member.role == "owner" and payload.role != "owner":
         _ensure_other_active_owner(db, ctx.store.id, member.id)
 
     member.role = payload.role
-    member.is_active = payload.is_active
+    if payload.is_active is not None:
+        member.is_active = payload.is_active
     if payload.role == "owner":
         member.custom_permissions_json = json.dumps([])
     elif payload.custom_permissions is not None:
@@ -362,6 +389,20 @@ def remove_member(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@router.get("/{store_id}/invites", response_model=list[InviteOut])
+def list_invites(
+    ctx: StoreContext = Depends(require_permission("staff:invite")),
+    db: Session = Depends(get_db),
+):
+    invites = (
+        db.query(Invite)
+        .filter(Invite.store_id == ctx.store.id)
+        .order_by(Invite.created_at.desc())
+        .all()
+    )
+    return [_invite_to_out(inv) for inv in invites]
+
+
 @router.post("/{store_id}/invites", response_model=InviteCreateResponse, status_code=status.HTTP_201_CREATED)
 def create_invite(
     payload: InviteCreateRequest,
@@ -378,6 +419,17 @@ def create_invite(
         expires_at=datetime.now(timezone.utc) + timedelta(hours=payload.expires_hours),
     )
     db.add(invite)
+    db.flush()
+    log_audit(
+        db,
+        store_id=ctx.store.id,
+        actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
+        action="invite.create",
+        entity_type="invite",
+        entity_id=str(invite.id),
+        summary=f"Created {invite.role} invitation for {invite.email}",
+    )
     db.commit()
     db.refresh(invite)
 
@@ -389,6 +441,47 @@ def create_invite(
         invite_token=raw_token,
         expires_at=invite.expires_at,
     )
+
+
+@router.post("/{store_id}/invites/{invite_id}/revoke", response_model=InviteOut)
+def revoke_invite(
+    invite_id: uuid.UUID,
+    ctx: StoreContext = Depends(require_permission("staff:invite")),
+    db: Session = Depends(get_db),
+):
+    invite = (
+        db.query(Invite)
+        .filter(Invite.id == invite_id, Invite.store_id == ctx.store.id)
+        .first()
+    )
+    if invite is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invitation not found")
+
+    if invite.accepted_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot revoke an already accepted invitation",
+        )
+    if invite.revoked_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Invitation has already been revoked",
+        )
+
+    invite.revoked_at = datetime.now(timezone.utc)
+    log_audit(
+        db,
+        store_id=ctx.store.id,
+        actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
+        action="invite.revoke",
+        entity_type="invite",
+        entity_id=str(invite.id),
+        summary=f"Revoked {invite.role} invitation for {invite.email}",
+    )
+    db.commit()
+    db.refresh(invite)
+    return _invite_to_out(invite)
 
 
 @router.post("/invites/accept", response_model=StoreMembershipSummary)
@@ -442,6 +535,17 @@ def accept_invite(
     try:
         db.flush()
         invite.accepted_at = datetime.now(timezone.utc)
+        # Flush membership before log_audit so PostgreSQL audit_events_insert_members RLS passes.
+        log_audit(
+            db,
+            store_id=invite.store_id,
+            actor_user_id=user.id,
+            actor_name=user.full_name or user.email,
+            action="invite.accept",
+            entity_type="invite",
+            entity_id=str(invite.id),
+            summary=f"{user.full_name or user.email} accepted {invite.role} invitation",
+        )
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -455,7 +559,11 @@ def accept_invite(
     db.refresh(member)
 
     store = db.get(Store, invite.store_id)
-    assert store is not None
+    if store is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Store not found for this invitation",
+        )
     return StoreMembershipSummary(
         store_id=store.id,
         store_name=store.name,

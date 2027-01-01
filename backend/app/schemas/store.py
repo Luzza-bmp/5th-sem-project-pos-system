@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, mo
 
 from app.dependencies import ALL_PERMISSIONS, OWNER_ONLY_PERMISSIONS
 from app.schemas.common import require_non_blank, require_non_blank_optional
-from app.security import validate_http_url
+from app.security import validate_photo_url
 
 NON_NULLABLE_STORE_UPDATE_FIELDS = (
     "name",
@@ -37,7 +37,7 @@ class StoreCreateRequest(BaseModel):
     @field_validator("store_photo_url")
     @classmethod
     def check_store_photo_url(cls, value: str | None) -> str | None:
-        return validate_http_url(value, "store_photo_url")
+        return validate_photo_url(value, "store_photo_url")
 
 
 class StoreUpdateRequest(BaseModel):
@@ -71,7 +71,7 @@ class StoreUpdateRequest(BaseModel):
     @field_validator("store_photo_url")
     @classmethod
     def check_store_photo_url(cls, value: str | None) -> str | None:
-        return validate_http_url(value, "store_photo_url")
+        return validate_photo_url(value, "store_photo_url")
 
 
 class StoreOut(BaseModel):
@@ -108,10 +108,21 @@ class MemberOut(BaseModel):
 
 class MemberRoleUpdateRequest(BaseModel):
     role: Literal["owner", "manager", "cashier"]
-    is_active: bool = True
+    is_active: bool | None = None
     custom_permissions: list[str] | None = None
     salary_amount: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     salary_cycle: Literal["monthly", "weekly", "daily"] | None = None
+
+    @model_validator(mode="after")
+    def reject_explicit_nulls(self) -> "MemberRoleUpdateRequest":
+        null_fields = [
+            field
+            for field in ("role", "is_active", "salary_amount", "salary_cycle")
+            if field in self.model_fields_set and getattr(self, field) is None
+        ]
+        if null_fields:
+            raise ValueError(f"Fields cannot be null: {', '.join(null_fields)}")
+        return self
 
     @field_validator("custom_permissions")
     @classmethod
@@ -143,6 +154,21 @@ class InviteCreateResponse(BaseModel):
     role: str
     invite_token: str
     expires_at: datetime
+
+
+class InviteOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    store_id: uuid.UUID
+    email: str
+    role: str
+    created_by_user_id: uuid.UUID | None = None
+    expires_at: datetime
+    accepted_at: datetime | None = None
+    revoked_at: datetime | None = None
+    created_at: datetime
+    status: Literal["pending", "accepted", "revoked", "expired"]
 
 
 class InviteAcceptRequest(BaseModel):
