@@ -87,7 +87,7 @@ export interface InvoiceItem {
 
 export type PaymentProvider = "khalti_test" | "cash";
 
-export type PaymentCheckStatus = "pending" | "verified" | "failed" | "expired";
+export type PaymentCheckStatus = "pending" | "verified" | "failed" | "expired" | "refunded";
 
 export interface PaymentCheckResponse {
   status: PaymentCheckStatus;
@@ -103,7 +103,7 @@ export interface Payment {
   provider: PaymentProvider | (string & {});
   provider_ref: string;
   amount: string;
-  status: "initiated" | "verified" | "failed" | "expired";
+  status: "initiated" | "verified" | "failed" | "expired" | "refunded";
   qr_payload: string | null;
   checkout_url: string | null;
   expires_at: string;

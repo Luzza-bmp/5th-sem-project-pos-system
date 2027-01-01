@@ -410,7 +410,7 @@ class PaymentVerifyRequest(BaseModel):
 
 
 class PaymentCheckResponse(BaseModel):
-    status: Literal["pending", "verified", "failed", "expired"]
+    status: Literal["pending", "verified", "failed", "expired", "refunded"]
     payment: PaymentOut
     invoice: InvoiceOut | None = None
     detail: str | None = None

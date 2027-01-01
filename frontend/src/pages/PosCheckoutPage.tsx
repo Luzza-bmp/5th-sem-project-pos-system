@@ -268,7 +268,8 @@ export function PosCheckoutPage() {
     }));
   };
 
-  const isTerminalPaymentStatus = (s: string) => s === "verified" || s === "failed" || s === "expired";
+  const isTerminalPaymentStatus = (s: string) =>
+    s === "verified" || s === "failed" || s === "expired" || s === "refunded";
 
   const [polledPayment, setPolledPayment] = useState<Payment | null>(null);
   const [pollDetail, setPollDetail] = useState<string | null>(null);

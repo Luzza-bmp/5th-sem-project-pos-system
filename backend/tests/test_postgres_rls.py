@@ -3290,3 +3290,50 @@ def test_rls_pos_finalize_and_void_syncs_cash_account_and_payment_method(pg_conn
         {"sid": store_id, "iid": sale_inv_id},
     )
     assert _get_balance() == 0.0
+
+    # 5. BUG-29: Cashier lacks orders:manage -> reverse_invoice_payments must deny (42501)
+    _set_rls_user(pg_conn, cashier_id)
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text("SELECT public.reverse_invoice_payments(:sid, :iid)"),
+                {"sid": store_id, "iid": sale_inv_id},
+            )
+
+    # Cross-tenant owner/manager cannot reverse payments on another store's invoice (42501)
+    other_owner_id, _, _, _ = _provision_tenant(pg_conn, "rls_other_pay_owner")
+    _set_rls_user(pg_conn, other_owner_id)
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text("SELECT public.reverse_invoice_payments(:sid, :iid)"),
+                {"sid": store_id, "iid": sale_inv_id},
+            )
+
+    # 6. BUG-29: Manager reverses payments on paid invoice -> verified becomes 'refunded' and initiated becomes 'failed'
+    _set_rls_user(pg_conn, cashier_id)
+    extra_init_pay_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.payments (id, store_id, invoice_id, provider_ref, amount, payment_method, status)
+            VALUES (:pid, :sid, :iid, :pref, 250.00, 'cash', 'initiated')
+            """
+        ),
+        {"pid": extra_init_pay_id, "sid": store_id, "iid": sale_inv_id, "pref": f"CASH-INIT-{uuid.uuid4().hex[:8]}"},
+    )
+    _set_rls_user(pg_conn, manager_id)
+    pg_conn.execute(
+        text("SELECT public.reverse_invoice_payments(:sid, :iid)"),
+        {"sid": store_id, "iid": sale_inv_id},
+    )
+    reversed_status = pg_conn.execute(
+        text("SELECT status FROM public.payments WHERE id = :pid"),
+        {"pid": sale_pay_id},
+    ).scalar_one()
+    init_reversed_status = pg_conn.execute(
+        text("SELECT status FROM public.payments WHERE id = :pid"),
+        {"pid": extra_init_pay_id},
+    ).scalar_one()
+    assert reversed_status == "refunded"
+    assert init_reversed_status == "failed"

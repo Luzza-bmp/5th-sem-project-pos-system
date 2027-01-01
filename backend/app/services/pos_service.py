@@ -728,6 +728,38 @@ def void_or_return_invoice(
                     reversal_delta = -invoice.total if invoice.order_type == "sale" else invoice.total
                     _adjust_cash_account_sqlite(db, store_id, reversal_delta)
 
+            if is_postgres:
+                try:
+                    db.execute(
+                        text("SELECT public.reverse_invoice_payments(:store_id, :invoice_id)"),
+                        {"store_id": store_id, "invoice_id": invoice.id},
+                    )
+                except DBAPIError as exc:
+                    sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+                    if sqlstate == "42501":
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Access denied for payment reversal",
+                        ) from exc
+                    if sqlstate == "P0002":
+                        raise HTTPException(
+                            status_code=status.HTTP_404_NOT_FOUND,
+                            detail="Invoice not found",
+                        ) from exc
+                    raise
+            else:
+                paid_payments = (
+                    db.query(Payment)
+                    .filter(Payment.invoice_id == invoice.id, Payment.store_id == store_id)
+                    .with_for_update()
+                    .all()
+                )
+                for payment in paid_payments:
+                    if payment.status == "verified":
+                        payment.status = "refunded"
+                    elif payment.status in {"pending", "initiated"}:
+                        payment.status = "failed"
+
             items = (
                 db.query(InvoiceItem)
                 .filter(InvoiceItem.invoice_id == invoice.id, InvoiceItem.store_id == store_id)
@@ -842,7 +874,7 @@ def cancel_draft_invoice(
             detail="Only the cashier who created this draft can cancel it",
         )
     if invoice.status != "cancelled":
-        if invoice.status not in {"draft", "pending_payment"}:
+        if invoice.status not in {"draft", "pending", "pending_payment"}:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Only unpaid draft or pending invoices can be cancelled during checkout",

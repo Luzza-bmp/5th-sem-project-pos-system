@@ -726,7 +726,7 @@ def check_payment_status(
             detail="Payment is verified but invoice is not finalized",
         )
 
-    if payment.status in {"failed", "expired"}:
+    if payment.status in {"failed", "expired", "refunded"}:
         return payment.status, payment, None, f"Payment {payment.status}"
 
     if not payment.provider_ref:

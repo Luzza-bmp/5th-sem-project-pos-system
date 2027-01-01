@@ -165,7 +165,8 @@ export function OrdersHistoryPage() {
     if (!editing || isSavingEdit) return;
     setEditError(null);
     const targetStoreId = activeStore.store_id;
-    const isFinancialEditLocked = editing.status === "paid" || editing.status === "pending_payment";
+    const isFinancialEditLocked =
+      editing.status === "paid" || editing.status === "pending" || editing.status === "pending_payment";
     const patchBody: Record<string, unknown> = {
       customer_name: editCustomer.trim() || null,
       notes: editNotes.trim() || null,
@@ -493,11 +494,11 @@ export function OrdersHistoryPage() {
                   step="0.01"
                   min="0"
                   placeholder="Discount"
-                  disabled={editing.status === "paid" || editing.status === "pending_payment"}
+                  disabled={editing.status === "paid" || editing.status === "pending" || editing.status === "pending_payment"}
                   value={editDiscount}
                   onChange={(e) => setEditDiscount(e.target.value)}
                 />
-                {(editing.status === "paid" || editing.status === "pending_payment") && (
+                {(editing.status === "paid" || editing.status === "pending" || editing.status === "pending_payment") && (
                   <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
                     Discount is locked once payment is initiated or completed.
                   </span>

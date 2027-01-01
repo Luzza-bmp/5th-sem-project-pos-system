@@ -677,3 +677,100 @@ def test_pos_audit_logs_record_real_actor_names_and_no_hardcoded_placeholders(cl
                             assert kw.value.value not in forbidden_actors, (
                                 f"Hardcoded actor_name {kw.value.value!r} in {py_file}:{node.lineno}"
                             )
+
+
+def test_void_and_return_reverse_payment_status_and_cancel_draft_supports_pending(client, db_session):
+    """BUG-29: Void/return marks verified payments as refunded and cancel-draft accepts 'pending'."""
+    from app.models.invoice import Invoice
+    from app.models.payment import Payment
+
+    owner_headers, _, store_id, prod, _ = _setup_store_product_and_staff(client)
+
+    # 1. Paid invoice -> return -> Payment.status becomes 'refunded' (raw_response preserved), /check returns 'refunded'
+    inv = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"items": [{"product_id": prod["id"], "qty": 1}]},
+        headers=owner_headers,
+    ).json()
+    init_res = client.post(
+        f"/api/v1/stores/{store_id}/payments/initiate",
+        json={"invoice_id": inv["id"], "provider": "cash"},
+        headers=owner_headers,
+    )
+    assert init_res.status_code == 201
+    payment_id = init_res.json()["id"]
+    provider_ref = init_res.json()["provider_ref"]
+
+    verify_res = client.post(
+        f"/api/v1/stores/{store_id}/payments/verify",
+        json={"provider_ref": provider_ref, "paid_amount": inv["total"], "simulate_outcome": "success"},
+        headers=owner_headers,
+    )
+    assert verify_res.status_code == 200
+    payment_row = db_session.get(Payment, uuid.UUID(payment_id))
+    assert payment_row is not None
+    raw_before = payment_row.raw_response
+
+    ret_res = client.post(
+        f"/api/v1/stores/{store_id}/invoices/{inv['id']}/return",
+        json={"reason": "Defective unit"},
+        headers=owner_headers,
+    )
+    assert ret_res.status_code == 200
+    assert ret_res.json()["status"] == "refunded"
+
+    db_session.expire_all()
+    payment_after = db_session.get(Payment, uuid.UUID(payment_id))
+    assert payment_after is not None
+    assert payment_after.status == "refunded"
+    assert payment_after.raw_response == raw_before
+
+    check_res = client.post(
+        f"/api/v1/stores/{store_id}/payments/{payment_id}/check",
+        headers=owner_headers,
+    )
+    assert check_res.status_code == 200
+    assert check_res.json()["status"] == "refunded"
+
+    # 2. Paid invoice -> void -> Payment.status becomes 'refunded'
+    inv2 = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"items": [{"product_id": prod["id"], "qty": 1}]},
+        headers=owner_headers,
+    ).json()
+    init2 = client.post(
+        f"/api/v1/stores/{store_id}/payments/initiate",
+        json={"invoice_id": inv2["id"], "provider": "cash"},
+        headers=owner_headers,
+    ).json()
+    client.post(
+        f"/api/v1/stores/{store_id}/payments/verify",
+        json={"provider_ref": init2["provider_ref"], "paid_amount": inv2["total"], "simulate_outcome": "success"},
+        headers=owner_headers,
+    )
+    void_res = client.post(
+        f"/api/v1/stores/{store_id}/invoices/{inv2['id']}/void",
+        headers=owner_headers,
+    )
+    assert void_res.status_code == 200
+    assert void_res.json()["status"] == "cancelled"
+    db_session.expire_all()
+    assert db_session.get(Payment, uuid.UUID(init2["id"])).status == "refunded"
+
+    # 3. cancel-draft accepts invoice in 'pending' status
+    pending_inv = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={"items": [{"product_id": prod["id"], "qty": 1}]},
+        headers=owner_headers,
+    ).json()
+    inv_row = db_session.get(Invoice, uuid.UUID(pending_inv["id"]))
+    assert inv_row is not None
+    inv_row.status = "pending"
+    db_session.commit()
+
+    cancel_res = client.post(
+        f"/api/v1/stores/{store_id}/invoices/{pending_inv['id']}/cancel-draft",
+        headers=owner_headers,
+    )
+    assert cancel_res.status_code == 200
+    assert cancel_res.json()["status"] == "cancelled"
