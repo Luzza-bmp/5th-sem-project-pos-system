@@ -42,6 +42,10 @@ class Item(Base):
             "unit_price >= 0",
             name="ck_item_unit_price_nonnegative"
         ),
+        CheckConstraint(
+            "cost_price_snapshot IS NULL OR cost_price_snapshot >= 0",
+            name="ck_item_cost_price_snapshot_nonnegative"
+        ),
     )
 
 
@@ -79,6 +83,7 @@ class Item(Base):
 
     product_name_snapshot: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     unit_type_snapshot: Mapped[str] = mapped_column(String(40), nullable=False, default="unit")
+    cost_price_snapshot: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     line_total: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=0)
 
     invoice = relationship("Invoice", back_populates="items")

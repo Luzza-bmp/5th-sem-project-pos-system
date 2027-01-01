@@ -10,6 +10,7 @@ from sqlalchemy import text, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
+from app.models.accounting import CashAccount
 from app.models.invoice import Invoice
 from app.models.item import InvoiceItem
 from app.models.party import Party
@@ -19,8 +20,32 @@ from app.models.stock_movement import StockMovement
 from app.models.store import Store
 from app.schemas.pos import InvoiceCreateRequest, InvoiceUpdateRequest
 from app.services.audit_service import create_notification, log_audit
+from app.services.reporting_service import normalize_payment_method
 
 MAX_NUMERIC_12_2 = Decimal("9999999999.99")
+
+
+def _adjust_cash_account_sqlite(db: Session, store_id: uuid.UUID, delta: Decimal) -> None:
+    """Adjust the store's default cash account on SQLite (PostgreSQL uses SECURITY DEFINER)."""
+    if delta == Decimal("0.00"):
+        return
+    accounts = (
+        db.query(CashAccount)
+        .filter(CashAccount.store_id == store_id)
+        .order_by(CashAccount.created_at.asc(), CashAccount.id.asc())
+        .all()
+    )
+    if not accounts:
+        return
+    target = (
+        next((a for a in accounts if a.account_type == "cash" and a.is_default), None)
+        or next((a for a in accounts if a.account_type == "cash"), None)
+        or next((a for a in accounts if a.is_default), None)
+        or accounts[0]
+    )
+    new_balance = Decimal(str(target.balance)) + delta
+    _validate_numeric_12_2(new_balance, "Cash account balance")
+    target.balance = new_balance
 
 
 def _validate_numeric_12_2(value: Decimal, field_label: str) -> None:
@@ -213,6 +238,7 @@ def create_invoice(
                 product_id=product.id,
                 product_name_snapshot=product.name,
                 unit_type_snapshot=product.unit_type,
+                cost_price_snapshot=product.cost_price if product.cost_price is not None else Decimal("0.00"),
                 qty=qty,
                 unit_price=effective_price,
                 line_total=line_total,
@@ -296,6 +322,7 @@ def create_invoice(
                     product_id=it.product_id,
                     product_name_snapshot=it.product_name_snapshot,
                     unit_type_snapshot=it.unit_type_snapshot,
+                    cost_price_snapshot=it.cost_price_snapshot,
                     qty=it.qty,
                     unit_price=it.unit_price,
                     line_total=it.line_total,
@@ -417,9 +444,14 @@ def finalize_invoice(
                         status_code=status.HTTP_409_CONFLICT,
                         detail="Invoice cannot be finalized in its current status",
                     ) from exc
+                if sqlstate == "P0005":
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail="Resulting cash account balance exceeds maximum allowed precision",
+                    ) from exc
                 raise
 
-            db.expire(invoice, ["status", "finalized_at", "updated_at"])
+            db.expire(invoice, ["status", "payment_method", "finalized_at", "updated_at"])
             for item in sorted_items:
                 if invoice.order_type != "purchase":
                     updated_product = db.get(Product, item.product_id)
@@ -503,6 +535,11 @@ def finalize_invoice(
                             message=f"{updated_product.name} is at {updated_product.stock_qty} {updated_product.unit_type}.",
                         )
 
+            normalized_method = normalize_payment_method(verified_payment.payment_method)
+            invoice.payment_method = normalized_method
+            if normalized_method == "cash":
+                cash_delta = invoice.total if invoice.order_type == "sale" else -invoice.total
+                _adjust_cash_account_sqlite(db, store_id, cash_delta)
             invoice.status = "paid"
             invoice.finalized_at = datetime.now(timezone.utc)
 
@@ -648,8 +685,46 @@ def void_or_return_invoice(
         )
 
     was_paid = invoice.status == "paid"
+    is_postgres = db.bind is not None and db.bind.dialect.name == "postgresql"
     try:
         if was_paid:
+            if is_postgres:
+                try:
+                    db.execute(
+                        text("SELECT public.reverse_invoice_cash_account(:store_id, :invoice_id)"),
+                        {"store_id": store_id, "invoice_id": invoice.id},
+                    )
+                except DBAPIError as exc:
+                    sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+                    if sqlstate == "42501":
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Access denied for cash account reversal",
+                        ) from exc
+                    if sqlstate == "P0005":
+                        raise HTTPException(
+                            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            detail="Resulting cash account balance exceeds maximum allowed precision",
+                        ) from exc
+                    raise
+            else:
+                verified_payment = (
+                    db.query(Payment)
+                    .filter(
+                        Payment.invoice_id == invoice.id,
+                        Payment.store_id == store_id,
+                        Payment.status == "verified",
+                    )
+                    .order_by(Payment.verified_at.desc(), Payment.created_at.desc())
+                    .first()
+                )
+                effective_method = normalize_payment_method(
+                    verified_payment.payment_method if verified_payment is not None else invoice.payment_method
+                )
+                if effective_method == "cash":
+                    reversal_delta = -invoice.total if invoice.order_type == "sale" else invoice.total
+                    _adjust_cash_account_sqlite(db, store_id, reversal_delta)
+
             items = (
                 db.query(InvoiceItem)
                 .filter(InvoiceItem.invoice_id == invoice.id, InvoiceItem.store_id == store_id)

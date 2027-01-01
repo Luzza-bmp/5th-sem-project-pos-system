@@ -2,6 +2,7 @@ from decimal import Decimal
 import uuid
 from datetime import datetime
 from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
@@ -16,7 +17,23 @@ NON_NULLABLE_STORE_UPDATE_FIELDS = (
     "tax_rate",
     "is_tax_inclusive",
     "setup_completed",
+    "timezone",
 )
+
+
+def _validate_iana_timezone(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("timezone must not be blank")
+    if cleaned == "Asia/Kathmandu":
+        return cleaned
+    try:
+        ZoneInfo(cleaned)
+    except (ZoneInfoNotFoundError, KeyError, ValueError) as exc:
+        raise ValueError(f"Invalid IANA timezone: '{cleaned}'") from exc
+    return cleaned
 
 
 class StoreCreateRequest(BaseModel):
@@ -28,11 +45,19 @@ class StoreCreateRequest(BaseModel):
     business_category: str | None = Field(default=None, max_length=100)
     store_photo_url: str | None = None
     setup_completed: bool = True
+    timezone: str = Field(default="Asia/Kathmandu", min_length=1, max_length=64)
 
     @field_validator("name")
     @classmethod
     def validate_name(cls, value: str) -> str:
         return require_non_blank(value, min_length=2, field_label="name")
+
+    @field_validator("timezone")
+    @classmethod
+    def validate_timezone(cls, value: str) -> str:
+        validated = _validate_iana_timezone(value)
+        assert validated is not None
+        return validated
 
     @field_validator("store_photo_url")
     @classmethod
@@ -51,11 +76,17 @@ class StoreUpdateRequest(BaseModel):
     tax_rate: Decimal | None = Field(default=None, ge=0, le=100, max_digits=5, decimal_places=2)
     is_tax_inclusive: bool | None = None
     setup_completed: bool | None = None
+    timezone: str | None = Field(default=None, min_length=1, max_length=64)
 
     @field_validator("name")
     @classmethod
     def validate_name(cls, value: str | None) -> str | None:
         return require_non_blank_optional(value, min_length=2, field_label="name")
+
+    @field_validator("timezone")
+    @classmethod
+    def validate_timezone(cls, value: str | None) -> str | None:
+        return _validate_iana_timezone(value)
 
     @model_validator(mode="after")
     def reject_explicit_nulls(self) -> "StoreUpdateRequest":
@@ -89,6 +120,7 @@ class StoreOut(BaseModel):
     business_category: str | None = None
     tax_rate: Decimal = Decimal("0.00")
     is_tax_inclusive: bool = False
+    timezone: str = "Asia/Kathmandu"
     created_at: datetime
 
 

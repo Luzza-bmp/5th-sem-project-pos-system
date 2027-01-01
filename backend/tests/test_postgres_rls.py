@@ -3113,3 +3113,180 @@ def test_rls_invites_update_privilege_escalation_blocked(pg_conn):
                 text("UPDATE public.invites SET accepted_at = now() WHERE id = :iid"),
                 {"iid": pending_invite_id},
             )
+
+
+def test_rls_pos_finalize_and_void_syncs_cash_account_and_payment_method(pg_conn):
+    """Verify cashier finalize_verified_invoice and manager reverse_invoice_cash_account under pasaley_app RLS."""
+    from app.security import hash_token
+
+    owner_id, store_id, _, _ = _provision_tenant(pg_conn, "cash_sync_owner")
+    cashier_id, _, _, cashier_email = _provision_tenant(pg_conn, "cash_sync_cashier")
+    manager_id, _, _, manager_email = _provision_tenant(pg_conn, "cash_sync_manager")
+
+    _set_rls_user(pg_conn, owner_id)
+    for email, role in ((cashier_email, "cashier"), (manager_email, "manager")):
+        pg_conn.execute(
+            text(
+                """
+                INSERT INTO public.invites (id, store_id, email, role, token_hash, created_by_user_id, expires_at)
+                VALUES (:id, :store_id, :email, :role, :token_hash, :created_by, :expires_at)
+                """
+            ),
+            {
+                "id": uuid.uuid4(),
+                "store_id": store_id,
+                "email": email,
+                "role": role,
+                "token_hash": hash_token(uuid.uuid4().hex),
+                "created_by": owner_id,
+                "expires_at": datetime.now(timezone.utc) + timedelta(days=1),
+            },
+        )
+
+    for uid, role in ((cashier_id, "cashier"), (manager_id, "manager")):
+        _set_rls_user(pg_conn, uid)
+        pg_conn.execute(
+            text(
+                """
+                INSERT INTO public.members (id, user_id, store_id, role, status)
+                VALUES (:id, :uid, :sid, :role, 'active')
+                """
+            ),
+            {"id": uuid.uuid4(), "uid": uid, "sid": store_id, "role": role},
+        )
+
+    _set_rls_user(pg_conn, owner_id)
+
+    cash_acc_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.cash_accounts (id, store_id, name, account_type, balance, is_default)
+            VALUES (:id, :sid, 'Main Cash Drawer', 'cash', 0.00, true)
+            """
+        ),
+        {"id": cash_acc_id, "sid": store_id},
+    )
+    prod_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.products (id, store_id, name, price, cost_price, stock)
+            VALUES (:pid, :sid, 'RLS Tea', 125.00, 80.00, 10)
+            """
+        ),
+        {"pid": prod_id, "sid": store_id},
+    )
+
+    def _get_balance() -> float:
+        _set_rls_user(pg_conn, owner_id)
+        val = pg_conn.execute(
+            text("SELECT balance FROM public.cash_accounts WHERE id = :id"),
+            {"id": cash_acc_id},
+        ).scalar_one()
+        return float(val)
+
+    # 1. Cashier creates & finalizes a cash sale (250.00) -> balance becomes 250.00
+    _set_rls_user(pg_conn, cashier_id)
+    sale_inv_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.invoices (id, store_id, cashier_user_id, invoice_number, subtotal, discount, total, status, order_type, payment_method)
+            VALUES (:iid, :sid, :cid, :num, 250.00, 0.00, 250.00, 'pending_payment', 'sale', 'cash')
+            """
+        ),
+        {"iid": sale_inv_id, "sid": store_id, "cid": cashier_id, "num": f"INV-{uuid.uuid4().hex[:6]}"},
+    )
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.items (id, store_id, invoice_id, product_id, qty, unit_price, product_name_snapshot, unit_type_snapshot, cost_price_snapshot, line_total)
+            VALUES (:itid, :sid, :iid, :pid, 2, 125.00, 'RLS Tea', 'pcs', 80.00, 250.00)
+            """
+        ),
+        {"itid": uuid.uuid4(), "sid": store_id, "iid": sale_inv_id, "pid": prod_id},
+    )
+    sale_pay_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.payments (id, store_id, invoice_id, provider_ref, amount, payment_method, status)
+            VALUES (:pid, :sid, :iid, :pref, 250.00, 'cash', 'initiated')
+            """
+        ),
+        {"pid": sale_pay_id, "sid": store_id, "iid": sale_inv_id, "pref": f"CASH-{uuid.uuid4().hex[:8]}"},
+    )
+    pg_conn.execute(
+        text("SELECT public.mark_payment_verified(:sid, :pid, NULL)"),
+        {"sid": store_id, "pid": sale_pay_id},
+    )
+    pg_conn.execute(
+        text("SELECT public.finalize_verified_invoice(:sid, :iid)"),
+        {"sid": store_id, "iid": sale_inv_id},
+    )
+    assert _get_balance() == 250.0
+
+    # 2. Cashier finalizes a Khalti sale (with invoice.payment_method initially 'cash') ->
+    #    invoice.payment_method syncs to 'khalti' and cash_accounts.balance stays 250.00
+    _set_rls_user(pg_conn, cashier_id)
+    khalti_inv_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.invoices (id, store_id, cashier_user_id, invoice_number, subtotal, discount, total, status, order_type, payment_method)
+            VALUES (:iid, :sid, :cid, :num, 100.00, 0.00, 100.00, 'pending_payment', 'sale', 'cash')
+            """
+        ),
+        {"iid": khalti_inv_id, "sid": store_id, "cid": cashier_id, "num": f"INV-{uuid.uuid4().hex[:6]}"},
+    )
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.items (id, store_id, invoice_id, product_id, qty, unit_price, product_name_snapshot, unit_type_snapshot, cost_price_snapshot, line_total)
+            VALUES (:itid, :sid, :iid, :pid, 1, 100.00, 'RLS Tea', 'pcs', 80.00, 100.00)
+            """
+        ),
+        {"itid": uuid.uuid4(), "sid": store_id, "iid": khalti_inv_id, "pid": prod_id},
+    )
+    khalti_pay_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.payments (id, store_id, invoice_id, provider_ref, amount, payment_method, status)
+            VALUES (:pid, :sid, :iid, :pref, 100.00, 'khalti_test', 'initiated')
+            """
+        ),
+        {"pid": khalti_pay_id, "sid": store_id, "iid": khalti_inv_id, "pref": f"KHALTI-{uuid.uuid4().hex[:8]}"},
+    )
+    pg_conn.execute(
+        text("SELECT public.mark_payment_verified(:sid, :pid, NULL)"),
+        {"sid": store_id, "pid": khalti_pay_id},
+    )
+    pg_conn.execute(
+        text("SELECT public.finalize_verified_invoice(:sid, :iid)"),
+        {"sid": store_id, "iid": khalti_inv_id},
+    )
+    synced_method = pg_conn.execute(
+        text("SELECT payment_method FROM public.invoices WHERE id = :iid"),
+        {"iid": khalti_inv_id},
+    ).scalar_one()
+    assert synced_method == "khalti"
+    assert _get_balance() == 250.0
+
+    # 3. Cashier lacks orders:manage -> reverse_invoice_cash_account must deny (42501)
+    _set_rls_user(pg_conn, cashier_id)
+    with pytest.raises(ProgrammingError):
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text("SELECT public.reverse_invoice_cash_account(:sid, :iid)"),
+                {"sid": store_id, "iid": sale_inv_id},
+            )
+
+    # 4. Manager reverses paid cash sale -> balance returns to 0.00
+    _set_rls_user(pg_conn, manager_id)
+    pg_conn.execute(
+        text("SELECT public.reverse_invoice_cash_account(:sid, :iid)"),
+        {"sid": store_id, "iid": sale_inv_id},
+    )
+    assert _get_balance() == 0.0

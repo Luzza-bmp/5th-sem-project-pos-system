@@ -29,6 +29,8 @@ def _sync_sqlite_columns() -> None:
         ("stores", "business_category", "VARCHAR(100)"),
         ("stores", "tax_rate", "NUMERIC(5,2) NOT NULL DEFAULT 0.00"),
         ("stores", "is_tax_inclusive", "BOOLEAN NOT NULL DEFAULT 0"),
+        ("stores", "timezone", "VARCHAR(64) NOT NULL DEFAULT 'Asia/Kathmandu'"),
+        ("items", "cost_price_snapshot", "NUMERIC(12,2)"),
         ("members", "custom_permissions_json", "TEXT"),
         ("members", "salary_amount", "NUMERIC(12,2) NOT NULL DEFAULT 0.00"),
         ("members", "salary_cycle", "VARCHAR(30) NOT NULL DEFAULT 'monthly'"),

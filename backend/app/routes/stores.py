@@ -134,6 +134,7 @@ def list_my_stores(user: User = Depends(get_current_user), db: Session = Depends
             business_category=store.business_category,
             tax_rate=store.tax_rate,
             is_tax_inclusive=store.is_tax_inclusive,
+            timezone=store.timezone,
             permissions=_resolve_permissions(member),
         )
         for member, store in rows
@@ -159,6 +160,7 @@ def create_store(
             business_category=(payload.business_category.strip() or None) if isinstance(payload.business_category, str) else None,
             store_photo_url=(payload.store_photo_url.strip() or None) if isinstance(payload.store_photo_url, str) else None,
             setup_completed=payload.setup_completed,
+            timezone=payload.timezone,
         )
         db.add(store)
         db.flush()
@@ -216,6 +218,8 @@ def update_store(
         store.is_tax_inclusive = payload.is_tax_inclusive
     if payload.setup_completed is not None:
         store.setup_completed = payload.setup_completed
+    if payload.timezone is not None:
+        store.timezone = payload.timezone
 
     log_audit(
         db,
@@ -578,5 +582,6 @@ def accept_invite(
         business_category=store.business_category,
         tax_rate=store.tax_rate,
         is_tax_inclusive=store.is_tax_inclusive,
+        timezone=store.timezone,
         permissions=_resolve_permissions(member),
     )

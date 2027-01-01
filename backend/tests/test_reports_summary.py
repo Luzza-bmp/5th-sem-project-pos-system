@@ -317,3 +317,104 @@ def test_csv_export_neutralizes_formula_injection(client):
     assert csv_res.status_code == 200
     for cname in payloads:
         assert f"'{cname.strip()}" in csv_res.text
+
+
+def test_store_timezone_npt_allows_today_local_date_and_snapshots_cogs(client, db_session, monkeypatch):
+    from datetime import datetime, timezone
+    from app.models.invoice import Invoice
+    from app.routes import reports as reports_route
+
+    # Simulate 02:00 NPT (20:15 UTC previous day) — BUG-31 previously rejected today's local date!
+    fixed_utc_now = datetime(2026, 12, 31, 20, 15, 0, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_utc_now if tz is None else fixed_utc_now.astimezone(tz)
+
+    monkeypatch.setattr(reports_route, "datetime", FixedDateTime)
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "tz_cogs@pasaley.np", "full_name": "TZ COGS", "password": "StrongPassword123"},
+    )
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    store_id = client.post("/api/v1/stores", headers=headers, json={"name": "NPT Mart"}).json()["id"]
+
+    # 2027-01-01 is today in Asia/Kathmandu (UTC+5:45), even though UTC date is 2026-12-31
+    today_local = client.get(
+        f"/api/v1/stores/{store_id}/reports/analytics?period=custom&start_date=2027-01-01&end_date=2027-01-01",
+        headers=headers,
+    )
+    assert today_local.status_code == 200
+
+    # 2027-01-02 is tomorrow in Asia/Kathmandu -> rejected
+    tomorrow_local = client.get(
+        f"/api/v1/stores/{store_id}/reports/analytics?period=custom&start_date=2027-01-02&end_date=2027-01-02",
+        headers=headers,
+    )
+    assert tomorrow_local.status_code == 422
+
+    # COGS snapshot immunity: sell at cost_price=50.00, then edit product cost_price to 90.00
+    monkeypatch.undo()
+    prod = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Ghee", "unit_price": "100.00", "cost_price": "50.00", "stock_qty": 10},
+    ).json()
+    inv = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        headers=headers,
+        json={"order_type": "sale", "payment_method": "cash", "items": [{"product_id": prod["id"], "qty": 2}]},
+    ).json()
+    pay = client.post(
+        f"/api/v1/stores/{store_id}/payments/initiate",
+        headers=headers,
+        json={"invoice_id": inv["id"], "provider": "cash"},
+    ).json()
+    assert client.post(
+        f"/api/v1/stores/{store_id}/payments/verify",
+        headers=headers,
+        json={"provider_ref": pay["provider_ref"], "paid_amount": pay["amount"]},
+    ).status_code == 200
+
+    assert client.patch(
+        f"/api/v1/stores/{store_id}/products/{prod['id']}",
+        headers=headers,
+        json={"cost_price": "90.00"},
+    ).status_code == 200
+
+    analytics = client.get(f"/api/v1/stores/{store_id}/reports/analytics?period=monthly", headers=headers).json()
+    assert analytics["profit_breakdown"]["cogs"] == 100.0
+    assert analytics["profit_breakdown"]["gross_profit"] == 100.0
+
+    # BUG-30: even if Invoice.payment_method was created as "cash", verifying with khalti_test syncs & reports "khalti"
+    inv2 = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        headers=headers,
+        json={"order_type": "sale", "payment_method": "cash", "items": [{"product_id": prod["id"], "qty": 1}]},
+    ).json()
+    pay2 = client.post(
+        f"/api/v1/stores/{store_id}/payments/initiate",
+        headers=headers,
+        json={"invoice_id": inv2["id"], "provider": "khalti_test"},
+    ).json()
+    ver2 = client.post(
+        f"/api/v1/stores/{store_id}/payments/verify",
+        headers=headers,
+        json={"provider_ref": pay2["provider_ref"], "paid_amount": pay2["amount"]},
+    )
+    assert ver2.status_code == 200
+    assert ver2.json()["invoice"]["payment_method"] == "khalti"
+
+    # Also verify read-time fallback if a legacy row has diverged Invoice.payment_method
+    import uuid
+    legacy_inv = db_session.query(Invoice).filter(Invoice.id == uuid.UUID(inv2["id"])).one()
+    legacy_inv.payment_method = "cash"
+    db_session.commit()
+
+    analytics2 = client.get(f"/api/v1/stores/{store_id}/reports/analytics?period=monthly", headers=headers).json()
+    breakdown = {row["method"]: row["amount"] for row in analytics2["payment_breakdown"]}
+    assert breakdown == {"cash": 200.0, "khalti": 100.0}
+    csv_res = client.get(f"/api/v1/stores/{store_id}/reports/export/csv", headers=headers)
+    assert ",khalti," in csv_res.text
