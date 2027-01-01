@@ -195,4 +195,64 @@ describe("InvoicesReportsPage (BUG-19)", () => {
       expect(screen.getByRole("button", { name: /Export CSV/i })).not.toBeDisabled();
     });
   });
+
+  it("renders a single custom hint, empty orders message, and defers URL.revokeObjectURL on CSV export", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    const createObjectUrlMock = vi.fn().mockReturnValue("blob:test-csv");
+    const revokeObjectUrlMock = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, writable: true, value: createObjectUrlMock });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, writable: true, value: revokeObjectUrlMock });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    mockApiFetch.mockResolvedValue({
+      period: "monthly",
+      currency_code: "NPR",
+      kpis: {
+        total_sales: 0,
+        total_purchases: 0,
+        total_orders: 0,
+        paid_orders: 0,
+        cancelled_orders: 0,
+        returned_orders: 0,
+        total_discounts: 0,
+        average_order_value: 0,
+        inventory_value: 0,
+        low_stock_count: 0,
+        out_of_stock_count: 0,
+      },
+      profit_breakdown: {
+        gross_sales: 0,
+        cogs: 0,
+        gross_profit: 0,
+        other_income: 0,
+        operating_expenses: 0,
+        net_profit: 0,
+      },
+      trends: [],
+      payment_breakdown: [],
+      recent_orders: [],
+    });
+    mockApiFetchBlob.mockResolvedValueOnce(new Blob(["a,b\n1,2\n"], { type: "text/csv" }));
+
+    renderReports();
+    await screen.findByText("No transactions found for this period.");
+
+    fireEvent.click(screen.getByRole("button", { name: /Export CSV/i }));
+    await waitFor(() => {
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(revokeObjectUrlMock).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1000);
+    expect(revokeObjectUrlMock).toHaveBeenCalledWith("blob:test-csv");
+
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "custom" } });
+    expect(screen.getAllByText(/Select both start and end dates/i)).toHaveLength(1);
+
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, writable: true, value: origCreateObjectURL });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, writable: true, value: origRevokeObjectURL });
+    clickSpy.mockRestore();
+    vi.useRealTimers();
+  });
 });

@@ -45,6 +45,13 @@ interface AnalyticsReport {
   }>;
 }
 
+function formatLocalDate(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 export function InvoicesReportsPage() {
   const { activeStore } = useAuth();
   const storeId = activeStore?.store_id ?? "";
@@ -55,7 +62,7 @@ export function InvoicesReportsPage() {
   const [csvError, setCsvError] = useState<string | null>(null);
   const [downloadingCsv, setDownloadingCsv] = useState(false);
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = formatLocalDate(new Date());
 
   useEffect(() => {
     setCsvError(null);
@@ -97,8 +104,10 @@ export function InvoicesReportsPage() {
       const a = document.createElement("a");
       a.href = url;
       a.download = `pasaley-report-${period}.csv`;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
       setCsvError((err as Error).message || "Failed to export CSV report.");
     } finally {
@@ -163,23 +172,6 @@ export function InvoicesReportsPage() {
         </div>
       </div>
 
-      {customHint && (
-        <div
-          role="status"
-          className="no-print"
-          style={{
-            padding: "8px 12px",
-            borderRadius: 10,
-            fontSize: 13,
-            color: "var(--text-muted)",
-            background: "var(--bg-subtle, rgba(0,0,0,0.04))",
-            border: "1px solid var(--border)",
-          }}
-        >
-          {customHint}
-        </div>
-      )}
-
       {csvError && (
         <div className="badge badge-danger" style={{ borderRadius: 10, padding: "8px 12px" }}>
           {csvError}
@@ -187,7 +179,7 @@ export function InvoicesReportsPage() {
       )}
 
       {isCustomInvalid ? (
-        <div className="card" style={{ padding: 24, color: "var(--text-muted)" }}>
+        <div role="status" className="card" style={{ padding: 24, color: "var(--text-muted)" }}>
           {customHint}
         </div>
       ) : isError ? (
@@ -342,20 +334,28 @@ export function InvoicesReportsPage() {
                 </tr>
               </thead>
               <tbody>
-                {report.recent_orders.map((o) => (
-                  <tr key={o.id}>
-                    <td style={{ fontWeight: 700 }}>{o.invoice_number}</td>
-                    <td>{o.order_type.toUpperCase()}</td>
-                    <td>{o.customer_name}</td>
-                    <td>{o.payment_method.toUpperCase()}</td>
-                    <td>
-                      <span className={`badge ${o.status === "paid" ? "badge-success" : "badge-neutral"}`}>{o.status}</span>
-                    </td>
-                    <td style={{ fontWeight: 700 }}>
-                      {currency} {o.total.toFixed(2)}
+                {report.recent_orders.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
+                      No transactions found for this period.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  report.recent_orders.map((o) => (
+                    <tr key={o.id}>
+                      <td style={{ fontWeight: 700 }}>{o.invoice_number}</td>
+                      <td>{o.order_type.toUpperCase()}</td>
+                      <td>{o.customer_name}</td>
+                      <td>{o.payment_method.toUpperCase()}</td>
+                      <td>
+                        <span className={`badge ${o.status === "paid" ? "badge-success" : "badge-neutral"}`}>{o.status}</span>
+                      </td>
+                      <td style={{ fontWeight: 700 }}>
+                        {currency} {o.total.toFixed(2)}
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
