@@ -187,49 +187,56 @@ def create_invoice(
                 detail="Party not found in this store",
             )
 
-    # Aggregate requested quantities and optional price overrides per product_id
-    qty_by_product: dict[uuid.UUID, int] = {}
-    price_override_by_product: dict[uuid.UUID, Decimal] = {}
-    for item in payload.items:
-        qty_by_product[item.product_id] = qty_by_product.get(item.product_id, 0) + item.qty
-        if item.unit_price is not None:
-            price_override_by_product[item.product_id] = item.unit_price
-
+    # Fetch active products and aggregate lines by (product_id, effective_price) so distinct
+    # unit_price overrides for the same product are preserved as separate line items.
+    requested_product_ids = list(dict.fromkeys(item.product_id for item in payload.items))
     product_map: dict[uuid.UUID, Product] = {}
-    if qty_by_product:
+    if requested_product_ids:
         products = (
             db.query(Product)
             .filter(
                 Product.store_id == store_id,
-                Product.id.in_(list(qty_by_product.keys())),
+                Product.id.in_(requested_product_ids),
                 Product.is_active.is_(True),
             )
             .all()
         )
         product_map = {p.id: p for p in products}
 
-        if len(product_map) != len(qty_by_product):
+        if len(product_map) != len(requested_product_ids):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="One or more products were not found in this store",
             )
 
+    total_qty_by_product: dict[uuid.UUID, int] = {}
+    qty_by_line: dict[tuple[uuid.UUID, Decimal], int] = {}
+    for item in payload.items:
+        product = product_map[item.product_id]
+        total_qty_by_product[item.product_id] = total_qty_by_product.get(item.product_id, 0) + item.qty
+        if item.unit_price is not None:
+            effective_price = Decimal(str(item.unit_price)).quantize(Decimal("0.01"))
+        elif payload.order_type == "purchase" and product.cost_price is not None and product.cost_price > 0:
+            effective_price = Decimal(str(product.cost_price)).quantize(Decimal("0.01"))
+        else:
+            effective_price = Decimal(str(product.unit_price)).quantize(Decimal("0.01"))
+        line_key = (item.product_id, effective_price)
+        qty_by_line[line_key] = qty_by_line.get(line_key, 0) + item.qty
+
+    if payload.order_type == "sale":
+        for product_id, total_qty in total_qty_by_product.items():
+            product = product_map[product_id]
+            if product.stock_qty < total_qty:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Insufficient stock for '{product.name}' (available: {product.stock_qty}, requested: {total_qty})",
+                )
+
     subtotal = Decimal("0.00")
     invoice_items: list[InvoiceItem] = []
 
-    for product_id, qty in qty_by_product.items():
+    for (product_id, effective_price), qty in qty_by_line.items():
         product = product_map[product_id]
-        if payload.order_type == "sale" and product.stock_qty < qty:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Insufficient stock for '{product.name}' (available: {product.stock_qty}, requested: {qty})",
-            )
-        effective_price = price_override_by_product.get(
-            product_id,
-            product.cost_price
-            if payload.order_type == "purchase" and product.cost_price is not None and product.cost_price > 0
-            else product.unit_price,
-        )
         line_total = (effective_price * qty).quantize(Decimal("0.01"))
         _validate_numeric_12_2(line_total, "Line total")
         subtotal += line_total
@@ -453,12 +460,14 @@ def finalize_invoice(
                 raise
 
             db.expire(invoice, ["status", "payment_method", "finalized_at", "updated_at"])
+            notified_product_ids: set[uuid.UUID] = set()
             for item in sorted_items:
-                if invoice.order_type != "purchase":
+                if invoice.order_type != "purchase" and item.product_id not in notified_product_ids:
                     updated_product = db.get(Product, item.product_id)
                     if updated_product is not None:
                         db.expire(updated_product, ["stock_qty"])
                         if updated_product.stock_qty <= updated_product.low_stock_threshold:
+                            notified_product_ids.add(item.product_id)
                             create_notification(
                                 db,
                                 store_id=store_id,
@@ -472,6 +481,7 @@ def finalize_invoice(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=f"Unsupported invoice order_type '{invoice.order_type}'",
                 )
+            low_stock_candidates: set[uuid.UUID] = set()
             for item in sorted_items:
                 if invoice.order_type == "purchase":
                     stmt = (
@@ -482,6 +492,7 @@ def finalize_invoice(
                     db.execute(stmt)
                     updated_product = db.get(Product, item.product_id)
                     assert updated_product is not None
+                    db.expire(updated_product, ["stock_qty"])
                     db.add(
                         StockMovement(
                             store_id=store_id,
@@ -514,6 +525,7 @@ def finalize_invoice(
 
                     updated_product = db.get(Product, item.product_id)
                     assert updated_product is not None
+                    db.expire(updated_product, ["stock_qty"])
                     db.add(
                         StockMovement(
                             store_id=store_id,
@@ -527,6 +539,12 @@ def finalize_invoice(
                             note=f"Sale {invoice.invoice_number}",
                         )
                     )
+                    low_stock_candidates.add(item.product_id)
+
+            for pid in sorted(low_stock_candidates, key=str):
+                updated_product = db.get(Product, pid)
+                if updated_product is not None:
+                    db.expire(updated_product, ["stock_qty"])
                     if updated_product.stock_qty <= updated_product.low_stock_threshold:
                         create_notification(
                             db,

@@ -774,3 +774,59 @@ def test_void_and_return_reverse_payment_status_and_cancel_draft_supports_pendin
     )
     assert cancel_res.status_code == 200
     assert cancel_res.json()["status"] == "cancelled"
+
+
+def test_duplicate_product_preserves_distinct_price_overrides_and_aggregates_identical_prices(client, db_session):
+    """BUG-33: Duplicate product_id with different unit_price creates distinct lines; identical price aggregates."""
+    owner_headers, _, store_id, prod, _ = _setup_store_product_and_staff(client)
+    # prod has unit_price=100.00, stock_qty=10
+
+    # Combined qty exceeds stock (6 + 5 = 11 > 10) -> 409
+    over_stock = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={
+            "items": [
+                {"product_id": prod["id"], "qty": 6, "unit_price": "90.00"},
+                {"product_id": prod["id"], "qty": 5},
+            ]
+        },
+        headers=owner_headers,
+    )
+    assert over_stock.status_code == 409
+
+    # Distinct prices: 2x @ 200.00 (default), 3x @ 80.00 (override), + 1x @ 80.00 (aggregates with 80.00 line -> 4x @ 80.00)
+    res = client.post(
+        f"/api/v1/stores/{store_id}/invoices",
+        json={
+            "items": [
+                {"product_id": prod["id"], "qty": 2},
+                {"product_id": prod["id"], "qty": 3, "unit_price": "80.00"},
+                {"product_id": prod["id"], "qty": 1, "unit_price": "80.00"},
+            ]
+        },
+        headers=owner_headers,
+    )
+    assert res.status_code == 201
+    data = res.json()
+    assert len(data["items"]) == 2
+    lines_by_price = {item["unit_price"]: item for item in data["items"]}
+    assert lines_by_price["200.00"]["qty"] == 2
+    assert lines_by_price["200.00"]["line_total"] == "400.00"
+    assert lines_by_price["80.00"]["qty"] == 4
+    assert lines_by_price["80.00"]["line_total"] == "320.00"
+    assert data["subtotal"] == "720.00"
+    assert data["total"] == "720.00"
+
+    # Finalize -> stock goes 10 -> 4 and both StockMovement balance_after values are distinct & accurate (8 then 4)
+    _pay_and_verify(client, owner_headers, store_id, data["id"], data["total"])
+    products = client.get(f"/api/v1/stores/{store_id}/products", headers=owner_headers).json()
+    assert products[0]["stock_qty"] == 4
+
+    movements = (
+        db_session.query(StockMovement)
+        .filter(StockMovement.reference_id == uuid.UUID(data["id"]), StockMovement.movement_type == "sale")
+        .order_by(StockMovement.balance_after.desc())
+        .all()
+    )
+    assert len(movements) == 2
+    assert sorted([m.balance_after for m in movements]) == [4, 8]
