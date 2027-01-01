@@ -1434,4 +1434,124 @@ describe("PosCheckoutPage tax calculation", () => {
     expect(screen.getByText(/Organic Tea x 1/i)).toBeInTheDocument();
     expect(screen.getByText(/Payment Verified/i)).toBeInTheDocument();
   });
+
+  it("blocks checkout when discount exceeds subtotal and rejects whitespace custom items (BUG-18)", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByText("Organic Tea"));
+
+    const discountInput = screen.getByLabelText(/Discount \(NPR\)/i);
+    const checkoutBtn = screen.getByRole("button", { name: /Checkout & Pay/i });
+
+    fireEvent.change(discountInput, { target: { value: "1500" } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Discount cannot exceed subtotal");
+    expect(checkoutBtn).toBeDisabled();
+
+    fireEvent.change(discountInput, { target: { value: "100" } });
+    expect(screen.queryByText("Discount cannot exceed subtotal")).not.toBeInTheDocument();
+    expect(checkoutBtn).not.toBeDisabled();
+
+    // Whitespace-only custom item name is rejected inline
+    fireEvent.click(screen.getByRole("button", { name: /\+ Custom Item/i }));
+    fireEvent.change(screen.getByPlaceholderText("Item Name"), { target: { value: "   " } });
+    fireEvent.change(screen.getByPlaceholderText("Unit Price"), { target: { value: "50" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add to Cart" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Item name is required");
+    expect(screen.getByText("Add Custom Item")).toBeInTheDocument();
+  });
+
+  it("cancels draft invoice if /payments/initiate fails and exposes Retry & Dismiss on terminal payment failure (BUG-18)", async () => {
+    let initiateCalls = 0;
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path.includes("/products")) {
+        return Promise.resolve([
+          {
+            id: "prod-1",
+            store_id: "store-1",
+            name: "Organic Tea",
+            sku: "TEA-01",
+            category: "Beverages",
+            unit_type: "pcs",
+            unit_price: "1000.00",
+            cost_price: "600.00",
+            stock_qty: 10,
+            low_stock_threshold: 2,
+            is_active: true,
+            created_at: "2026-12-01T00:00:00Z",
+          },
+        ]);
+      }
+      if (path === "/stores/store-1/invoices" && opts?.method === "POST") {
+        return Promise.resolve({
+          id: "inv-draft-1",
+          store_id: "store-1",
+          invoice_number: "INV-DRAFT-1",
+          customer_name: null,
+          status: "draft",
+          subtotal: "1000.00",
+          discount: "0.00",
+          total: "1000.00",
+          finalized_at: null,
+          created_at: "2026-12-01T00:00:00Z",
+          items: [],
+          payments: [],
+        });
+      }
+      if (path === "/stores/store-1/payments/initiate" && opts?.method === "POST") {
+        initiateCalls += 1;
+        if (initiateCalls === 1) {
+          return Promise.reject(new Error("Gateway unreachable"));
+        }
+        return Promise.resolve({
+          id: "pay-kh-1",
+          store_id: "store-1",
+          invoice_id: "inv-draft-1",
+          provider: "khalti_test",
+          provider_ref: "PIDX-1",
+          amount: "1000.00",
+          status: "initiated",
+          qr_payload: null,
+          checkout_url: null,
+          expires_at: "2026-12-01T00:15:00Z",
+          verified_at: null,
+          created_at: "2026-12-01T00:00:00Z",
+        });
+      }
+      if (path === "/stores/store-1/payments/verify" && opts?.method === "POST") {
+        return Promise.reject(new Error("Provider rejected payment"));
+      }
+      if (path === "/stores/store-1/invoices/inv-draft-1/cancel-draft" && opts?.method === "POST") {
+        return Promise.reject(new Error("Cancel endpoint failed"));
+      }
+      return Promise.resolve({});
+    });
+
+    renderPage();
+    fireEvent.click(await screen.findByText("Organic Tea"));
+    fireEvent.click(screen.getByRole("button", { name: /Checkout & Pay/i }));
+
+    // First attempt: /payments/initiate fails -> cancel-draft is called so draft isn't orphaned
+    await screen.findByText("Gateway unreachable");
+    expect(mockApiFetch).toHaveBeenCalledWith("/stores/store-1/invoices/inv-draft-1/cancel-draft", {
+      method: "POST",
+    });
+
+    // Second attempt with Khalti QR -> sandbox verify fails -> modal exposes Retry Payment & Cancel & Dismiss
+    const selects = screen.getAllByRole("combobox");
+    fireEvent.change(selects[0], { target: { value: "khalti_test" } });
+    fireEvent.click(screen.getByRole("button", { name: /Checkout & Pay/i }));
+
+    await screen.findByText(/Pay with Khalti/i);
+    fireEvent.click(screen.getByRole("button", { name: "Simulate Failure" }));
+
+    expect(await screen.findByRole("button", { name: "Retry Payment" })).toBeInTheDocument();
+    const dismissBtn = screen.getByRole("button", { name: "Cancel & Dismiss" });
+    expect(dismissBtn).toBeInTheDocument();
+
+    // Even if cancel-draft fails, Cancel & Dismiss still closes the modal instead of trapping the user
+    fireEvent.click(dismissBtn);
+    await waitFor(() => {
+      expect(screen.queryByText(/Pay with Khalti/i)).not.toBeInTheDocument();
+    });
+  });
 });

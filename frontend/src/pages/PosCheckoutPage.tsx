@@ -103,7 +103,18 @@ function sanitizeLoadedSessions(rawSessions: DraftSession[], canPurchase = true)
             };
           })
         : [],
-      customItems: Array.isArray(session.customItems) ? session.customItems : [],
+      customItems: Array.isArray(session.customItems)
+        ? session.customItems.filter(
+            (ci) =>
+              ci &&
+              typeof ci.name === "string" &&
+              ci.name.trim().length > 0 &&
+              Number.isFinite(ci.qty) &&
+              ci.qty >= 1 &&
+              Number.isFinite(ci.unit_price) &&
+              ci.unit_price >= 0
+          )
+        : [],
     };
   });
 }
@@ -174,6 +185,7 @@ export function PosCheckoutPage() {
   const [customName, setCustomName] = useState("");
   const [customQty, setCustomQty] = useState("1");
   const [customPrice, setCustomPrice] = useState("");
+  const [customItemError, setCustomItemError] = useState<string | null>(null);
 
   useEffect(() => {
     setActivePayment(null);
@@ -185,6 +197,7 @@ export function PosCheckoutPage() {
     setCustomName("");
     setCustomQty("1");
     setCustomPrice("");
+    setCustomItemError(null);
     setSearch("");
     finalizedPaymentIdRef.current = null;
   }, [storeId]);
@@ -369,12 +382,12 @@ export function PosCheckoutPage() {
             : [],
         }),
       });
-      const payment = await apiFetch<Payment>(`/stores/${targetStoreId}/payments/initiate`, {
-        method: "POST",
-        body: JSON.stringify({ invoice_id: invoice.id, provider }),
-      });
-      if (provider === "cash") {
-        try {
+      try {
+        const payment = await apiFetch<Payment>(`/stores/${targetStoreId}/payments/initiate`, {
+          method: "POST",
+          body: JSON.stringify({ invoice_id: invoice.id, provider }),
+        });
+        if (provider === "cash") {
           const verified = await apiFetch<{ payment: Payment; invoice: Invoice }>(
             `/stores/${targetStoreId}/payments/verify`,
             {
@@ -387,14 +400,14 @@ export function PosCheckoutPage() {
             }
           );
           return { targetStoreId, finalizedInvoice: verified.invoice, pending: null };
-        } catch (err) {
-          await apiFetch(`/stores/${targetStoreId}/invoices/${invoice.id}/cancel-draft`, { method: "POST" }).catch(() => {});
-          void queryClient.invalidateQueries({ queryKey: ["invoices", targetStoreId] });
-          void queryClient.invalidateQueries({ queryKey: ["products", targetStoreId] });
-          throw err;
         }
+        return { targetStoreId, finalizedInvoice: null, pending: { payment, invoice } };
+      } catch (err) {
+        await apiFetch(`/stores/${targetStoreId}/invoices/${invoice.id}/cancel-draft`, { method: "POST" }).catch(() => {});
+        void queryClient.invalidateQueries({ queryKey: ["invoices", targetStoreId] });
+        void queryClient.invalidateQueries({ queryKey: ["products", targetStoreId] });
+        throw err;
       }
-      return { targetStoreId, finalizedInvoice: null, pending: { payment, invoice } };
     },
     onSuccess: (data) => {
       if (data.finalizedInvoice) {
@@ -434,6 +447,39 @@ export function PosCheckoutPage() {
     },
     onError: (err: Error, _vars, targetStoreId) => {
       if (targetStoreId && activeStoreIdRef.current !== targetStoreId) return;
+      setPolledPayment((prev) => {
+        const base = prev ?? activePayment?.payment;
+        return base ? { ...base, status: "failed" } : prev;
+      });
+      setPollDetail(err.message);
+      setErrorMsg(err.message);
+    },
+  });
+
+  const retryPaymentMutation = useMutation({
+    onMutate: () => storeId,
+    mutationFn: async () => {
+      if (!activePayment) throw new Error("No active payment");
+      const targetStoreId = storeId;
+      const payment = await apiFetch<Payment>(`/stores/${targetStoreId}/payments/initiate`, {
+        method: "POST",
+        body: JSON.stringify({
+          invoice_id: activePayment.invoice.id,
+          provider: activePayment.payment.provider,
+        }),
+      });
+      return { targetStoreId, payment, invoice: activePayment.invoice };
+    },
+    onSuccess: ({ targetStoreId, payment, invoice }) => {
+      if (activeStoreIdRef.current !== targetStoreId) return;
+      finalizedPaymentIdRef.current = null;
+      setErrorMsg(null);
+      setPollDetail(null);
+      setActivePayment({ payment, invoice });
+      setPolledPayment(payment);
+    },
+    onError: (err: Error, _vars, targetStoreId) => {
+      if (targetStoreId && activeStoreIdRef.current !== targetStoreId) return;
       setErrorMsg(err.message);
     },
   });
@@ -458,6 +504,20 @@ export function PosCheckoutPage() {
       setErrorMsg(err.message);
     },
   });
+
+  const dismissPaymentModal = async (forceCloseOnError = false) => {
+    if (!activePayment || cancelPaymentMutation.isPending) return;
+    try {
+      await cancelPaymentMutation.mutateAsync(activePayment.invoice.id);
+    } catch {
+      if (forceCloseOnError) {
+        setActivePayment(null);
+        setPolledPayment(null);
+        setPollDetail(null);
+        setErrorMsg(null);
+      }
+    }
+  };
 
   const resolveLiveProduct = (productId: string, fallbackProduct: Product): Product => {
     const fromCurrent = products.find((p) => p.id === productId);
@@ -572,16 +632,32 @@ export function PosCheckoutPage() {
 
   const addCustomItem = (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanedName = customName.trim();
+    if (!cleanedName) {
+      setCustomItemError("Item name is required");
+      return;
+    }
+    const parsedQty = Number(customQty);
+    if (!Number.isInteger(parsedQty) || parsedQty < 1) {
+      setCustomItemError("Quantity must be a whole number of at least 1");
+      return;
+    }
+    const parsedPrice = Number(customPrice);
+    if (customPrice.trim() === "" || !Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      setCustomItemError("Unit price must be a valid non-negative number");
+      return;
+    }
     const item: CustomCartItem = {
       id: `custom-${Date.now()}`,
-      name: customName.trim(),
-      qty: Math.max(1, Number(customQty) || 1),
-      unit_price: Math.max(0, Number(customPrice) || 0),
+      name: cleanedName,
+      qty: parsedQty,
+      unit_price: parsedPrice,
     };
     updateActiveSession((s) => ({ ...s, customItems: [...s.customItems, item] }));
     setCustomName("");
     setCustomQty("1");
     setCustomPrice("");
+    setCustomItemError(null);
     setShowCustomModal(false);
   };
 
@@ -608,6 +684,11 @@ export function PosCheckoutPage() {
   const discountVal = canOverrideFinancials
     ? (parseNonNegativeNumber(activeSession.discount) ?? 0)
     : 0;
+  const hasCartItems = activeSession.cart.length > 0 || activeSession.customItems.length > 0;
+  const discountExceedsSubtotal =
+    canOverrideFinancials &&
+    hasCartItems &&
+    Math.round(discountVal * 100) > Math.round(subtotal * 100);
   const storeTaxRate = Number(activeStore?.tax_rate ?? 0) || 0;
   const isTaxInclusive = Boolean(activeStore?.is_tax_inclusive);
   const taxOverrideResult = canOverrideFinancials
@@ -690,7 +771,13 @@ export function PosCheckoutPage() {
             </button>
           )}
           {canOverridePrice && (
-            <button className="btn btn-secondary" onClick={() => setShowCustomModal(true)}>
+            <button
+              className="btn btn-secondary"
+              onClick={() => {
+                setCustomItemError(null);
+                setShowCustomModal(true);
+              }}
+            >
               + Custom Item
             </button>
           )}
@@ -915,6 +1002,11 @@ export function PosCheckoutPage() {
                   value={canOverrideFinancials ? activeSession.discount : "0"}
                   onChange={(e) => handleDiscountChange(e.target.value)}
                 />
+                {discountExceedsSubtotal && (
+                  <div role="alert" style={{ fontSize: 11, color: "var(--danger, #dc2626)", marginTop: 4 }}>
+                    Discount cannot exceed subtotal
+                  </div>
+                )}
               </div>
               <div>
                 <label style={{ fontSize: 12, color: "var(--text-muted)" }}>Tax Rate (%)</label>
@@ -987,12 +1079,13 @@ export function PosCheckoutPage() {
             className="btn btn-primary"
             style={{ width: "100%", padding: "12px 14px" }}
             disabled={
-              (activeSession.cart.length === 0 && activeSession.customItems.length === 0) ||
+              !hasCartItems ||
+              discountExceedsSubtotal ||
               Boolean(taxOverrideError) ||
               checkoutMutation.isPending
             }
             onClick={() => {
-              if (taxOverrideError) return;
+              if (taxOverrideError || discountExceedsSubtotal) return;
               checkoutMutation.mutate();
             }}
           >
@@ -1003,16 +1096,64 @@ export function PosCheckoutPage() {
 
       {showCustomModal && (
         <div className="modal-backdrop">
-          <form className="modal-card" onSubmit={addCustomItem}>
+          <form className="modal-card" onSubmit={addCustomItem} noValidate>
             <h3 style={{ marginTop: 0 }}>Add Custom Item</h3>
+            {customItemError && (
+              <div
+                role="alert"
+                className="badge badge-danger"
+                style={{ borderRadius: 10, padding: "8px 12px", marginBottom: 10, width: "100%" }}
+              >
+                {customItemError}
+              </div>
+            )}
             <div style={{ display: "grid", gap: 10 }}>
-              <input className="input" placeholder="Item Name" value={customName} onChange={(e) => setCustomName(e.target.value)} required />
+              <input
+                className="input"
+                placeholder="Item Name"
+                value={customName}
+                onChange={(e) => {
+                  setCustomName(e.target.value);
+                  setCustomItemError(null);
+                }}
+                required
+              />
               <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 10 }}>
-                <input className="input" type="number" min="1" placeholder="Qty" value={customQty} onChange={(e) => setCustomQty(e.target.value)} required />
-                <input className="input" type="number" step="0.01" min="0" placeholder="Unit Price" value={customPrice} onChange={(e) => setCustomPrice(e.target.value)} required />
+                <input
+                  className="input"
+                  type="number"
+                  min="1"
+                  placeholder="Qty"
+                  value={customQty}
+                  onChange={(e) => {
+                    setCustomQty(e.target.value);
+                    setCustomItemError(null);
+                  }}
+                  required
+                />
+                <input
+                  className="input"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  placeholder="Unit Price"
+                  value={customPrice}
+                  onChange={(e) => {
+                    setCustomPrice(e.target.value);
+                    setCustomItemError(null);
+                  }}
+                  required
+                />
               </div>
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
-                <button type="button" className="btn btn-secondary" onClick={() => setShowCustomModal(false)}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => {
+                    setCustomItemError(null);
+                    setShowCustomModal(false);
+                  }}
+                >
                   Cancel
                 </button>
                 <button type="submit" className="btn btn-primary">
@@ -1044,8 +1185,12 @@ export function PosCheckoutPage() {
                 className="btn btn-secondary"
                 style={{ padding: 6 }}
                 aria-label="Cancel payment"
-                disabled={cancelPaymentMutation.isPending}
-                onClick={() => cancelPaymentMutation.mutate(activePayment.invoice.id)}
+                disabled={cancelPaymentMutation.isPending || retryPaymentMutation.isPending}
+                onClick={() => {
+                  const lp = polledPayment ?? activePayment.payment;
+                  const isTerminalNonVerified = isTerminalPaymentStatus(lp.status) && lp.status !== "verified";
+                  void dismissPaymentModal(isTerminalNonVerified);
+                }}
               >
                 <X size={16} />
               </button>
@@ -1124,36 +1269,63 @@ export function PosCheckoutPage() {
               </div>
             </div>
 
-            {activeKhaltiCheckoutUrl && activePayment.payment.provider === "khalti_test" ? (
-              <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 8 }}>
-                {!isTerminalPaymentStatus((polledPayment ?? activePayment.payment).status) && (
+            {(() => {
+              const lp = polledPayment ?? activePayment.payment;
+              const isTerminalNonVerified = isTerminalPaymentStatus(lp.status) && lp.status !== "verified";
+              if (isTerminalNonVerified) {
+                return (
+                  <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={retryPaymentMutation.isPending || cancelPaymentMutation.isPending}
+                      onClick={() => retryPaymentMutation.mutate()}
+                    >
+                      {retryPaymentMutation.isPending ? "Retrying Payment..." : "Retry Payment"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      disabled={cancelPaymentMutation.isPending || retryPaymentMutation.isPending}
+                      onClick={() => void dismissPaymentModal(true)}
+                    >
+                      {cancelPaymentMutation.isPending ? "Dismissing..." : "Cancel & Dismiss"}
+                    </button>
+                  </div>
+                );
+              }
+              if (activeKhaltiCheckoutUrl && activePayment.payment.provider === "khalti_test") {
+                return (
+                  <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 8 }}>
+                    <button
+                      className="btn btn-primary"
+                      disabled={paymentStatusQuery.isFetching || cancelPaymentMutation.isPending}
+                      onClick={() => void paymentStatusQuery.refetch()}
+                    >
+                      {paymentStatusQuery.isFetching ? "Checking Khalti..." : "Check Payment Status"}
+                    </button>
+                  </div>
+                );
+              }
+              return (
+                <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 8 }}>
                   <button
                     className="btn btn-primary"
-                    disabled={paymentStatusQuery.isFetching || cancelPaymentMutation.isPending}
-                    onClick={() => void paymentStatusQuery.refetch()}
+                    disabled={verifyMutation.isPending || cancelPaymentMutation.isPending}
+                    onClick={() => verifyMutation.mutate("success")}
                   >
-                    {paymentStatusQuery.isFetching ? "Checking Khalti..." : "Check Payment Status"}
+                    Confirm Payment & Finalize
                   </button>
-                )}
-              </div>
-            ) : (
-              <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 8 }}>
-                <button
-                  className="btn btn-primary"
-                  disabled={verifyMutation.isPending || cancelPaymentMutation.isPending}
-                  onClick={() => verifyMutation.mutate("success")}
-                >
-                  Confirm Payment & Finalize
-                </button>
-                <button
-                  className="btn btn-secondary"
-                  disabled={verifyMutation.isPending || cancelPaymentMutation.isPending}
-                  onClick={() => verifyMutation.mutate("failed")}
-                >
-                  Simulate Failure
-                </button>
-              </div>
-            )}
+                  <button
+                    className="btn btn-secondary"
+                    disabled={verifyMutation.isPending || cancelPaymentMutation.isPending}
+                    onClick={() => verifyMutation.mutate("failed")}
+                  >
+                    Simulate Failure
+                  </button>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
