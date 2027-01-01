@@ -24,6 +24,7 @@ export interface StoreSummary {
   business_category?: string | null;
   tax_rate?: string | number;
   is_tax_inclusive?: boolean;
+  timezone?: string;
   permissions?: string[];
 }
 
@@ -233,7 +234,9 @@ export interface FinancialEntry {
   store_id: string;
   entry_type: "income" | "expense";
   category_id: string | null;
+  category_name?: string | null;
   cash_account_id: string | null;
+  cash_account_name?: string | null;
   amount: string;
   description: string;
   entry_date: string;
@@ -248,7 +251,16 @@ export interface FinancialStatement {
     other_income: number;
     total_income: number;
   };
-  expenses: { pos_purchases: number; operating_expenses: number; total_expenses: number };
+  cogs?: number;
+  gross_profit?: number;
+  expenses: {
+    cogs?: number;
+    pos_purchases: number;
+    pos_purchases_gross?: number;
+    purchase_tax_paid?: number;
+    operating_expenses: number;
+    total_expenses: number;
+  };
   net_profit: number;
   balance_sheet: {
     cash_and_bank: number;

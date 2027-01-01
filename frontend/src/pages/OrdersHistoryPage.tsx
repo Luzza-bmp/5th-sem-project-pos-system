@@ -79,6 +79,7 @@ export function OrdersHistoryPage() {
       void queryClient.invalidateQueries({ queryKey: ["products", targetStoreId] });
       void queryClient.invalidateQueries({ queryKey: ["stock-movements", targetStoreId] });
       void queryClient.invalidateQueries({ queryKey: ["invoices", targetStoreId] });
+      void queryClient.invalidateQueries({ queryKey: ["accounting", targetStoreId] });
     },
     [queryClient]
   );

@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, CashAccount, FinancialEntry, FinancialStatement, hasPermission, LedgerCategory } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
+const ENTRIES_PAGE_SIZE = 50;
+
 export function AccountingPage() {
   const { activeStore } = useAuth();
   const queryClient = useQueryClient();
@@ -12,6 +14,8 @@ export function AccountingPage() {
   const [categories, setCategories] = useState<LedgerCategory[]>([]);
   const [accounts, setAccounts] = useState<CashAccount[]>([]);
   const [entries, setEntries] = useState<FinancialEntry[]>([]);
+  const [hasMoreEntries, setHasMoreEntries] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [statement, setStatement] = useState<FinancialStatement | null>(null);
 
   const [entryType, setEntryType] = useState<"income" | "expense">("expense");
@@ -53,6 +57,8 @@ export function AccountingPage() {
     setCategories([]);
     setAccounts([]);
     setEntries([]);
+    setHasMoreEntries(false);
+    setIsLoadingMore(false);
     setStatement(null);
     setCategoryId("");
     setAccountId("");
@@ -76,13 +82,14 @@ export function AccountingPage() {
       const [cats, accs, ents, stmt] = await Promise.all([
         apiFetch<LedgerCategory[]>(`/stores/${storeId}/accounting/categories`),
         apiFetch<CashAccount[]>(`/stores/${storeId}/accounting/accounts`),
-        apiFetch<FinancialEntry[]>(`/stores/${storeId}/accounting/entries`),
+        apiFetch<FinancialEntry[]>(`/stores/${storeId}/accounting/entries?limit=${ENTRIES_PAGE_SIZE}&offset=0`),
         apiFetch<FinancialStatement>(`/stores/${storeId}/accounting/statement`),
       ]);
       if (seq !== loadSeqRef.current) return;
       setCategories(cats);
       setAccounts(accs);
       setEntries(ents);
+      setHasMoreEntries(ents.length === ENTRIES_PAGE_SIZE);
       setStatement(stmt);
       setAccountId((prev) =>
         accs.some((a) => a.id === prev) ? prev : accs.find((a) => a.is_default)?.id ?? accs[0]?.id ?? ""
@@ -101,6 +108,28 @@ export function AccountingPage() {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const loadMoreEntries = useCallback(async () => {
+    if (!storeId || !canReadAccounting || isLoadingMore || !hasMoreEntries) return;
+    const seq = loadSeqRef.current;
+    setIsLoadingMore(true);
+    try {
+      const nextPage = await apiFetch<FinancialEntry[]>(
+        `/stores/${storeId}/accounting/entries?limit=${ENTRIES_PAGE_SIZE}&offset=${entries.length}`
+      );
+      if (seq !== loadSeqRef.current || activeStoreIdRef.current !== storeId) return;
+      setEntries((prev) => [...prev, ...nextPage]);
+      setHasMoreEntries(nextPage.length === ENTRIES_PAGE_SIZE);
+    } catch (e) {
+      if (seq === loadSeqRef.current) {
+        setError((e as Error).message);
+      }
+    } finally {
+      if (seq === loadSeqRef.current) {
+        setIsLoadingMore(false);
+      }
+    }
+  }, [storeId, canReadAccounting, isLoadingMore, hasMoreEntries, entries.length]);
 
   if (!activeStore) return null;
 
@@ -274,6 +303,8 @@ export function AccountingPage() {
               <thead>
                 <tr>
                   <th>Type</th>
+                  <th>Category</th>
+                  <th>Cash Account</th>
                   <th>Description</th>
                   <th>Amount</th>
                   <th>Date</th>
@@ -282,35 +313,59 @@ export function AccountingPage() {
               <tbody>
                 {isLoading && entries.length === 0 ? (
                   <tr>
-                    <td colSpan={4} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
+                    <td colSpan={6} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
                       Loading entries...
                     </td>
                   </tr>
                 ) : entries.length === 0 ? (
                   <tr>
-                    <td colSpan={4} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
+                    <td colSpan={6} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
                       No income or expense entries recorded yet.
                     </td>
                   </tr>
                 ) : (
-                  entries.map((en) => (
-                    <tr key={en.id}>
-                      <td>
-                        <span className={`badge ${en.entry_type === "income" ? "badge-success" : "badge-danger"}`}>
-                          {en.entry_type.toUpperCase()}
-                        </span>
-                      </td>
-                      <td>{en.description}</td>
-                      <td style={{ fontWeight: 700 }}>
-                        {activeStore.currency_code} {Number(en.amount).toFixed(2)}
-                      </td>
-                      <td style={{ fontSize: 12, color: "var(--text-muted)" }}>{new Date(en.entry_date).toLocaleString()}</td>
-                    </tr>
-                  ))
+                  entries.map((en) => {
+                    const catName =
+                      en.category_name ??
+                      categories.find((c) => c.id === en.category_id)?.name ??
+                      "—";
+                    const accName =
+                      en.cash_account_name ??
+                      accounts.find((a) => a.id === en.cash_account_id)?.name ??
+                      "—";
+                    return (
+                      <tr key={en.id}>
+                        <td>
+                          <span className={`badge ${en.entry_type === "income" ? "badge-success" : "badge-danger"}`}>
+                            {en.entry_type.toUpperCase()}
+                          </span>
+                        </td>
+                        <td>{catName}</td>
+                        <td>{accName}</td>
+                        <td>{en.description}</td>
+                        <td style={{ fontWeight: 700 }}>
+                          {activeStore.currency_code} {Number(en.amount).toFixed(2)}
+                        </td>
+                        <td style={{ fontSize: 12, color: "var(--text-muted)" }}>{new Date(en.entry_date).toLocaleString()}</td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
               </table>
             </div>
+            {hasMoreEntries && (
+              <div style={{ padding: 12, borderTop: "1px solid var(--border)", display: "flex", justifyContent: "center" }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => void loadMoreEntries()}
+                  disabled={isLoadingMore}
+                >
+                  {isLoadingMore ? "Loading..." : "Load More"}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -452,11 +507,19 @@ export function AccountingPage() {
                 <span>Total Income</span>
                 <strong style={{ color: "var(--success)" }}>{statement.currency_code} {statement.income.total_income.toFixed(2)}</strong>
               </div>
+              {statement.cogs !== undefined && (
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span>Cost of Goods Sold (COGS)</span>
+                  <strong>{statement.currency_code} {statement.cogs.toFixed(2)}</strong>
+                </div>
+              )}
+              {statement.gross_profit !== undefined && (
+                <div style={{ display: "flex", justifyContent: "space-between", borderTop: "1px solid var(--border)", paddingTop: 6 }}>
+                  <span>Gross Profit</span>
+                  <strong>{statement.currency_code} {statement.gross_profit.toFixed(2)}</strong>
+                </div>
+              )}
               <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8 }}>
-                <span>POS Purchases</span>
-                <strong>{statement.currency_code} {statement.expenses.pos_purchases.toFixed(2)}</strong>
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between" }}>
                 <span>Operating Expenses</span>
                 <strong>{statement.currency_code} {statement.expenses.operating_expenses.toFixed(2)}</strong>
               </div>
@@ -470,6 +533,16 @@ export function AccountingPage() {
                   {statement.currency_code} {statement.net_profit.toFixed(2)}
                 </strong>
               </div>
+              <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8, paddingTop: 8, borderTop: "1px dashed var(--border)", fontSize: 12, color: "var(--text-muted)" }}>
+                <span>Inventory Purchases (ex-tax, cash outflow)</span>
+                <span>{statement.currency_code} {statement.expenses.pos_purchases.toFixed(2)}</span>
+              </div>
+              {(statement.expenses.purchase_tax_paid ?? 0) > 0 && (
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "var(--text-muted)" }}>
+                  <span>Purchase Tax Paid</span>
+                  <span>{statement.currency_code} {(statement.expenses.purchase_tax_paid ?? 0).toFixed(2)}</span>
+                </div>
+              )}
             </div>
           </div>
 

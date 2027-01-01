@@ -70,10 +70,10 @@ describe("AccountingPage (BUG-16)", () => {
           { id: "acc-1", store_id: "store-1", name: "Main Cash Drawer", account_type: "cash", balance: "1000.00", is_default: true },
         ]);
       }
-      if (path.endsWith("/accounting/entries") && !opts?.method) {
+      if (path.includes("/accounting/entries") && !opts?.method) {
         return Promise.resolve([]);
       }
-      if (path.endsWith("/accounting/entries") && opts?.method === "POST") {
+      if (path.includes("/accounting/entries") && opts?.method === "POST") {
         return Promise.resolve({ id: "ent-1" });
       }
       if (path.endsWith("/accounting/statement")) {
@@ -217,7 +217,7 @@ describe("AccountingPage (BUG-16)", () => {
       if (path === "/stores/store-2/accounting/entries" && opts?.method === "POST") {
         return entryPromise;
       }
-      if (path.endsWith("/accounting/entries")) return Promise.resolve([]);
+      if (path.includes("/accounting/entries")) return Promise.resolve([]);
       if (path.endsWith("/accounting/statement")) {
         return Promise.resolve({
           currency_code: "NPR",
@@ -287,7 +287,7 @@ describe("AccountingPage (BUG-16)", () => {
           { id: "acc-2", store_id: "store-1", name: "Main Bank", account_type: "bank", balance: "500.00", is_default: true },
         ];
       }
-      if (path.endsWith("/accounting/entries")) return [];
+      if (path.includes("/accounting/entries")) return [];
       if (path.endsWith("/accounting/statement")) {
         return {
           currency_code: "NPR",
@@ -322,5 +322,65 @@ describe("AccountingPage (BUG-16)", () => {
     expect(screen.getByText("Gross POS Sales")).toBeInTheDocument();
     expect(screen.getByText("Less: Tax Collected")).toBeInTheDocument();
     expect(screen.getByText("POS Sales Income (ex-tax)")).toBeInTheDocument();
+  });
+
+  it("displays Category and Cash Account columns and supports Load More pagination", async () => {
+    const firstPage = Array.from({ length: 50 }, (_, idx) => ({
+      id: `ent-${idx + 1}`,
+      store_id: "store-1",
+      entry_type: "expense" as const,
+      category_id: "cat-exp-1",
+      category_name: "Rent & Utilities",
+      cash_account_id: "acc-1",
+      cash_account_name: "Main Cash Drawer",
+      amount: "10.00",
+      description: `Entry ${idx + 1}`,
+      entry_date: "2027-01-01T10:00:00Z",
+    }));
+
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.endsWith("/accounting/categories")) return Promise.resolve([]);
+      if (path.endsWith("/accounting/accounts")) return Promise.resolve([]);
+      if (path.includes("/accounting/entries?limit=50&offset=0")) return Promise.resolve(firstPage);
+      if (path.includes("/accounting/entries?limit=50&offset=50")) {
+        return Promise.resolve([
+          {
+            id: "ent-51",
+            store_id: "store-1",
+            entry_type: "income",
+            category_id: "cat-inc-1",
+            category_name: "Delivery Income",
+            cash_account_id: "acc-2",
+            cash_account_name: "Nabil Bank",
+            amount: "25.00",
+            description: "Entry 51",
+            entry_date: "2027-01-01T09:00:00Z",
+          },
+        ]);
+      }
+      if (path.endsWith("/accounting/statement")) {
+        return Promise.resolve({
+          currency_code: "NPR",
+          income: { pos_sales: 0, other_income: 0, total_income: 0 },
+          cogs: 0,
+          gross_profit: 0,
+          expenses: { cogs: 0, pos_purchases: 0, operating_expenses: 0, total_expenses: 0 },
+          net_profit: 0,
+          balance_sheet: { cash_and_bank: 0, accounts_receivable: 0, accounts_payable: 0, net_position: 0 },
+        });
+      }
+      return Promise.resolve([]);
+    });
+
+    renderAccountingPage();
+    await screen.findByText("Entry 1");
+    expect(screen.getAllByText("Rent & Utilities").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Main Cash Drawer").length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Load More" }));
+    await screen.findByText("Entry 51");
+    expect(screen.getByText("Delivery Income")).toBeInTheDocument();
+    expect(screen.getByText("Nabil Bank")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load More" })).not.toBeInTheDocument();
   });
 });

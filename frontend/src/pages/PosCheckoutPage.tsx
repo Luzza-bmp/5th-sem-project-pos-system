@@ -245,6 +245,7 @@ export function PosCheckoutPage() {
     void queryClient.invalidateQueries({ queryKey: ["invoices", targetStoreId] });
     void queryClient.invalidateQueries({ queryKey: ["summary", targetStoreId] });
     void queryClient.invalidateQueries({ queryKey: ["analytics", targetStoreId] });
+    void queryClient.invalidateQueries({ queryKey: ["accounting", targetStoreId] });
     void queryClient.invalidateQueries({ queryKey: ["notifications", targetStoreId] });
     if (activeStoreIdRef.current !== targetStoreId) return;
     setErrorMsg(null);
