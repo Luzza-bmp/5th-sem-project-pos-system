@@ -3,34 +3,8 @@ import { Ban, Edit3, Printer, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { apiFetch, hasPermission, Invoice } from "../api/client";
+import { ReceiptModal } from "../components/ReceiptModal";
 import { useAuth } from "../context/AuthContext";
-
-interface ParsedCustomItem {
-  name: string;
-  qty: number;
-  line_total: number;
-}
-
-function parseCustomItems(raw: string | null | undefined): ParsedCustomItem[] {
-  if (!raw) return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null)
-      .map((item) => {
-        const qty = Number(item.qty);
-        const lineTotal = Number(item.line_total);
-        return {
-          name: typeof item.name === "string" && item.name.trim() ? item.name : "Custom Item",
-          qty: Number.isFinite(qty) && qty > 0 ? qty : 1,
-          line_total: Number.isFinite(lineTotal) ? lineTotal : 0,
-        };
-      });
-  } catch {
-    return [];
-  }
-}
 
 const ORDERS_PAGE_SIZE = 50;
 
@@ -575,70 +549,12 @@ export function OrdersHistoryPage() {
       )}
 
       {receiptInvoice && (
-        <div className="modal-backdrop receipt-print-modal">
-          <div className="modal-card">
-            <div style={{ textAlign: "center", borderBottom: "1px dashed var(--border)", paddingBottom: 12, marginBottom: 12 }}>
-              <h3 style={{ margin: 0 }}>{activeStore.store_name}</h3>
-              <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                Receipt #{receiptInvoice.invoice_number} · {new Date(receiptInvoice.created_at).toLocaleString()}
-              </div>
-            </div>
-            <div style={{ display: "grid", gap: 6, fontSize: 13, marginBottom: 12 }}>
-              {receiptInvoice.items.map((it) => (
-                <div key={it.id} style={{ display: "flex", justifyContent: "space-between" }}>
-                  <span>
-                    {it.product_name_snapshot} x {it.qty}
-                  </span>
-                  <span>
-                    {activeStore.currency_code} {Number(it.line_total).toFixed(2)}
-                  </span>
-                </div>
-              ))}
-              {parseCustomItems(receiptInvoice.custom_items_json).map((ci, idx) => (
-                <div key={idx} style={{ display: "flex", justifyContent: "space-between" }}>
-                  <span>
-                    {ci.name} (Custom) x {ci.qty}
-                  </span>
-                  <span>
-                    {activeStore.currency_code} {ci.line_total.toFixed(2)}
-                  </span>
-                </div>
-              ))}
-            </div>
-            <div style={{ borderTop: "1px dashed var(--border)", paddingTop: 10, fontSize: 13, display: "grid", gap: 4 }}>
-              <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span>Subtotal</span>
-                <span>{Number(receiptInvoice.subtotal).toFixed(2)}</span>
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span>Discount</span>
-                <span>-{Number(receiptInvoice.discount).toFixed(2)}</span>
-              </div>
-              {(Number(receiptInvoice.tax_rate ?? 0) > 0 || Number(receiptInvoice.tax_amount ?? 0) > 0) && (
-                <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <span>
-                    Tax ({Number(receiptInvoice.tax_rate ?? 0).toFixed(2)}%{receiptInvoice.is_tax_inclusive ? ", incl." : ""})
-                  </span>
-                  <span>{Number(receiptInvoice.tax_amount ?? 0).toFixed(2)}</span>
-                </div>
-              )}
-              <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 800, fontSize: 15 }}>
-                <span>Total</span>
-                <span>
-                  {activeStore.currency_code} {Number(receiptInvoice.total).toFixed(2)}
-                </span>
-              </div>
-            </div>
-            <div className="no-print" style={{ display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap", marginTop: 16 }}>
-              <button className="btn btn-secondary" onClick={() => window.print()}>
-                <Printer size={14} /> Print
-              </button>
-              <button className="btn btn-primary" onClick={() => setReceiptInvoice(null)}>
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
+        <ReceiptModal
+          invoice={receiptInvoice}
+          storeName={activeStore.store_name}
+          currency={activeStore.currency_code}
+          onClose={() => setReceiptInvoice(null)}
+        />
       )}
     </div>
   );

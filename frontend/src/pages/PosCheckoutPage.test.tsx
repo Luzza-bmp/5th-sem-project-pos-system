@@ -1398,4 +1398,40 @@ describe("PosCheckoutPage tax calculation", () => {
       expect(screen.queryByText("Store A checkout failed")).not.toBeInTheDocument();
     });
   });
+
+  it("renders store name, timestamp, and itemized lines in ReceiptModal after cash checkout (BUG-17)", async () => {
+    const baseImpl = mockApiFetch.getMockImplementation()!;
+    mockApiFetch.mockImplementation(async (path: string, opts?: RequestInit) => {
+      const res = await baseImpl(path, opts);
+      if (path.endsWith("/payments/verify")) {
+        const verified = res as { payment: unknown; invoice: Record<string, unknown> };
+        return {
+          ...verified,
+          invoice: {
+            ...verified.invoice,
+            items: [
+              {
+                id: "it-1",
+                product_id: "prod-1",
+                product_name_snapshot: "Organic Tea",
+                unit_type_snapshot: "pcs",
+                qty: 1,
+                unit_price: "1000.00",
+                line_total: "1000.00",
+              },
+            ],
+          },
+        };
+      }
+      return res;
+    });
+    renderPage();
+    fireEvent.click(await screen.findByText("Organic Tea"));
+    fireEvent.click(screen.getByRole("button", { name: /Checkout & Pay/i }));
+
+    await screen.findByText(/Receipt #INV-00001/i);
+    expect(screen.getByText("Pasaley Mart")).toBeInTheDocument();
+    expect(screen.getByText(/Organic Tea x 1/i)).toBeInTheDocument();
+    expect(screen.getByText(/Payment Verified/i)).toBeInTheDocument();
+  });
 });

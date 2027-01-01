@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Minus, Plus, Printer, QrCode, Search, ShoppingCart, Trash2, X } from "lucide-react";
+import { Minus, Plus, QrCode, Search, ShoppingCart, Trash2, X } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -13,6 +13,7 @@ import {
   PaymentProvider,
   Product,
 } from "../api/client";
+import { ReceiptModal } from "../components/ReceiptModal";
 import { useAuth } from "../context/AuthContext";
 import { playCheckoutSuccessBeep } from "../utils/sound";
 import { safeHttpUrl, safeImageUrl } from "../utils/url";
@@ -1158,48 +1159,14 @@ export function PosCheckoutPage() {
       )}
 
       {paidReceipt && (
-        <div className="modal-backdrop receipt-print-modal">
-          <div className="modal-card">
-            <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--success)", fontWeight: 700, fontSize: 17 }}>
-              <CheckCircle2 size={20} /> Receipt #{paidReceipt.invoice_number}
-            </div>
-            <p style={{ fontSize: 13, color: "var(--text-muted)" }}>
-              Order finalized for {currency} {Number(paidReceipt.total).toFixed(2)}.
-            </p>
-            <div style={{ borderTop: "1px dashed var(--border)", paddingTop: 10, marginBottom: 14, fontSize: 13, display: "grid", gap: 4 }}>
-              <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span>Subtotal</span>
-                <span>{currency} {Number(paidReceipt.subtotal).toFixed(2)}</span>
-              </div>
-              {Number(paidReceipt.discount) > 0 && (
-                <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <span>Discount</span>
-                  <span>-{currency} {Number(paidReceipt.discount).toFixed(2)}</span>
-                </div>
-              )}
-              {(Number(paidReceipt.tax_rate ?? 0) > 0 || Number(paidReceipt.tax_amount ?? 0) > 0) && (
-                <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <span>
-                    Tax ({Number(paidReceipt.tax_rate ?? 0).toFixed(2)}%{paidReceipt.is_tax_inclusive ? ", incl." : ""})
-                  </span>
-                  <span>{currency} {Number(paidReceipt.tax_amount ?? 0).toFixed(2)}</span>
-                </div>
-              )}
-              <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 800 }}>
-                <span>Total</span>
-                <span>{currency} {Number(paidReceipt.total).toFixed(2)}</span>
-              </div>
-            </div>
-            <div className="no-print" style={{ display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>
-              <button className="btn btn-secondary" onClick={() => window.print()}>
-                <Printer size={14} /> Print Receipt
-              </button>
-              <button className="btn btn-primary" onClick={() => setPaidReceipt(null)}>
-                Done
-              </button>
-            </div>
-          </div>
-        </div>
+        <ReceiptModal
+          invoice={paidReceipt}
+          storeName={activeStore?.store_name ?? "Store"}
+          currency={currency}
+          onClose={() => setPaidReceipt(null)}
+          closeLabel="Done"
+          showSuccessBadge
+        />
       )}
     </div>
   );

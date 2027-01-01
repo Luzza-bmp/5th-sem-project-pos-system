@@ -468,4 +468,40 @@ describe("OrdersHistoryPage safety, wrapping, and modal errors", () => {
     });
     confirmSpy.mockRestore();
   });
+
+  it("renders ReceiptModal with store name, timestamp, itemized lines, and locks discount for pending orders", async () => {
+    mockApiFetch.mockResolvedValueOnce([
+      {
+        ...sampleInvoices[0],
+        id: "inv-pending-1",
+        invoice_number: "INV-PEND-1",
+        status: "pending",
+        custom_items_json: JSON.stringify([{ name: "Gift Wrap", qty: 2, line_total: 100 }]),
+        items: [
+          {
+            id: "it-1",
+            product_id: "prod-1",
+            product_name_snapshot: "Organic Tea",
+            unit_type_snapshot: "pcs",
+            qty: 2,
+            unit_price: "500.00",
+            line_total: "1000.00",
+          },
+        ],
+      },
+    ]);
+
+    renderOrdersPage();
+    await screen.findByText("INV-PEND-1");
+
+    fireEvent.click(screen.getByTitle("View / Print Receipt"));
+    expect(await screen.findByText(/Receipt #INV-PEND-1/)).toBeInTheDocument();
+    expect(screen.getByText("Pasaley Mart")).toBeInTheDocument();
+    expect(screen.getByText(/Organic Tea x 2/)).toBeInTheDocument();
+    expect(screen.getByText(/Gift Wrap \(Custom\) x 2/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    fireEvent.click(screen.getByTitle("Edit Order"));
+    expect(screen.getByPlaceholderText("Discount")).toBeDisabled();
+  });
 });
