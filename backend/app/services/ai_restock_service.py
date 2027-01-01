@@ -1,6 +1,7 @@
 """AI Restocking Assistant: Groq structured extraction + RapidFuzz matching + Human-in-the-loop approval."""
 
 import json
+import logging
 import re
 import uuid
 from datetime import datetime, timezone
@@ -19,6 +20,7 @@ from app.models.stock_movement import StockMovement
 from app.schemas.ai import ParsedRestockItem, ParsedRestockPayload, RestockBatchReviewRequest
 
 MATCH_CONFIDENCE_THRESHOLD = 65.0
+logger = logging.getLogger("pasaley.ai_restock")
 
 
 def _fallback_parse_instruction(instruction_text: str) -> ParsedRestockPayload:
@@ -65,6 +67,7 @@ def _fallback_parse_instruction(instruction_text: str) -> ParsedRestockPayload:
 def _extract_with_groq(instruction_text: str) -> tuple[ParsedRestockPayload, str]:
     settings = get_settings()
     if not settings.groq_api_key:
+        logger.info("GROQ_API_KEY not configured; using fallback restock parser.")
         return _fallback_parse_instruction(instruction_text), "fallback"
 
     client = Groq(api_key=settings.groq_api_key)
@@ -110,8 +113,14 @@ def _extract_with_groq(instruction_text: str) -> tuple[ParsedRestockPayload, str
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"AI returned invalid restock structure: {exc}",
         ) from exc
-    except Exception:
+    except Exception as exc:
         # Graceful fallback if Groq API is unreachable
+        logger.warning(
+            "Groq restock extraction failed with model %s (%s: %s); falling back to regex parser.",
+            settings.groq_model,
+            type(exc).__name__,
+            exc,
+        )
         return _fallback_parse_instruction(instruction_text), "fallback"
 
 

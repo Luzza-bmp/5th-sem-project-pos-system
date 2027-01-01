@@ -186,3 +186,24 @@ def test_default_groq_model_uses_active_model():
     from app.config import Settings
 
     assert Settings.model_fields["groq_model"].default == "openai/gpt-oss-120b"
+
+
+def test_groq_fallback_logs_warning(monkeypatch, caplog):
+    import logging
+    from unittest.mock import MagicMock
+    from app.config import get_settings
+    from app.services.ai_restock_service import _extract_with_groq
+
+    monkeypatch.setattr(get_settings(), "groq_api_key", "test-groq-key")
+    mock_client = MagicMock()
+    mock_client.chat.completions.create.side_effect = RuntimeError("model_not_found")
+    monkeypatch.setattr("app.services.ai_restock_service.Groq", lambda api_key: mock_client)
+
+    with caplog.at_level(logging.WARNING, logger="pasaley.ai_restock"):
+        parsed, provider = _extract_with_groq("Add 5 Wai Wai")
+
+    assert provider == "fallback"
+    assert len(parsed.items) == 1
+    assert parsed.items[0].item_name == "Wai Wai"
+    assert parsed.items[0].quantity == 5
+    assert any("Groq restock extraction failed" in rec.message for rec in caplog.records)
