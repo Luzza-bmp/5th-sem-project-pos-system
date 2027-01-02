@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowRight, BarChart3, CreditCard, DollarSign, PackagePl
 import { useNavigate } from "react-router-dom";
 import { apiFetch, hasPermission } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+import { getOrderStatusBadgeClass } from "../utils/orderStatus";
 
 interface StoreSummaryReport {
   store_name: string;
@@ -80,6 +81,8 @@ export function DashboardPage() {
 
   const totalPaymentAmount =
     analytics?.payment_breakdown.reduce((acc, item) => acc + item.amount, 0) ?? 0;
+  const recentOrders = analytics?.recent_orders ?? [];
+  const visibleRecentOrders = recentOrders.slice(0, 8);
 
   return (
     <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 18 }}>
@@ -283,13 +286,17 @@ export function DashboardPage() {
               }}
             >
               <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <TrendingUp size={17} /> Today&apos;s Recent Orders ({analytics.recent_orders.length})
+                <TrendingUp size={17} /> Today&apos;s Recent Orders (
+                {recentOrders.length > 8
+                  ? `Showing ${visibleRecentOrders.length} of ${recentOrders.length}`
+                  : visibleRecentOrders.length}
+                )
               </span>
               <button className="btn btn-secondary" style={{ padding: "5px 10px", fontSize: 12 }} onClick={() => navigate("/orders")}>
                 View All Orders <ArrowRight size={13} />
               </button>
             </div>
-            {analytics.recent_orders.length === 0 ? (
+            {recentOrders.length === 0 ? (
               <div style={{ padding: 18, fontSize: 13, color: "var(--text-muted)" }}>No orders recorded today.</div>
             ) : (
               <div className="table-wrap">
@@ -305,14 +312,14 @@ export function DashboardPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {analytics.recent_orders.slice(0, 8).map((o) => (
+                    {visibleRecentOrders.map((o) => (
                       <tr key={o.id}>
                         <td style={{ fontWeight: 700, whiteSpace: "nowrap" }}>{o.invoice_number}</td>
                         <td>{o.order_type.toUpperCase()}</td>
                         <td>{o.customer_name}</td>
                         <td>{o.payment_method.toUpperCase()}</td>
                         <td>
-                          <span className={`badge ${o.status === "paid" ? "badge-success" : "badge-neutral"}`}>{o.status}</span>
+                          <span className={`badge ${getOrderStatusBadgeClass(o.status)}`}>{o.status}</span>
                         </td>
                         <td style={{ fontWeight: 700, whiteSpace: "nowrap" }}>
                           {currency} {o.total.toFixed(2)}

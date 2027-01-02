@@ -97,7 +97,7 @@ export function ActivitySearchPage() {
   };
 
   return (
-    <div style={{ display: "grid", gap: 16 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
         <div>
           <h2 style={{ margin: 0 }}>Activity Feed & Operational Audit</h2>
@@ -105,10 +105,10 @@ export function ActivitySearchPage() {
             Paginated cross-device activity feed and store-wide operational audit events.
           </div>
         </div>
-        <form onSubmit={handleFilterSubmit} style={{ display: "flex", gap: 8 }}>
+        <form onSubmit={handleFilterSubmit} style={{ display: "flex", gap: 8, flexWrap: "wrap", maxWidth: "100%" }}>
           <input
             className="input"
-            style={{ width: 210 }}
+            style={{ flex: "1 1 180px", minWidth: 0, maxWidth: "100%" }}
             placeholder="Filter by device name..."
             value={deviceInput}
             onChange={(e) => setDeviceInput(e.target.value)}
@@ -121,8 +121,9 @@ export function ActivitySearchPage() {
 
       {error && <div className="badge badge-danger">{error}</div>}
 
-      <div className="card" style={{ padding: 0, overflowX: "auto" }}>
-        <table className="table">
+      <div className="card" style={{ padding: 0 }}>
+        <div className="table-wrap">
+          <table className="table">
           <thead>
             <tr>
               <th>Time</th>
@@ -172,9 +173,10 @@ export function ActivitySearchPage() {
             )}
           </tbody>
         </table>
+        </div>
       </div>
 
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
         <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
           Showing page {page} of {totalPages} ({data?.total ?? 0} total events)
         </div>

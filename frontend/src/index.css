@@ -202,6 +202,7 @@ textarea {
   padding: 9px 15px;
   font-size: 14px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -380,6 +381,11 @@ textarea {
   vertical-align: middle;
 }
 
+.table-compact th,
+.table-compact td {
+  padding: 9px 8px;
+}
+
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -456,6 +462,26 @@ textarea {
   max-height: 360px;
   overflow-y: auto;
   padding: 8px;
+}
+
+.search-dropdown-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  padding: 6px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.search-dropdown-item:hover,
+.search-dropdown-item:focus-visible {
+  background: var(--surface-subtle);
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
 }
 
 .notif-wrapper {

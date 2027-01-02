@@ -481,7 +481,7 @@ export function StaffSettingsPage() {
                     <div style={{ display: "flex", gap: 6 }}>
                       <button
                         className="btn btn-secondary"
-                        style={{ padding: "5px 10px", fontSize: 12 }}
+                        style={{ padding: "5px 10px", fontSize: 12, flexShrink: 0 }}
                         onClick={() => {
                           setEditingMember(m);
                           setEditError(null);

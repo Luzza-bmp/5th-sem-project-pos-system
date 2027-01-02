@@ -3,6 +3,7 @@ import { BarChart3, Download, FileText, TrendingUp } from "lucide-react";
 import { useEffect, useState } from "react";
 import { apiFetch, apiFetchBlob } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+import { getOrderStatusBadgeClass } from "../utils/orderStatus";
 
 interface AnalyticsReport {
   period: string;
@@ -318,46 +319,48 @@ export function InvoicesReportsPage() {
             </div>
           </div>
 
-          <div className="card" style={{ padding: 0, overflowX: "auto" }}>
+          <div className="card" style={{ padding: 0 }}>
             <div style={{ padding: "14px 18px", fontWeight: 700, borderBottom: "1px solid var(--border)" }}>
               Transaction & Order Report ({report.recent_orders.length})
             </div>
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Bill #</th>
-                  <th>Type</th>
-                  <th>Customer</th>
-                  <th>Payment</th>
-                  <th>Status</th>
-                  <th>Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {report.recent_orders.length === 0 ? (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
                   <tr>
-                    <td colSpan={6} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
-                      No transactions found for this period.
-                    </td>
+                    <th>Bill #</th>
+                    <th>Type</th>
+                    <th>Customer</th>
+                    <th>Payment</th>
+                    <th>Status</th>
+                    <th>Total</th>
                   </tr>
-                ) : (
-                  report.recent_orders.map((o) => (
-                    <tr key={o.id}>
-                      <td style={{ fontWeight: 700 }}>{o.invoice_number}</td>
-                      <td>{o.order_type.toUpperCase()}</td>
-                      <td>{o.customer_name}</td>
-                      <td>{o.payment_method.toUpperCase()}</td>
-                      <td>
-                        <span className={`badge ${o.status === "paid" ? "badge-success" : "badge-neutral"}`}>{o.status}</span>
-                      </td>
-                      <td style={{ fontWeight: 700 }}>
-                        {currency} {o.total.toFixed(2)}
+                </thead>
+                <tbody>
+                  {report.recent_orders.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
+                        No transactions found for this period.
                       </td>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+                  ) : (
+                    report.recent_orders.map((o) => (
+                      <tr key={o.id}>
+                        <td style={{ fontWeight: 700 }}>{o.invoice_number}</td>
+                        <td>{o.order_type.toUpperCase()}</td>
+                        <td>{o.customer_name}</td>
+                        <td>{o.payment_method.toUpperCase()}</td>
+                        <td>
+                          <span className={`badge ${getOrderStatusBadgeClass(o.status)}`}>{o.status}</span>
+                        </td>
+                        <td style={{ fontWeight: 700 }}>
+                          {currency} {o.total.toFixed(2)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </>
       )}

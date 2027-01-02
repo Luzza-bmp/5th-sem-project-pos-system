@@ -222,4 +222,14 @@ describe("ActivitySearchPage filter & pagination (BUG-22)", () => {
 
     expect(screen.getByText('No audit events match device "MissingTerminal".')).toBeInTheDocument();
   });
+
+  it("wraps table in .table-wrap and enables flexWrap on pagination controls", async () => {
+    const { container } = render(<ActivitySearchPage />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.querySelector(".table-wrap table.table")).not.toBeNull();
+    const paginationContainer = screen.getByText(/Showing page/i).parentElement;
+    expect(paginationContainer?.style.flexWrap).toBe("wrap");
+  });
 });
