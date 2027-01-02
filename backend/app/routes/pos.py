@@ -1,11 +1,14 @@
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.database import get_db
 from app.dependencies import StoreContext, require_permission, resolve_member_permissions
 from app.models.invoice import Invoice
+from app.schemas.common import PG_INT32_MAX, escape_like_pattern
 from app.schemas.pos import (
     InvoiceCreateRequest,
     InvoiceOut,
@@ -25,16 +28,38 @@ router = APIRouter(prefix="/stores/{store_id}/invoices", tags=["POS Invoices"])
 
 @router.get("", response_model=list[InvoiceOut])
 def list_invoices(
+    q: str | None = Query(default=None, max_length=100),
+    status_filter: Literal["draft", "pending_payment", "pending", "paid", "cancelled", "refunded"] | None = Query(
+        default=None,
+        alias="status",
+    ),
+    order_type: Literal["sale", "purchase"] | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=PG_INT32_MAX),
     ctx: StoreContext = Depends(require_permission("reports:read")),
     db: Session = Depends(get_db),
 ):
-    return (
+    query = (
         db.query(Invoice)
         .options(selectinload(Invoice.items), selectinload(Invoice.payments))
         .filter(Invoice.store_id == ctx.store.id)
-        .order_by(Invoice.created_at.desc(), Invoice.id.desc())
+    )
+    if status_filter == "pending_payment":
+        query = query.filter(Invoice.status.in_(("pending_payment", "pending")))
+    elif status_filter is not None:
+        query = query.filter(Invoice.status == status_filter)
+    if order_type is not None:
+        query = query.filter(Invoice.order_type == order_type)
+    if q and q.strip():
+        pattern = f"%{escape_like_pattern(q.strip())}%"
+        query = query.filter(
+            or_(
+                Invoice.invoice_number.ilike(pattern, escape="\\"),
+                Invoice.customer_name.ilike(pattern, escape="\\"),
+            )
+        )
+    return (
+        query.order_by(Invoice.created_at.desc(), Invoice.id.desc())
         .offset(offset)
         .limit(limit)
         .all()

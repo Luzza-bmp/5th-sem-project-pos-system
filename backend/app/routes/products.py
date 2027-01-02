@@ -67,16 +67,26 @@ def _raise_product_integrity_error(db: Session, exc: IntegrityError) -> NoReturn
 
 @router.get("", response_model=list[ProductOut])
 def list_products(
-    q: str | None = Query(default=None, description="Search by product name, SKU, or category"),
+    q: str | None = Query(default=None, max_length=100, description="Search by product name, SKU, or category"),
     include_inactive: bool = Query(default=False),
+    downloadable_only: bool = Query(default=False),
+    stock_status: Literal["out", "low", "alert"] | None = Query(default=None),
     limit: int = Query(default=200, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=PG_INT32_MAX),
     ctx: StoreContext = Depends(require_permission("product:read")),
     db: Session = Depends(get_db),
 ):
     query = db.query(Product).filter(Product.store_id == ctx.store.id)
-    if not include_inactive:
+    if downloadable_only:
+        query = query.filter(Product.is_downloadable.is_(True), Product.is_active.is_(True))
+    elif not include_inactive:
         query = query.filter(Product.is_active.is_(True))
+    if stock_status == "out":
+        query = query.filter(Product.stock_qty == 0)
+    elif stock_status == "low":
+        query = query.filter(Product.stock_qty > 0, Product.stock_qty <= Product.low_stock_threshold)
+    elif stock_status == "alert":
+        query = query.filter(Product.stock_qty <= Product.low_stock_threshold)
     if q:
         cleaned_q = q.strip()
         if cleaned_q:
@@ -359,7 +369,7 @@ def list_stock_movements(
     product_id: uuid.UUID | None = Query(default=None),
     movement_type: Literal["purchase", "sale", "restock", "adjustment", "damage", "return"] | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=PG_INT32_MAX),
     ctx: StoreContext = Depends(require_permission("product:read")),
     db: Session = Depends(get_db),
 ):

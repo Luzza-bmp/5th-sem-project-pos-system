@@ -97,8 +97,17 @@ describe("PartiesPage permission gating (H-11)", () => {
       permissions: ["parties:read", "parties:write"],
     };
     mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
-      if (path === "/stores/store-1/parties" && !opts?.method) {
-        return Promise.resolve(sampleParties);
+      if (path === "/stores/store-1/parties/summary" && !opts?.method) {
+        return Promise.resolve({
+          total_receivable: "200.00",
+          total_payable: "450.00",
+          customer_count: 1,
+          supplier_count: 1,
+        });
+      }
+      if (path.startsWith("/stores/store-1/parties?") && !opts?.method) {
+        const isCustomer = path.includes("party_type=customer");
+        return Promise.resolve(sampleParties.filter((p) => p.party_type === (isCustomer ? "customer" : "supplier")));
       }
       return Promise.resolve({});
     });
@@ -185,8 +194,14 @@ describe("PartiesPage permission gating (H-11)", () => {
     });
 
     mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
-      if (path === "/stores/store-1/parties" && !opts?.method) return Promise.resolve(sampleParties);
-      if (path === "/stores/store-2/parties" && !opts?.method) return Promise.resolve(store2Parties);
+      if (path === "/stores/store-1/parties/summary" && !opts?.method) {
+        return Promise.resolve({ total_receivable: "200.00", total_payable: "450.00", customer_count: 1, supplier_count: 1 });
+      }
+      if (path === "/stores/store-2/parties/summary" && !opts?.method) {
+        return Promise.resolve({ total_receivable: "0.00", total_payable: "450.00", customer_count: 0, supplier_count: 1 });
+      }
+      if (path.startsWith("/stores/store-1/parties?") && !opts?.method) return Promise.resolve(sampleParties.filter((p) => p.party_type === "supplier"));
+      if (path.startsWith("/stores/store-2/parties?") && !opts?.method) return Promise.resolve(store2Parties);
       if (path === "/stores/store-2/parties" && opts?.method === "POST") return createPromise;
       return Promise.resolve({});
     });
@@ -237,8 +252,11 @@ describe("PartiesPage permission gating (H-11)", () => {
       resolveSettle = res;
     });
     mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path === "/stores/store-2/parties/summary" && !opts?.method) {
+        return Promise.resolve({ total_receivable: "0.00", total_payable: "0.00", customer_count: 0, supplier_count: 1 });
+      }
       if (path === "/stores/store-2/parties/party-s2-1" && opts?.method === "PATCH") return settlePromise;
-      if (path === "/stores/store-2/parties" && !opts?.method) return Promise.resolve(store2Parties);
+      if (path.startsWith("/stores/store-2/parties?") && !opts?.method) return Promise.resolve(store2Parties);
       return Promise.resolve({});
     });
 
@@ -293,7 +311,10 @@ describe("PartiesPage permission gating (H-11)", () => {
       sampleParties[0],
     ];
     mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
-      if (path === "/stores/store-1/parties" && !opts?.method) return Promise.resolve(partiesWithZero);
+      if (path === "/stores/store-1/parties/summary" && !opts?.method) {
+        return Promise.resolve({ total_receivable: "0.00", total_payable: "450.00", customer_count: 0, supplier_count: 2 });
+      }
+      if (path.startsWith("/stores/store-1/parties?") && !opts?.method) return Promise.resolve(partiesWithZero);
       return Promise.resolve({});
     });
 
@@ -314,7 +335,7 @@ describe("PartiesPage permission gating (H-11)", () => {
     expect(patchCalls).toHaveLength(0);
   });
 
-  it("syncs tab and search filter from ?tab=customer&q= URL params (L-04)", async () => {
+  it("syncs tab and search filter from ?tab=customer&q= URL params, shows search empty state, and resets on store switch (L-04, Low #12)", async () => {
     const extraCustomer: Party = {
       ...sampleParties[1],
       id: "party-3",
@@ -322,13 +343,28 @@ describe("PartiesPage permission gating (H-11)", () => {
       phone: "9822222222",
     };
     mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
-      if (path === "/stores/store-1/parties" && !opts?.method) {
-        return Promise.resolve([...sampleParties, extraCustomer]);
+      if (path === "/stores/store-1/parties/summary" && !opts?.method) {
+        return Promise.resolve({ total_receivable: "200.00", total_payable: "450.00", customer_count: 2, supplier_count: 1 });
+      }
+      if (path.startsWith("/stores/store-1/parties?") && path.includes("q=Asha") && !opts?.method) {
+        return Promise.resolve([sampleParties[1]]);
+      }
+      if (path.startsWith("/stores/store-1/parties?") && path.includes("q=9822") && !opts?.method) {
+        return Promise.resolve([extraCustomer]);
+      }
+      if (path.startsWith("/stores/store-1/parties?") && path.includes("q=NoMatch") && !opts?.method) {
+        return Promise.resolve([]);
+      }
+      if (path.startsWith("/stores/store-2/parties?") && !opts?.method) {
+        return Promise.resolve([]);
+      }
+      if (path.startsWith("/stores/store-1/parties?") && !opts?.method) {
+        return Promise.resolve([sampleParties[1], extraCustomer]);
       }
       return Promise.resolve({});
     });
 
-    renderPartiesPage(["/parties?tab=customer&q=Asha"]);
+    const { rerenderPage } = renderPartiesPage(["/parties?tab=customer&q=Asha"]);
 
     await screen.findByText("Asha Kirana");
     expect(screen.queryByText("Bina Store")).not.toBeInTheDocument();
@@ -336,14 +372,32 @@ describe("PartiesPage permission gating (H-11)", () => {
     expect((screen.getByLabelText("Search parties") as HTMLInputElement).value).toBe("Asha");
 
     fireEvent.change(screen.getByLabelText("Search parties"), { target: { value: "9822" } });
-    expect(screen.getByText("Bina Store")).toBeInTheDocument();
+    await screen.findByText("Bina Store");
     expect(screen.queryByText("Asha Kirana")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Search parties"), { target: { value: "NoMatch" } });
+    await screen.findByText("No matching customers found.");
+
+    mockActiveStore = { ...mockActiveStore, store_id: "store-2", store_name: "Store 2" };
+    rerenderPage();
+    await waitFor(() => {
+      expect((screen.getByLabelText("Search parties") as HTMLInputElement).value).toBe("");
+    });
+    expect(await screen.findByText("No customers added yet.")).toBeInTheDocument();
   });
 
-  it("shows loading state while fetching and renders email input with type=email", async () => {
+  it("shows loading state while fetching, enforces maxLength, and renders KPI totals from /parties/summary", async () => {
     let resolveParties!: (v: Party[]) => void;
     mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
-      if (path === "/stores/store-1/parties" && !opts?.method) {
+      if (path === "/stores/store-1/parties/summary" && !opts?.method) {
+        return Promise.resolve({
+          total_receivable: "9999.50",
+          total_payable: "1234.25",
+          customer_count: 250,
+          supplier_count: 100,
+        });
+      }
+      if (path.startsWith("/stores/store-1/parties?") && !opts?.method) {
         return new Promise((resolve) => {
           resolveParties = resolve;
         });
@@ -354,8 +408,13 @@ describe("PartiesPage permission gating (H-11)", () => {
     renderPartiesPage();
     expect(screen.getByText("Loading...")).toBeInTheDocument();
     expect((screen.getByPlaceholderText("Email") as HTMLInputElement).type).toBe("email");
+    expect((screen.getByPlaceholderText("Supplier Name") as HTMLInputElement).maxLength).toBe(255);
+    expect((screen.getByPlaceholderText("Phone") as HTMLInputElement).maxLength).toBe(40);
+    expect((screen.getByPlaceholderText("Email") as HTMLInputElement).maxLength).toBe(255);
 
-    resolveParties?.(sampleParties);
+    resolveParties?.(sampleParties.filter((p) => p.party_type === "supplier"));
     await screen.findByText("Himalayan Distributors");
+    expect(await screen.findByText("NPR 9999.50")).toBeInTheDocument();
+    expect(screen.getByText("NPR 1234.25")).toBeInTheDocument();
   });
 });

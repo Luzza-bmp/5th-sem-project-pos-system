@@ -212,6 +212,13 @@ export interface Party {
   created_at: string;
 }
 
+export interface PartySummary {
+  total_receivable: string;
+  total_payable: string;
+  customer_count: number;
+  supplier_count: number;
+}
+
 export interface LedgerCategory {
   id: string;
   store_id: string;

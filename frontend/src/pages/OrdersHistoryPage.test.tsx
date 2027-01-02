@@ -152,16 +152,22 @@ describe("OrdersHistoryPage safety, wrapping, and modal errors", () => {
     });
   });
 
-  it("filters orders by pending_payment status (BUG-17)", async () => {
-    mockApiFetch.mockResolvedValueOnce([
-      ...sampleInvoices,
-      {
-        ...sampleInvoices[0],
-        id: "inv-2",
-        invoice_number: "INV-00002",
-        status: "pending_payment",
-      },
-    ]);
+  it("filters orders by pending_payment status via server query params (BUG-17)", async () => {
+    const pendingInvoice = {
+      ...sampleInvoices[0],
+      id: "inv-2",
+      invoice_number: "INV-00002",
+      status: "pending_payment",
+    };
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.includes("status=pending_payment")) {
+        return Promise.resolve([pendingInvoice]);
+      }
+      if (path.startsWith("/stores/store-1/invoices?")) {
+        return Promise.resolve([sampleInvoices[0], pendingInvoice]);
+      }
+      return Promise.resolve([]);
+    });
 
     renderOrdersPage();
     await screen.findByText("INV-00001");
@@ -170,8 +176,13 @@ describe("OrdersHistoryPage safety, wrapping, and modal errors", () => {
     fireEvent.change(screen.getByLabelText("Filter by status"), {
       target: { value: "pending_payment" },
     });
-    expect(screen.queryByText("INV-00001")).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByText("INV-00001")).not.toBeInTheDocument();
+    });
     expect(screen.getByText("INV-00002")).toBeInTheDocument();
+    expect(mockApiFetch).toHaveBeenCalledWith(
+      expect.stringContaining("/stores/store-1/invoices?limit=50&offset=0&status=pending_payment")
+    );
   });
 
   it("hides edit, void, and return actions for cashiers without orders:manage", async () => {
@@ -294,7 +305,7 @@ describe("OrdersHistoryPage safety, wrapping, and modal errors", () => {
     });
   });
 
-  it("prefills search from ?q= URL parameter and filters orders by bill # or customer (L-04)", async () => {
+  it("prefills search from ?q= URL parameter, queries server, and resets searchQuery on store switch (L-04, Low #12)", async () => {
     const secondInvoice = {
       ...sampleInvoices[0],
       id: "inv-2",
@@ -302,21 +313,37 @@ describe("OrdersHistoryPage safety, wrapping, and modal errors", () => {
       customer_name: "Sita Devi",
     };
     mockApiFetch.mockImplementation((path: string) => {
+      if (path.startsWith("/stores/store-1/invoices?") && path.includes("q=INV-00099")) {
+        return Promise.resolve([secondInvoice]);
+      }
+      if (path.startsWith("/stores/store-1/invoices?") && path.includes("q=Walk-in")) {
+        return Promise.resolve([sampleInvoices[0]]);
+      }
+      if (path.startsWith("/stores/store-2/invoices?")) {
+        return Promise.resolve([]);
+      }
       if (path.startsWith("/stores/store-1/invoices")) {
         return Promise.resolve([sampleInvoices[0], secondInvoice]);
       }
       return Promise.resolve([]);
     });
 
-    renderOrdersPage(["/orders?q=INV-00099"]);
+    const { rerenderPage } = renderOrdersPage(["/orders?q=INV-00099"]);
 
     await screen.findByText("INV-00099");
     expect(screen.queryByText("INV-00001")).not.toBeInTheDocument();
     expect((screen.getByLabelText("Search orders") as HTMLInputElement).value).toBe("INV-00099");
 
     fireEvent.change(screen.getByLabelText("Search orders"), { target: { value: "Walk-in" } });
-    expect(screen.getByText("INV-00001")).toBeInTheDocument();
+    await screen.findByText("INV-00001");
     expect(screen.queryByText("INV-00099")).not.toBeInTheDocument();
+
+    mockActiveStore = { ...mockActiveStore, store_id: "store-2", store_name: "Store 2" };
+    rerenderPage();
+    await waitFor(() => {
+      expect((screen.getByLabelText("Search orders") as HTMLInputElement).value).toBe("");
+    });
+    expect(await screen.findByText("No orders recorded yet.")).toBeInTheDocument();
   });
 
   it("disables discount and omits it from PATCH when editing a paid invoice", async () => {
@@ -358,10 +385,10 @@ describe("OrdersHistoryPage safety, wrapping, and modal errors", () => {
 
     renderOrdersPage();
     expect(screen.getByText("Loading orders...")).toBeInTheDocument();
-    expect(screen.queryByText("No orders found.")).not.toBeInTheDocument();
+    expect(screen.queryByText("No orders recorded yet.")).not.toBeInTheDocument();
 
     resolveFetch([]);
-    expect(await screen.findByText("No orders found.")).toBeInTheDocument();
+    expect(await screen.findByText("No orders recorded yet.")).toBeInTheDocument();
   });
 
   it("validates returnReason length and editDiscount/customer_name null normalization", async () => {

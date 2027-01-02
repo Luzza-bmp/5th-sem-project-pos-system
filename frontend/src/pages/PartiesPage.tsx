@@ -2,8 +2,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Plus, Truck, UserCheck } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
-import { apiFetch, hasPermission, Party } from "../api/client";
+import { apiFetch, hasPermission, Party, PartySummary } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+import { useDebouncedValue } from "../utils/useDebouncedValue";
+
+const PARTIES_PAGE_SIZE = 50;
 
 export function PartiesPage() {
   const { activeStore } = useAuth();
@@ -14,8 +17,12 @@ export function PartiesPage() {
   const urlSearch = searchParams.get("q") ?? "";
   const loadSeqRef = useRef(0);
   const [parties, setParties] = useState<Party[]>([]);
+  const [summary, setSummary] = useState<PartySummary | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [tab, setTab] = useState<"supplier" | "customer">(urlTab === "customer" ? "customer" : "supplier");
   const [searchQuery, setSearchQuery] = useState(urlSearch);
+  const debouncedSearch = useDebouncedValue(searchQuery, 250);
 
   useEffect(() => {
     if (urlTab === "supplier" || urlTab === "customer") {
@@ -48,10 +55,21 @@ export function PartiesPage() {
   const storeId = activeStore?.store_id;
   const activeStoreIdRef = useRef(storeId);
   activeStoreIdRef.current = storeId;
+  const prevStoreIdRef = useRef(storeId);
+  const summarySeqRef = useRef(0);
 
   useEffect(() => {
+    const storeChanged = prevStoreIdRef.current !== undefined && prevStoreIdRef.current !== storeId;
+    prevStoreIdRef.current = storeId;
     loadSeqRef.current += 1;
+    summarySeqRef.current += 1;
     setParties([]);
+    setSummary(null);
+    setHasMore(false);
+    setIsLoadingMore(false);
+    if (storeChanged) {
+      setSearchQuery("");
+    }
     setName("");
     setPhone("");
     setEmail("");
@@ -65,44 +83,71 @@ export function PartiesPage() {
     setError(null);
   }, [storeId]);
 
-  const loadParties = useCallback(async () => {
+  const loadSummary = useCallback(async () => {
     if (!storeId) return;
-    const seq = ++loadSeqRef.current;
-    setIsLoading(true);
+    const seq = ++summarySeqRef.current;
     try {
-      const data = await apiFetch<Party[]>(`/stores/${storeId}/parties`);
-      if (seq !== loadSeqRef.current) return;
-      setParties(data);
-    } catch (e) {
-      if (seq !== loadSeqRef.current) return;
-      setError((e as Error).message);
-    } finally {
-      if (seq === loadSeqRef.current) {
-        setIsLoading(false);
-      }
+      const data = await apiFetch<PartySummary>(`/stores/${storeId}/parties/summary`);
+      if (seq !== summarySeqRef.current) return;
+      setSummary(data);
+    } catch {
+      // List endpoint handles error banner; summary falls back cleanly.
     }
   }, [storeId]);
 
+  const loadParties = useCallback(
+    async (offset = 0, append = false, limit = PARTIES_PAGE_SIZE) => {
+      if (!storeId) return;
+      const seq = ++loadSeqRef.current;
+      if (append) {
+        setIsLoadingMore(true);
+      } else {
+        setIsLoading(true);
+      }
+      try {
+        const params = new URLSearchParams({
+          party_type: tab,
+          limit: String(limit),
+          offset: String(offset),
+        });
+        const trimmedQ = debouncedSearch.trim();
+        if (trimmedQ) params.set("q", trimmedQ);
+        const data = await apiFetch<Party[]>(`/stores/${storeId}/parties?${params.toString()}`);
+        if (seq !== loadSeqRef.current) return;
+        const rows = Array.isArray(data) ? data : [];
+        setParties((prev) => {
+          if (!append) return rows;
+          const seen = new Set(prev.map((p) => p.id));
+          return [...prev, ...rows.filter((p) => !seen.has(p.id))];
+        });
+        setHasMore(rows.length === limit);
+      } catch (e) {
+        if (seq !== loadSeqRef.current) return;
+        setError((e as Error).message);
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setIsLoading(false);
+          setIsLoadingMore(false);
+        }
+      }
+    },
+    [storeId, tab, debouncedSearch]
+  );
+
   useEffect(() => {
-    void loadParties();
+    void loadSummary();
+  }, [loadSummary]);
+
+  useEffect(() => {
+    void loadParties(0, false);
   }, [loadParties]);
 
   if (!activeStore) return null;
 
   const canWriteParties = hasPermission(activeStore, "parties:write");
-  const normalizedQuery = searchQuery.trim().toLowerCase();
-  const filtered = parties.filter((p) => {
-    if (p.party_type !== tab) return false;
-    if (normalizedQuery) {
-      const matchesName = p.name.toLowerCase().includes(normalizedQuery);
-      const matchesPhone = (p.phone ?? "").toLowerCase().includes(normalizedQuery);
-      const matchesEmail = (p.email ?? "").toLowerCase().includes(normalizedQuery);
-      if (!matchesName && !matchesPhone && !matchesEmail) return false;
-    }
-    return true;
-  });
-  const totalReceivable = parties.reduce((s, p) => s + Number(p.receivable_balance), 0);
-  const totalPayable = parties.reduce((s, p) => s + Number(p.payable_balance), 0);
+  const hasSearch = searchQuery.trim().length > 0;
+  const totalReceivable = summary ? Number(summary.total_receivable) : 0;
+  const totalPayable = summary ? Number(summary.total_payable) : 0;
 
   const handleTabChange = (nextTab: "supplier" | "customer") => {
     setTab(nextTab);
@@ -140,7 +185,10 @@ export function PartiesPage() {
       setOpeningBalance("0");
       setReceivable("0");
       setPayable("0");
-      await loadParties();
+      await Promise.all([
+        loadSummary(),
+        loadParties(0, false, Math.min(200, Math.max(PARTIES_PAGE_SIZE, parties.length))),
+      ]);
     } catch (err) {
       if (activeStoreIdRef.current !== targetStoreId) return;
       setError((err as Error).message);
@@ -163,7 +211,10 @@ export function PartiesPage() {
       });
       void queryClient.invalidateQueries({ queryKey: ["summary", targetStoreId] });
       if (activeStoreIdRef.current !== targetStoreId) return;
-      await loadParties();
+      await Promise.all([
+        loadSummary(),
+        loadParties(0, false, Math.min(200, Math.max(PARTIES_PAGE_SIZE, parties.length))),
+      ]);
     } catch (err) {
       if (activeStoreIdRef.current !== targetStoreId) return;
       setError((err as Error).message);
@@ -225,15 +276,15 @@ export function PartiesPage() {
         <form className="card" style={{ padding: 16, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 10, alignItems: "end" }} onSubmit={handleCreate}>
           <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
             {tab === "supplier" ? "Supplier Name" : "Customer Name"}
-            <input className="input" placeholder={`${tab === "supplier" ? "Supplier" : "Customer"} Name`} value={name} onChange={(e) => setName(e.target.value)} required />
+            <input className="input" placeholder={`${tab === "supplier" ? "Supplier" : "Customer"} Name`} maxLength={255} value={name} onChange={(e) => setName(e.target.value)} required />
           </label>
           <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
             Phone
-            <input className="input" placeholder="Phone" value={phone} onChange={(e) => setPhone(e.target.value)} />
+            <input className="input" placeholder="Phone" maxLength={40} value={phone} onChange={(e) => setPhone(e.target.value)} />
           </label>
           <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
             Email
-            <input className="input" type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} />
+            <input className="input" type="email" placeholder="Email" maxLength={255} value={email} onChange={(e) => setEmail(e.target.value)} />
           </label>
           <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
             Opening Balance
@@ -274,14 +325,14 @@ export function PartiesPage() {
                   Loading...
                 </td>
               </tr>
-            ) : filtered.length === 0 ? (
+            ) : parties.length === 0 ? (
               <tr>
                 <td colSpan={canWriteParties ? 5 : 4} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
-                  No {tab}s added yet.
+                  {hasSearch ? `No matching ${tab}s found.` : `No ${tab}s added yet.`}
                 </td>
               </tr>
             ) : (
-              filtered.map((p) => {
+              parties.map((p) => {
                 const activeField = tab === "customer" ? "receivable_balance" : "payable_balance";
                 const activeBalance = Number(tab === "customer" ? p.receivable_balance : p.payable_balance);
                 return (
@@ -325,6 +376,19 @@ export function PartiesPage() {
           </tbody>
         </table>
       </div>
+
+      {hasMore && (
+        <div style={{ display: "flex", justifyContent: "center" }}>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={isLoadingMore}
+            onClick={() => void loadParties(parties.length, true)}
+          >
+            {isLoadingMore ? "Loading..." : "Load More"}
+          </button>
+        </div>
+      )}
 
       {confirmSettle && (
         <div

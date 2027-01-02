@@ -136,7 +136,7 @@ describe("StockOperationsPage Movement History", () => {
 
   it("renders movement history rows with product name, delta, balance, actor, and note", async () => {
     mockApiFetch.mockImplementation((path: string) => {
-      if (path === "/stores/store-1/products") return Promise.resolve(sampleProducts);
+      if (path.startsWith("/stores/store-1/products?")) return Promise.resolve(sampleProducts);
       if (path === "/stores/store-1/products/stock-counts") return Promise.resolve([]);
       if (path.startsWith("/stores/store-1/products/movements")) return Promise.resolve(sampleMovements);
       return Promise.resolve([]);
@@ -158,7 +158,7 @@ describe("StockOperationsPage Movement History", () => {
 
   it("applies product and movement_type filters to the movements API request", async () => {
     mockApiFetch.mockImplementation((path: string) => {
-      if (path === "/stores/store-1/products") return Promise.resolve(sampleProducts);
+      if (path.startsWith("/stores/store-1/products?")) return Promise.resolve(sampleProducts);
       if (path === "/stores/store-1/products/stock-counts") return Promise.resolve([]);
       if (path.startsWith("/stores/store-1/products/movements")) return Promise.resolve(sampleMovements);
       return Promise.resolve([]);
@@ -168,7 +168,9 @@ describe("StockOperationsPage Movement History", () => {
     fireEvent.click(screen.getByRole("button", { name: /Movement History/i }));
     await screen.findByText("Initial opening stock");
 
-    fireEvent.change(screen.getByLabelText("Filter by product"), { target: { value: "prod-1" } });
+    const picker = screen.getByRole("combobox", { name: "Filter by product" });
+    fireEvent.focus(picker);
+    fireEvent.click(await screen.findByRole("option", { name: /E2E Coffee/i }));
     await waitFor(() => {
       expect(mockApiFetch).toHaveBeenCalledWith(
         "/stores/store-1/products/movements?limit=50&offset=0&product_id=prod-1"
@@ -219,7 +221,7 @@ describe("StockOperationsPage Movement History", () => {
     ];
 
     mockApiFetch.mockImplementation((path: string) => {
-      if (path === "/stores/store-1/products") return Promise.resolve(sampleProducts);
+      if (path.startsWith("/stores/store-1/products?")) return Promise.resolve(sampleProducts);
       if (path === "/stores/store-1/products/stock-counts") return Promise.resolve([]);
       if (path === "/stores/store-1/products/movements?limit=50&offset=0") return Promise.resolve(firstPage);
       if (path === "/stores/store-1/products/movements?limit=50&offset=50") return Promise.resolve(secondPage);
@@ -241,7 +243,7 @@ describe("StockOperationsPage Movement History", () => {
 
   it("displays empty state when no movements are returned", async () => {
     mockApiFetch.mockImplementation((path: string) => {
-      if (path === "/stores/store-1/products") return Promise.resolve(sampleProducts);
+      if (path.startsWith("/stores/store-1/products?")) return Promise.resolve(sampleProducts);
       if (path === "/stores/store-1/products/stock-counts") return Promise.resolve([]);
       if (path.startsWith("/stores/store-1/products/movements")) return Promise.resolve([]);
       return Promise.resolve([]);
@@ -281,7 +283,7 @@ describe("StockOperationsPage permission gating (H-11)", () => {
       tax_rate: 0,
     };
     mockApiFetch.mockImplementation((path: string) => {
-      if (path === "/stores/store-1/products") return Promise.resolve(sampleProducts);
+      if (path.startsWith("/stores/store-1/products?")) return Promise.resolve(sampleProducts);
       if (path === "/stores/store-1/products/stock-counts") return Promise.resolve(sampleCounts);
       if (path.startsWith("/stores/store-1/products/movements")) return Promise.resolve(sampleMovements);
       return Promise.resolve([]);
@@ -378,10 +380,10 @@ describe("StockOperationsPage permission gating (H-11)", () => {
     const openCount = { id: "cnt-s2-1", store_id: "store-2", title: "S2 Count", status: "open", created_at: "2026-12-15T10:00:00Z" };
 
     mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
-      if (path === "/stores/store-1/products") return Promise.resolve(sampleProducts);
+      if (path.startsWith("/stores/store-1/products?")) return Promise.resolve(sampleProducts);
       if (path === "/stores/store-1/products/stock-counts") return Promise.resolve([]);
       if (path.startsWith("/stores/store-1/products/movements")) return Promise.resolve(sampleMovements);
-      if (path === "/stores/store-2/products") return Promise.resolve(store2Products);
+      if (path.startsWith("/stores/store-2/products?")) return Promise.resolve(store2Products);
       if (path === "/stores/store-2/products/stock-counts") return Promise.resolve([openCount]);
       if (path.startsWith("/stores/store-2/products/movements")) return Promise.resolve([]);
       if (path === "/stores/store-2/products/prod-s2-1/adjust-stock" && opts?.method === "POST") {
@@ -397,16 +399,21 @@ describe("StockOperationsPage permission gating (H-11)", () => {
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
 
     fireEvent.click(screen.getByRole("button", { name: /Stock Adjustments/i }));
-    await screen.findByText(/E2E Coffee \(Current:/);
-    const select = screen.getByRole("combobox") as HTMLSelectElement;
-    expect(select.value).toBe("prod-1");
+    const picker = screen.getByRole("combobox", { name: "Product to adjust" }) as HTMLInputElement;
+    fireEvent.focus(picker);
+    fireEvent.click(await screen.findByRole("option", { name: /E2E Coffee/i }));
+    expect(picker.value).toContain("E2E Coffee");
 
-    // Switch to store-2: adjustProductId must reset to store-2's product
+    // Switch to store-2: adjustProductId must reset and allow picking store-2's product
     mockActiveStore = { ...mockActiveStore, store_id: "store-2", store_name: "Second Store" };
     rerenderPage();
 
-    await screen.findByText(/Store 2 Sugar \(Current:/);
-    expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("prod-s2-1");
+    await waitFor(() => {
+      expect((screen.getByRole("combobox", { name: "Product to adjust" }) as HTMLInputElement).value).toBe("");
+    });
+    fireEvent.focus(screen.getByRole("combobox", { name: "Product to adjust" }));
+    fireEvent.click(await screen.findByRole("option", { name: /Store 2 Sugar/i }));
+    expect((screen.getByRole("combobox", { name: "Product to adjust" }) as HTMLInputElement).value).toContain("Store 2 Sugar");
 
     // Submit adjustment and verify button is disabled while pending and double-click is ignored
     fireEvent.change(screen.getByPlaceholderText(/Delta quantity/i), { target: { value: "5" } });
@@ -455,7 +462,7 @@ describe("StockOperationsPage permission gating (H-11)", () => {
 
   it("blocks stock adjustment when delta is 0, non-integer, note is blank, or no product is selected (M-13)", async () => {
     mockApiFetch.mockImplementation((path: string) => {
-      if (path === "/stores/store-1/products") return Promise.resolve(sampleProducts);
+      if (path.startsWith("/stores/store-1/products?")) return Promise.resolve(sampleProducts);
       if (path === "/stores/store-1/products/stock-counts") return Promise.resolve([]);
       if (path.startsWith("/stores/store-1/products/movements")) return Promise.resolve([]);
       return Promise.resolve([]);
@@ -463,7 +470,9 @@ describe("StockOperationsPage permission gating (H-11)", () => {
 
     renderStockPage();
     fireEvent.click(screen.getByRole("button", { name: /Stock Adjustments/i }));
-    await screen.findByText(/E2E Coffee \(Current:/);
+    const picker = screen.getByRole("combobox", { name: "Product to adjust" });
+    fireEvent.focus(picker);
+    fireEvent.click(await screen.findByRole("option", { name: /E2E Coffee/i }));
 
     const submitBtn = screen.getByRole("button", { name: /Apply Adjustment/i });
     expect(submitBtn).toBeDisabled();
@@ -487,9 +496,9 @@ describe("StockOperationsPage permission gating (H-11)", () => {
     expect(adjustCalls).toHaveLength(0);
   });
 
-  it("disables adjustment select and submit when products list is empty (M-13)", async () => {
+  it("shows empty state in picker and disables submit when products list is empty (M-13)", async () => {
     mockApiFetch.mockImplementation((path: string) => {
-      if (path === "/stores/store-1/products") return Promise.resolve([]);
+      if (path.startsWith("/stores/store-1/products?")) return Promise.resolve([]);
       if (path === "/stores/store-1/products/stock-counts") return Promise.resolve([]);
       if (path.startsWith("/stores/store-1/products/movements")) return Promise.resolve([]);
       return Promise.resolve([]);
@@ -498,9 +507,9 @@ describe("StockOperationsPage permission gating (H-11)", () => {
     renderStockPage();
     fireEvent.click(screen.getByRole("button", { name: /Stock Adjustments/i }));
 
-    expect(await screen.findByText("No products available")).toBeInTheDocument();
-    const select = screen.getByRole("combobox") as HTMLSelectElement;
-    expect(select).toBeDisabled();
+    const picker = screen.getByRole("combobox", { name: "Product to adjust" });
+    fireEvent.focus(picker);
+    expect(await screen.findByText("No matching products found.")).toBeInTheDocument();
     const submitBtn = screen.getByRole("button", { name: /Apply Adjustment/i });
     expect(submitBtn).toBeDisabled();
 
@@ -510,6 +519,12 @@ describe("StockOperationsPage permission gating (H-11)", () => {
   });
 
   it("wraps Physical Stock Count table inside .table-wrap for mobile horizontal scroll (M-12)", async () => {
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.startsWith("/stores/store-1/products?")) return Promise.resolve(sampleProducts);
+      if (path === "/stores/store-1/products/stock-counts") return Promise.resolve([]);
+      if (path.startsWith("/stores/store-1/products/movements")) return Promise.resolve([]);
+      return Promise.resolve([]);
+    });
     const { container } = renderStockPage();
     fireEvent.click(screen.getByRole("button", { name: /Physical Stock Count/i }));
 

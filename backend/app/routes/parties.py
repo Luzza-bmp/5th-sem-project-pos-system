@@ -5,12 +5,13 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, TypeAdapter, field_validator, model_validator
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import StoreContext, require_permission
 from app.models.party import Party
-from app.schemas.common import PG_INT32_MAX, require_non_blank, require_non_blank_optional
+from app.schemas.common import PG_INT32_MAX, escape_like_pattern, require_non_blank, require_non_blank_optional
 from app.services.audit_service import log_audit
 
 router = APIRouter(prefix="/stores/{store_id}/parties", tags=["Customers & Suppliers"])
@@ -48,11 +49,11 @@ class PartyCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     phone: str | None = Field(default=None, max_length=40)
     email: str | None = Field(default=None, max_length=255)
-    address: str | None = None
+    address: str | None = Field(default=None, max_length=500)
     opening_balance: Decimal = Field(default=Decimal("0.00"), max_digits=12, decimal_places=2)
     receivable_balance: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=12, decimal_places=2)
     payable_balance: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=12, decimal_places=2)
-    notes: str | None = None
+    notes: str | None = Field(default=None, max_length=1000)
 
     @field_validator("name")
     @classmethod
@@ -74,11 +75,11 @@ class PartyUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
     phone: str | None = Field(default=None, max_length=40)
     email: str | None = Field(default=None, max_length=255)
-    address: str | None = None
+    address: str | None = Field(default=None, max_length=500)
     opening_balance: Decimal | None = Field(default=None, max_digits=12, decimal_places=2)
     receivable_balance: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     payable_balance: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
-    notes: str | None = None
+    notes: str | None = Field(default=None, max_length=1000)
 
     @field_validator("name")
     @classmethod
@@ -124,9 +125,40 @@ class PartyOut(BaseModel):
     created_at: datetime
 
 
+class PartySummaryOut(BaseModel):
+    total_receivable: Decimal
+    total_payable: Decimal
+    customer_count: int
+    supplier_count: int
+
+
+@router.get("/summary", response_model=PartySummaryOut)
+def get_parties_summary(
+    ctx: StoreContext = Depends(require_permission("parties:read")),
+    db: Session = Depends(get_db),
+):
+    row = (
+        db.query(
+            func.coalesce(func.sum(Party.receivable_balance), Decimal("0.00")),
+            func.coalesce(func.sum(Party.payable_balance), Decimal("0.00")),
+            func.coalesce(func.sum(case((Party.party_type == "customer", 1), else_=0)), 0),
+            func.coalesce(func.sum(case((Party.party_type == "supplier", 1), else_=0)), 0),
+        )
+        .filter(Party.store_id == ctx.store.id)
+        .one()
+    )
+    return PartySummaryOut(
+        total_receivable=Decimal(str(row[0])),
+        total_payable=Decimal(str(row[1])),
+        customer_count=int(row[2]),
+        supplier_count=int(row[3]),
+    )
+
+
 @router.get("", response_model=list[PartyOut])
 def list_parties(
     party_type: Literal["customer", "supplier"] | None = Query(default=None),
+    q: str | None = Query(default=None, max_length=100),
     limit: int = Query(default=200, ge=1, le=500),
     offset: int = Query(default=0, ge=0, le=PG_INT32_MAX),
     ctx: StoreContext = Depends(require_permission("parties:read")),
@@ -135,6 +167,15 @@ def list_parties(
     query = db.query(Party).filter(Party.store_id == ctx.store.id)
     if party_type:
         query = query.filter(Party.party_type == party_type)
+    if q and q.strip():
+        pattern = f"%{escape_like_pattern(q.strip())}%"
+        query = query.filter(
+            or_(
+                Party.name.ilike(pattern, escape="\\"),
+                Party.phone.ilike(pattern, escape="\\"),
+                Party.email.ilike(pattern, escape="\\"),
+            )
+        )
     return query.order_by(Party.name.asc(), Party.id.asc()).offset(offset).limit(limit).all()
 
 

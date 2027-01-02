@@ -5,6 +5,7 @@ import { useLocation, useSearchParams } from "react-router-dom";
 import { apiFetch, hasPermission, Invoice } from "../api/client";
 import { ReceiptModal } from "../components/ReceiptModal";
 import { useAuth } from "../context/AuthContext";
+import { useDebouncedValue } from "../utils/useDebouncedValue";
 
 const ORDERS_PAGE_SIZE = 50;
 
@@ -45,6 +46,8 @@ export function OrdersHistoryPage() {
   const storeId = activeStore?.store_id;
   const activeStoreIdRef = useRef(storeId);
   activeStoreIdRef.current = storeId;
+  const prevStoreIdRef = useRef(storeId);
+  const debouncedSearch = useDebouncedValue(searchQuery, 250);
 
   const invalidateOrderQueries = useCallback(
     (targetStoreId: string) => {
@@ -59,11 +62,16 @@ export function OrdersHistoryPage() {
   );
 
   useEffect(() => {
+    const storeChanged = prevStoreIdRef.current !== undefined && prevStoreIdRef.current !== storeId;
+    prevStoreIdRef.current = storeId;
     loadSeqRef.current += 1;
     setInvoices([]);
     setIsLoading(false);
     setIsLoadingMore(false);
     setHasMore(false);
+    if (storeChanged) {
+      setSearchQuery("");
+    }
     setFilterStatus("all");
     setFilterType("all");
     setEditing(null);
@@ -90,8 +98,17 @@ export function OrdersHistoryPage() {
         setIsLoading(true);
       }
       try {
+        const params = new URLSearchParams({
+          limit: String(limit),
+          offset: String(offset),
+        });
+        const trimmedQ = debouncedSearch.trim();
+        if (trimmedQ) params.set("q", trimmedQ);
+        if (filterStatus !== "all") params.set("status", filterStatus);
+        if (filterType !== "all") params.set("order_type", filterType);
+
         const data = await apiFetch<Invoice[]>(
-          `/stores/${storeId}/invoices?limit=${limit}&offset=${offset}`
+          `/stores/${storeId}/invoices?${params.toString()}`
         );
         if (seq !== loadSeqRef.current) return;
         const rows = Array.isArray(data) ? data : [];
@@ -111,7 +128,7 @@ export function OrdersHistoryPage() {
         }
       }
     },
-    [storeId]
+    [storeId, debouncedSearch, filterStatus, filterType]
   );
 
   useEffect(() => {
@@ -121,18 +138,7 @@ export function OrdersHistoryPage() {
   if (!activeStore) return null;
 
   const canManageOrders = hasPermission(activeStore, "orders:manage");
-
-  const normalizedQuery = searchQuery.trim().toLowerCase();
-  const filtered = invoices.filter((inv) => {
-    if (filterStatus !== "all" && inv.status !== filterStatus) return false;
-    if (filterType !== "all" && (inv.order_type || "sale") !== filterType) return false;
-    if (normalizedQuery) {
-      const matchesBill = inv.invoice_number.toLowerCase().includes(normalizedQuery);
-      const matchesCustomer = (inv.customer_name || "").toLowerCase().includes(normalizedQuery);
-      if (!matchesBill && !matchesCustomer) return false;
-    }
-    return true;
-  });
+  const hasActiveFilter = Boolean(searchQuery.trim() || filterStatus !== "all" || filterType !== "all");
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -292,14 +298,14 @@ export function OrdersHistoryPage() {
                   Loading orders...
                 </td>
               </tr>
-            ) : filtered.length === 0 ? (
+            ) : invoices.length === 0 ? (
               <tr>
                 <td colSpan={8} style={{ textAlign: "center", color: "var(--text-muted)", padding: 24 }}>
-                  No orders found.
+                  {hasActiveFilter ? "No orders match your search or filters." : "No orders recorded yet."}
                 </td>
               </tr>
             ) : (
-              filtered.map((inv) => (
+              invoices.map((inv) => (
                 <tr key={inv.id}>
                   <td style={{ fontWeight: 700, whiteSpace: "nowrap" }}>{inv.invoice_number}</td>
                   <td>

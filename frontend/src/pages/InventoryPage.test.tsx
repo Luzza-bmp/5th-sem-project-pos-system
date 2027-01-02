@@ -102,7 +102,7 @@ describe("InventoryPage", () => {
 
   it("opens edit modal with pre-filled values and submits PATCH update", async () => {
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
-      if (path === "/stores/store-1/products" && !options?.method) {
+      if (path.startsWith("/stores/store-1/products?") && !path.includes("downloadable_only=true") && !options?.method) {
         return Promise.resolve(sampleProducts);
       }
       if (path === "/stores/store-1/products/prod-1" && options?.method === "PATCH") {
@@ -183,11 +183,11 @@ describe("InventoryPage", () => {
     };
 
     mockApiFetch.mockImplementation((path: string) => {
-      if (path === "/stores/store-1/products") {
-        return Promise.resolve(sampleProducts);
-      }
-      if (path === "/stores/store-1/products?include_inactive=true") {
+      if (path.startsWith("/stores/store-1/products?") && path.includes("include_inactive=true")) {
         return Promise.resolve([...sampleProducts, inactiveProduct]);
+      }
+      if (path.startsWith("/stores/store-1/products?") && !path.includes("downloadable_only=true")) {
+        return Promise.resolve(sampleProducts);
       }
       return Promise.resolve([]);
     });
@@ -206,7 +206,7 @@ describe("InventoryPage", () => {
 
   it("archives an active product after confirmation", async () => {
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
-      if (path === "/stores/store-1/products" && !options?.method) {
+      if (path.startsWith("/stores/store-1/products?") && !path.includes("downloadable_only=true") && !options?.method) {
         return Promise.resolve(sampleProducts);
       }
       if (path === "/stores/store-1/products/prod-1" && options?.method === "DELETE") {
@@ -240,11 +240,11 @@ describe("InventoryPage", () => {
     };
 
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
-      if (path === "/stores/store-1/products" && !options?.method) {
-        return Promise.resolve(sampleProducts);
-      }
-      if (path === "/stores/store-1/products?include_inactive=true" && !options?.method) {
+      if (path.startsWith("/stores/store-1/products?") && path.includes("include_inactive=true") && !options?.method) {
         return Promise.resolve([inactiveProduct]);
+      }
+      if (path.startsWith("/stores/store-1/products?") && !path.includes("downloadable_only=true") && !options?.method) {
+        return Promise.resolve(sampleProducts);
       }
       if (path === "/stores/store-1/products/prod-2/restore" && options?.method === "POST") {
         return Promise.resolve({ ...inactiveProduct, is_active: true });
@@ -277,11 +277,11 @@ describe("InventoryPage", () => {
     };
 
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
-      if (path === "/stores/store-1/products" && !options?.method) {
-        return Promise.resolve(sampleProducts);
-      }
-      if (path === "/stores/store-1/products?include_inactive=true" && !options?.method) {
+      if (path.startsWith("/stores/store-1/products?") && path.includes("include_inactive=true") && !options?.method) {
         return Promise.resolve([inactiveProduct]);
+      }
+      if (path.startsWith("/stores/store-1/products?") && !path.includes("downloadable_only=true") && !options?.method) {
+        return Promise.resolve(sampleProducts);
       }
       if (path === "/stores/store-1/products/prod-2?permanent=true" && options?.method === "DELETE") {
         return Promise.reject(
@@ -310,7 +310,7 @@ describe("InventoryPage", () => {
     await screen.findByText(/Cannot permanently delete product because it is referenced by stock movements/i);
   });
 
-  it("filters catalog via search input and ?q= query param, and sends low_stock_threshold on create (BUG-17)", async () => {
+  it("filters catalog via server-side search input and ?q= query param, supports Load More, and sends low_stock_threshold on create (BUG-17, BUG-13)", async () => {
     const secondProduct = {
       ...sampleProducts[0],
       id: "prod-2",
@@ -320,7 +320,9 @@ describe("InventoryPage", () => {
     };
 
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
-      if (path === "/stores/store-1/products" && !options?.method) {
+      if (path.startsWith("/stores/store-1/products?") && !path.includes("downloadable_only=true") && !options?.method) {
+        if (path.includes("q=Rice")) return Promise.resolve([secondProduct]);
+        if (path.includes("q=COF-001")) return Promise.resolve([sampleProducts[0]]);
         return Promise.resolve([sampleProducts[0], secondProduct]);
       }
       if (path === "/stores/store-1/products" && options?.method === "POST") {
@@ -334,11 +336,13 @@ describe("InventoryPage", () => {
     expect(screen.queryByText("E2E Coffee")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByLabelText("Clear search"));
-    expect(screen.getByText("E2E Coffee")).toBeInTheDocument();
+    await screen.findByText("E2E Coffee");
 
     fireEvent.change(screen.getByLabelText("Search inventory"), { target: { value: "COF-001" } });
+    await waitFor(() => {
+      expect(screen.queryByText("Basmati Rice")).not.toBeInTheDocument();
+    });
     expect(screen.getByText("E2E Coffee")).toBeInTheDocument();
-    expect(screen.queryByText("Basmati Rice")).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Product Name"), { target: { value: "Green Tea" } });
     fireEvent.change(screen.getByLabelText("Selling Price"), { target: { value: "80" } });
@@ -362,10 +366,10 @@ describe("InventoryPage", () => {
     });
 
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
-      if (path === "/stores/store-1/products" && !options?.method) {
+      if (path.startsWith("/stores/store-1/products?") && !path.includes("downloadable_only=true") && !options?.method) {
         return Promise.resolve(sampleProducts);
       }
-      if (path === "/stores/store-2/products" && !options?.method) {
+      if (path.startsWith("/stores/store-2/products?") && !options?.method) {
         return Promise.resolve([]);
       }
       if (path === "/stores/store-2/products/import-csv" && options?.method === "POST") {
@@ -416,7 +420,7 @@ describe("InventoryPage", () => {
   it("displays row-level CSV import errors with warning styling on partial import and danger styling on total failure (M-11)", async () => {
     let callCount = 0;
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
-      if (path === "/stores/store-1/products" && !options?.method) {
+      if (path.startsWith("/stores/store-1/products?") && !path.includes("downloadable_only=true") && !options?.method) {
         return Promise.resolve(sampleProducts);
       }
       if (path === "/stores/store-1/products/import-csv" && options?.method === "POST") {
@@ -523,7 +527,7 @@ describe("InventoryPage", () => {
   it("clears successMsg on subsequent error and on tab switch", async () => {
     let postCall = 0;
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
-      if (path === "/stores/store-1/products" && !options?.method) {
+      if (path.startsWith("/stores/store-1/products?") && !path.includes("downloadable_only=true") && !options?.method) {
         return Promise.resolve(sampleProducts);
       }
       if (path === "/stores/store-1/products" && options?.method === "POST") {
@@ -563,7 +567,7 @@ describe("InventoryPage", () => {
 
   it("submits PATCH with updated Category and JSON-wrapped metadata_json on Save Changes", async () => {
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
-      if (path === "/stores/store-1/products" && !options?.method) {
+      if (path.startsWith("/stores/store-1/products?") && !path.includes("downloadable_only=true") && !options?.method) {
         return Promise.resolve(sampleProducts);
       }
       if (path === "/stores/store-1/products/prod-1" && options?.method === "PATCH") {

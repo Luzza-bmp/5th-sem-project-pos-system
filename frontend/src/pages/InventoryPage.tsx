@@ -1,10 +1,13 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Archive, Download, FileSpreadsheet, PackagePlus, Pencil, RotateCcw, Search, Trash2, Upload, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { apiFetch, hasPermission, Product } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+import { useDebouncedValue } from "../utils/useDebouncedValue";
 import { safeHttpUrl, safeImageUrl } from "../utils/url";
+
+const INVENTORY_PAGE_SIZE = 50;
 
 const SAMPLE_CSV = `name,sku,category,unit_type,unit_price,cost_price,mrp,stock_qty
 Wai Wai Noodles,WW-01,Snacks,pkt,20,16,25,120
@@ -110,14 +113,30 @@ export function InventoryPage() {
   const storeId = activeStore?.store_id ?? "";
   const activeStoreIdRef = useRef(storeId);
   activeStoreIdRef.current = storeId;
+  const prevStoreIdRef = useRef(storeId);
+  const catalogSeqRef = useRef(0);
+  const downloadableSeqRef = useRef(0);
   const canEdit = hasPermission(activeStore, "product:write");
 
   const [searchParams] = useSearchParams();
   const urlSearch = searchParams.get("q") ?? "";
   const [searchQuery, setSearchQuery] = useState(urlSearch);
+  const debouncedSearch = useDebouncedValue(searchQuery, 250);
   useEffect(() => {
     setSearchQuery(urlSearch);
   }, [urlSearch]);
+
+  const [products, setProducts] = useState<Product[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [downloadableProducts, setDownloadableProducts] = useState<Product[]>([]);
+  const [dlLoading, setDlLoading] = useState(false);
+  const [dlLoadingMore, setDlLoadingMore] = useState(false);
+  const [dlHasMore, setDlHasMore] = useState(false);
+  const [dlError, setDlError] = useState<string | null>(null);
 
   const [tab, setTab] = useState<"catalog" | "downloadable" | "csv">("catalog");
   const [name, setName] = useState("");
@@ -171,7 +190,21 @@ export function InventoryPage() {
   );
 
   useEffect(() => {
+    const storeChanged = prevStoreIdRef.current !== "" && prevStoreIdRef.current !== storeId;
+    prevStoreIdRef.current = storeId;
+    catalogSeqRef.current += 1;
+    downloadableSeqRef.current += 1;
     setTab("catalog");
+    setProducts([]);
+    setIsLoading(false);
+    setIsLoadingMore(false);
+    setHasMore(false);
+    setLoadError(null);
+    setDownloadableProducts([]);
+    setDlLoading(false);
+    setDlLoadingMore(false);
+    setDlHasMore(false);
+    setDlError(null);
     setName("");
     setSku("");
     setCategory("General");
@@ -187,7 +220,9 @@ export function InventoryPage() {
     setIsDownloadable(false);
     setDownloadUrl("");
     setCsvText(SAMPLE_CSV);
-    setSearchQuery(urlSearch);
+    if (storeChanged) {
+      setSearchQuery("");
+    }
     setEditingProduct(null);
     setEditErrorMsg(null);
     setConfirmAction(null);
@@ -196,7 +231,7 @@ export function InventoryPage() {
     setCsvResult(null);
     setShowInactive(false);
     setIsImportingCsv(false);
-  }, [storeId, urlSearch]);
+  }, [storeId]);
 
   useEffect(() => {
     if (!canEdit && tab === "csv") {
@@ -211,20 +246,100 @@ export function InventoryPage() {
     setCsvResult(null);
   };
 
-  const {
-    data: products = [],
-    isLoading,
-    isError,
-    error,
-    refetch,
-  } = useQuery({
-    queryKey: ["products", storeId, showInactive],
-    queryFn: () =>
-      apiFetch<Product[]>(
-        showInactive ? `/stores/${storeId}/products?include_inactive=true` : `/stores/${storeId}/products`
-      ),
-    enabled: Boolean(storeId),
-  });
+  const loadProducts = useCallback(
+    async (offset = 0, append = false, limit = INVENTORY_PAGE_SIZE) => {
+      if (!storeId) return;
+      const seq = ++catalogSeqRef.current;
+      if (append) {
+        setIsLoadingMore(true);
+      } else {
+        setIsLoading(true);
+        setLoadError(null);
+      }
+      try {
+        const params = new URLSearchParams({
+          limit: String(limit),
+          offset: String(offset),
+        });
+        if (showInactive) params.set("include_inactive", "true");
+        const trimmedQ = debouncedSearch.trim();
+        if (trimmedQ) params.set("q", trimmedQ);
+        const rows = await apiFetch<Product[]>(`/stores/${storeId}/products?${params.toString()}`);
+        if (seq !== catalogSeqRef.current) return;
+        const list = Array.isArray(rows) ? rows : [];
+        setProducts((prev) => {
+          if (!append) return list;
+          const seen = new Set(prev.map((p) => p.id));
+          return [...prev, ...list.filter((p) => !seen.has(p.id))];
+        });
+        setHasMore(list.length === limit);
+      } catch (err) {
+        if (seq !== catalogSeqRef.current) return;
+        setLoadError((err as Error).message || "Failed to load products.");
+      } finally {
+        if (seq === catalogSeqRef.current) {
+          setIsLoading(false);
+          setIsLoadingMore(false);
+        }
+      }
+    },
+    [storeId, showInactive, debouncedSearch]
+  );
+
+  const loadDownloadable = useCallback(
+    async (offset = 0, append = false, limit = INVENTORY_PAGE_SIZE) => {
+      if (!storeId) return;
+      const seq = ++downloadableSeqRef.current;
+      if (append) {
+        setDlLoadingMore(true);
+      } else {
+        setDlLoading(true);
+        setDlError(null);
+      }
+      try {
+        const params = new URLSearchParams({
+          downloadable_only: "true",
+          limit: String(limit),
+          offset: String(offset),
+        });
+        const rows = await apiFetch<Product[]>(`/stores/${storeId}/products?${params.toString()}`);
+        if (seq !== downloadableSeqRef.current) return;
+        const list = Array.isArray(rows) ? rows : [];
+        setDownloadableProducts((prev) => {
+          if (!append) return list;
+          const seen = new Set(prev.map((p) => p.id));
+          return [...prev, ...list.filter((p) => !seen.has(p.id))];
+        });
+        setDlHasMore(list.length === limit);
+      } catch (err) {
+        if (seq !== downloadableSeqRef.current) return;
+        setDlError((err as Error).message || "Failed to load downloadable products.");
+      } finally {
+        if (seq === downloadableSeqRef.current) {
+          setDlLoading(false);
+          setDlLoadingMore(false);
+        }
+      }
+    },
+    [storeId]
+  );
+
+  useEffect(() => {
+    void loadProducts(0, false);
+  }, [loadProducts]);
+
+  useEffect(() => {
+    void loadDownloadable(0, false);
+  }, [loadDownloadable]);
+
+  const refreshAllInventory = useCallback(
+    (targetStoreId: string = storeId) => {
+      invalidateInventoryQueries(targetStoreId);
+      void loadProducts(0, false, Math.min(200, Math.max(INVENTORY_PAGE_SIZE, products.length)));
+      void loadDownloadable(0, false, Math.min(200, Math.max(INVENTORY_PAGE_SIZE, downloadableProducts.length)));
+    },
+    [invalidateInventoryQueries, loadProducts, loadDownloadable, products.length, downloadableProducts.length, storeId]
+  );
 
   const createMutation = useMutation({
     mutationFn: () =>
@@ -262,7 +377,7 @@ export function InventoryPage() {
       setDownloadUrl("");
       setErrorMsg(null);
       setSuccessMsg("Product created.");
-      invalidateInventoryQueries();
+      refreshAllInventory();
     },
     onError: (e: Error) => {
       setSuccessMsg(null);
@@ -324,7 +439,7 @@ export function InventoryPage() {
       closeEditModal();
       setErrorMsg(null);
       setSuccessMsg("Product updated.");
-      invalidateInventoryQueries();
+      refreshAllInventory();
     },
     onError: (e: Error) => {
       setSuccessMsg(null);
@@ -342,7 +457,7 @@ export function InventoryPage() {
       setConfirmAction(null);
       setErrorMsg(null);
       setSuccessMsg("Product archived.");
-      invalidateInventoryQueries();
+      refreshAllInventory();
     },
     onError: (e: Error) => {
       setConfirmAction(null);
@@ -359,7 +474,7 @@ export function InventoryPage() {
     onSuccess: () => {
       setErrorMsg(null);
       setSuccessMsg("Product restored.");
-      invalidateInventoryQueries();
+      refreshAllInventory();
     },
     onError: (e: Error) => {
       setSuccessMsg(null);
@@ -377,7 +492,7 @@ export function InventoryPage() {
       setConfirmAction(null);
       setErrorMsg(null);
       setSuccessMsg("Product permanently deleted.");
-      invalidateInventoryQueries();
+      refreshAllInventory();
     },
     onError: (e: Error) => {
       setConfirmAction(null);
@@ -425,7 +540,7 @@ export function InventoryPage() {
           body: JSON.stringify({ csv_text: csvText }),
         }
       );
-      invalidateInventoryQueries(targetStoreId);
+      refreshAllInventory(targetStoreId);
       if (activeStoreIdRef.current !== targetStoreId) return;
       setCsvResult({
         created: res.created,
@@ -443,15 +558,6 @@ export function InventoryPage() {
   };
 
   const normalizedSearch = searchQuery.trim().toLowerCase();
-  const filteredProducts = normalizedSearch
-    ? products.filter(
-        (p) =>
-          p.name.toLowerCase().includes(normalizedSearch) ||
-          (p.sku ?? "").toLowerCase().includes(normalizedSearch) ||
-          p.category.toLowerCase().includes(normalizedSearch)
-      )
-    : products;
-  const downloadableProducts = products.filter((p) => p.is_downloadable && p.is_active);
 
   return (
     <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 18 }}>
@@ -464,10 +570,10 @@ export function InventoryPage() {
 
       <div className="tabs">
         <button className={`tab-btn ${tab === "catalog" ? "active" : ""}`} onClick={() => selectTab("catalog")}>
-          Product Catalog ({products.length})
+          Product Catalog ({products.length}{hasMore ? "+" : ""})
         </button>
         <button className={`tab-btn ${tab === "downloadable" ? "active" : ""}`} onClick={() => selectTab("downloadable")}>
-          Downloadable Catalog ({downloadableProducts.length})
+          Downloadable Catalog ({downloadableProducts.length}{dlHasMore ? "+" : ""})
         </button>
         {canEdit && (
           <button className={`tab-btn ${tab === "csv" ? "active" : ""}`} onClick={() => selectTab("csv")}>
@@ -666,25 +772,25 @@ export function InventoryPage() {
                       Loading products...
                     </td>
                   </tr>
-                ) : isError ? (
+                ) : loadError ? (
                   <tr>
                     <td colSpan={canEdit ? 6 : 5} style={{ textAlign: "center", padding: 24, color: "var(--danger)" }}>
                       <div style={{ display: "grid", gap: 8, justifyItems: "center" }}>
-                        <span>{(error as Error)?.message || "Failed to load products."}</span>
-                        <button type="button" className="btn btn-secondary" onClick={() => void refetch()}>
+                        <span>{loadError}</span>
+                        <button type="button" className="btn btn-secondary" onClick={() => void loadProducts(0, false)}>
                           Retry
                         </button>
                       </div>
                     </td>
                   </tr>
-                ) : filteredProducts.length === 0 ? (
+                ) : products.length === 0 ? (
                   <tr>
                     <td colSpan={canEdit ? 6 : 5} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
                       {normalizedSearch ? "No products match your search." : "No products yet."}
                     </td>
                   </tr>
                 ) : (
-                  filteredProducts.map((p) => (
+                  products.map((p) => (
                   <tr key={p.id} style={p.is_active ? undefined : { opacity: 0.65 }}>
                     <td>
                       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -771,18 +877,31 @@ export function InventoryPage() {
               </table>
             </div>
           </div>
+
+          {hasMore && (
+            <div style={{ display: "flex", justifyContent: "center" }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={isLoadingMore}
+                onClick={() => void loadProducts(products.length, true)}
+              >
+                {isLoadingMore ? "Loading..." : "Load More"}
+              </button>
+            </div>
+          )}
         </>
       )}
 
       {tab === "downloadable" && (
         <div className="card" style={{ padding: 18 }}>
           <h3 style={{ marginTop: 0 }}>Downloadable Digital Catalog</h3>
-          {isLoading ? (
+          {dlLoading ? (
             <div style={{ color: "var(--text-muted)", fontSize: 13 }}>Loading downloadable products...</div>
-          ) : isError ? (
+          ) : dlError ? (
             <div style={{ display: "flex", alignItems: "center", gap: 10, color: "var(--danger)", fontSize: 13 }}>
-              <span>{(error as Error)?.message || "Failed to load products."}</span>
-              <button type="button" className="btn btn-secondary" onClick={() => void refetch()}>
+              <span>{dlError}</span>
+              <button type="button" className="btn btn-secondary" onClick={() => void loadDownloadable(0, false)}>
                 Retry
               </button>
             </div>
@@ -809,6 +928,18 @@ export function InventoryPage() {
                   )}
                 </div>
               ))}
+              {dlHasMore && (
+                <div style={{ display: "flex", justifyContent: "center", marginTop: 6 }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={dlLoadingMore}
+                    onClick={() => void loadDownloadable(downloadableProducts.length, true)}
+                  >
+                    {dlLoadingMore ? "Loading..." : "Load More"}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

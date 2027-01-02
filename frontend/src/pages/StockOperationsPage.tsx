@@ -2,9 +2,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, ClipboardCheck, History, PackageX, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, hasPermission, Product, StockCount, StockMovement } from "../api/client";
+import { SearchableProductPicker } from "../components/SearchableProductPicker";
 import { useAuth } from "../context/AuthContext";
+import { useDebouncedValue } from "../utils/useDebouncedValue";
 
 const MOVEMENT_PAGE_SIZE = 50;
+const STOCK_PAGE_SIZE = 50;
 const MOVEMENT_TYPES = ["restock", "sale", "purchase", "adjustment", "return", "damage"] as const;
 
 function movementTypeBadgeClass(type: string): string {
@@ -28,11 +31,23 @@ export function StockOperationsPage() {
   const { activeStore } = useAuth();
   const queryClient = useQueryClient();
   const loadDataSeqRef = useRef(0);
+  const countSeqRef = useRef(0);
   const movementsSeqRef = useRef(0);
-  const [products, setProducts] = useState<Product[]>([]);
+  const [outOfStock, setOutOfStock] = useState<Product[]>([]);
+  const [hasMoreOut, setHasMoreOut] = useState(false);
+  const [loadingMoreOut, setLoadingMoreOut] = useState(false);
+  const [lowStock, setLowStock] = useState<Product[]>([]);
+  const [hasMoreLow, setHasMoreLow] = useState(false);
+  const [loadingMoreLow, setLoadingMoreLow] = useState(false);
+  const [countProducts, setCountProducts] = useState<Product[]>([]);
+  const [hasMoreCountProducts, setHasMoreCountProducts] = useState(false);
+  const [countProductsLoading, setCountProductsLoading] = useState(false);
+  const [countSearch, setCountSearch] = useState("");
+  const debouncedCountSearch = useDebouncedValue(countSearch, 250);
   const [counts, setCounts] = useState<StockCount[]>([]);
   const [tab, setTab] = useState<"alerts" | "adjust" | "count" | "history">("alerts");
   const [adjustProductId, setAdjustProductId] = useState("");
+  const [adjustProduct, setAdjustProduct] = useState<Product | null>(null);
   const [adjustDelta, setAdjustDelta] = useState("0");
   const [adjustNote, setAdjustNote] = useState("");
   const [countTitle, setCountTitle] = useState("Monthly Physical Count");
@@ -41,6 +56,7 @@ export function StockOperationsPage() {
   const [movementsLoading, setMovementsLoading] = useState(false);
   const [hasMoreMovements, setHasMoreMovements] = useState(false);
   const [filterProductId, setFilterProductId] = useState("");
+  const [filterProduct, setFilterProduct] = useState<Product | null>(null);
   const [filterType, setFilterType] = useState("");
   const [isAdjusting, setIsAdjusting] = useState(false);
   const [isSavingCount, setIsSavingCount] = useState(false);
@@ -64,15 +80,29 @@ export function StockOperationsPage() {
   );
 
   useEffect(() => {
-    setProducts([]);
+    loadDataSeqRef.current += 1;
+    countSeqRef.current += 1;
+    movementsSeqRef.current += 1;
+    setOutOfStock([]);
+    setHasMoreOut(false);
+    setLoadingMoreOut(false);
+    setLowStock([]);
+    setHasMoreLow(false);
+    setLoadingMoreLow(false);
+    setCountProducts([]);
+    setHasMoreCountProducts(false);
+    setCountProductsLoading(false);
+    setCountSearch("");
     setCounts([]);
     setMovements([]);
     setHasMoreMovements(false);
     setAdjustProductId("");
+    setAdjustProduct(null);
     setAdjustDelta("0");
     setAdjustNote("");
     setCountedMap({});
     setFilterProductId("");
+    setFilterProduct(null);
     setFilterType("");
     setIsAdjusting(false);
     setIsSavingCount(false);
@@ -83,38 +113,126 @@ export function StockOperationsPage() {
 
   const productNameMap = useMemo(() => {
     const map: Record<string, string> = {};
-    products.forEach((p) => {
+    [...outOfStock, ...lowStock, ...countProducts].forEach((p) => {
       map[p.id] = p.name;
     });
     return map;
-  }, [products]);
+  }, [outOfStock, lowStock, countProducts]);
+
+  const loadAlertProducts = useCallback(
+    async (kind: "out" | "low", offset: number, append: boolean) => {
+      if (!storeId) return;
+      if (kind === "out" && loadingMoreOut) return;
+      if (kind === "low" && loadingMoreLow) return;
+      const seq = loadDataSeqRef.current;
+      if (kind === "out") setLoadingMoreOut(true);
+      else setLoadingMoreLow(true);
+      try {
+        const rows = await apiFetch<Product[]>(
+          `/stores/${storeId}/products?stock_status=${kind}&limit=${STOCK_PAGE_SIZE}&offset=${offset}`
+        );
+        if (seq !== loadDataSeqRef.current) return;
+        const list = Array.isArray(rows) ? rows : [];
+        if (kind === "out") {
+          setOutOfStock((prev) => {
+            if (!append) return list;
+            const seen = new Set(prev.map((p) => p.id));
+            return [...prev, ...list.filter((p) => !seen.has(p.id))];
+          });
+          setHasMoreOut(list.length === STOCK_PAGE_SIZE);
+        } else {
+          setLowStock((prev) => {
+            if (!append) return list;
+            const seen = new Set(prev.map((p) => p.id));
+            return [...prev, ...list.filter((p) => !seen.has(p.id))];
+          });
+          setHasMoreLow(list.length === STOCK_PAGE_SIZE);
+        }
+      } catch (e) {
+        if (seq !== loadDataSeqRef.current) return;
+        setError((e as Error).message);
+      } finally {
+        if (seq === loadDataSeqRef.current) {
+          if (kind === "out") setLoadingMoreOut(false);
+          else setLoadingMoreLow(false);
+        }
+      }
+    },
+    [storeId, loadingMoreOut, loadingMoreLow]
+  );
 
   const loadData = useCallback(async () => {
     if (!storeId) return;
     const seq = ++loadDataSeqRef.current;
     try {
-      const [prods, sc] = await Promise.all([
-        apiFetch<Product[]>(`/stores/${storeId}/products`),
+      const [outRows, lowRows, sc] = await Promise.all([
+        apiFetch<Product[]>(`/stores/${storeId}/products?stock_status=out&limit=${STOCK_PAGE_SIZE}&offset=0`),
+        apiFetch<Product[]>(`/stores/${storeId}/products?stock_status=low&limit=${STOCK_PAGE_SIZE}&offset=0`),
         apiFetch<StockCount[]>(`/stores/${storeId}/products/stock-counts`),
       ]);
       if (seq !== loadDataSeqRef.current) return;
-      setProducts(prods);
-      setCounts(sc);
-      setAdjustProductId((prev) => (prods.some((p) => p.id === prev) ? prev : prods[0]?.id ?? ""));
-      const initial: Record<string, number> = {};
-      prods.forEach((p) => {
-        initial[p.id] = p.stock_qty;
-      });
-      setCountedMap(initial);
+      const outList = Array.isArray(outRows) ? outRows : [];
+      const lowList = Array.isArray(lowRows) ? lowRows : [];
+      setOutOfStock(outList);
+      setHasMoreOut(outList.length === STOCK_PAGE_SIZE);
+      setLowStock(lowList);
+      setHasMoreLow(lowList.length === STOCK_PAGE_SIZE);
+      setCounts(Array.isArray(sc) ? sc : []);
     } catch (e) {
       if (seq !== loadDataSeqRef.current) return;
       setError((e as Error).message);
     }
   }, [storeId]);
 
+  const loadCountProducts = useCallback(
+    async (offset = 0, append = false, resetMap = false) => {
+      if (!storeId) return;
+      const seq = ++countSeqRef.current;
+      setCountProductsLoading(true);
+      try {
+        const params = new URLSearchParams({
+          limit: String(STOCK_PAGE_SIZE),
+          offset: String(offset),
+        });
+        const trimmed = debouncedCountSearch.trim();
+        if (trimmed) params.set("q", trimmed);
+        const rows = await apiFetch<Product[]>(`/stores/${storeId}/products?${params.toString()}`);
+        if (seq !== countSeqRef.current) return;
+        const list = Array.isArray(rows) ? rows : [];
+        setCountProducts((prev) => {
+          if (!append) return list;
+          const seen = new Set(prev.map((p) => p.id));
+          return [...prev, ...list.filter((p) => !seen.has(p.id))];
+        });
+        setHasMoreCountProducts(list.length === STOCK_PAGE_SIZE);
+        setCountedMap((prev) => {
+          const next = resetMap ? {} : { ...prev };
+          list.forEach((p) => {
+            if (next[p.id] === undefined) {
+              next[p.id] = p.stock_qty;
+            }
+          });
+          return next;
+        });
+      } catch (e) {
+        if (seq !== countSeqRef.current) return;
+        setError((e as Error).message);
+      } finally {
+        if (seq === countSeqRef.current) {
+          setCountProductsLoading(false);
+        }
+      }
+    },
+    [storeId, debouncedCountSearch]
+  );
+
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    void loadCountProducts(0, false);
+  }, [loadCountProducts]);
 
   const loadMovements = useCallback(
     async (offset: number, append: boolean) => {
@@ -149,12 +267,16 @@ export function StockOperationsPage() {
     void loadMovements(0, false);
   }, [loadMovements]);
 
+  const countItemIds = useMemo(() => {
+    const ids = new Set<string>(Object.keys(countedMap));
+    countProducts.forEach((p) => ids.add(p.id));
+    return Array.from(ids);
+  }, [countedMap, countProducts]);
+
   if (!activeStore) return null;
 
   const canWriteStock = hasPermission(activeStore, "product:write");
   const activeTab = !canWriteStock && tab === "adjust" ? "alerts" : tab;
-  const outOfStock = products.filter((p) => p.stock_qty === 0);
-  const lowStock = products.filter((p) => p.stock_qty > 0 && p.stock_qty <= p.low_stock_threshold);
   const parsedAdjustDelta = Number(adjustDelta);
   const isValidAdjustDelta =
     adjustDelta.trim() !== "" && Number.isInteger(parsedAdjustDelta) && parsedAdjustDelta !== 0;
@@ -191,7 +313,7 @@ export function StockOperationsPage() {
       setMessage("Stock adjusted successfully.");
       setAdjustDelta("0");
       setAdjustNote("");
-      await Promise.all([loadData(), loadMovements(0, false)]);
+      await Promise.all([loadData(), loadCountProducts(0, false, true), loadMovements(0, false)]);
     } catch (err) {
       if (activeStoreIdRef.current !== targetStoreId) return;
       setError((err as Error).message);
@@ -203,15 +325,16 @@ export function StockOperationsPage() {
   };
 
   const handleCreateCount = async () => {
-    if (!canWriteStock || isSavingCount || products.length === 0) return;
+    if (!canWriteStock || isSavingCount || countItemIds.length === 0) return;
     setError(null);
     setMessage(null);
     setIsSavingCount(true);
     const targetStoreId = activeStore.store_id;
     try {
-      const items = products.map((p) => ({
-        product_id: p.id,
-        counted_qty: countedMap[p.id] ?? p.stock_qty,
+      const productById = new Map(countProducts.map((p) => [p.id, p]));
+      const items = countItemIds.map((pid) => ({
+        product_id: pid,
+        counted_qty: countedMap[pid] ?? productById.get(pid)?.stock_qty ?? 0,
       }));
       await apiFetch(`/stores/${targetStoreId}/products/stock-counts`, {
         method: "POST",
@@ -219,7 +342,7 @@ export function StockOperationsPage() {
       });
       if (activeStoreIdRef.current !== targetStoreId) return;
       setMessage("Physical stock count saved.");
-      await loadData();
+      await Promise.all([loadData(), loadCountProducts(0, false, true)]);
     } catch (err) {
       if (activeStoreIdRef.current !== targetStoreId) return;
       setError((err as Error).message);
@@ -243,7 +366,7 @@ export function StockOperationsPage() {
       invalidateStockQueries(targetStoreId);
       if (activeStoreIdRef.current !== targetStoreId) return;
       setMessage("Stock count reconciled and inventory updated.");
-      await Promise.all([loadData(), loadMovements(0, false)]);
+      await Promise.all([loadData(), loadCountProducts(0, false, true), loadMovements(0, false)]);
     } catch (err) {
       if (activeStoreIdRef.current !== targetStoreId) return;
       setError((err as Error).message);
@@ -265,7 +388,7 @@ export function StockOperationsPage() {
 
       <div className="tabs">
         <button className={`tab-btn ${activeTab === "alerts" ? "active" : ""}`} onClick={() => setTab("alerts")}>
-          Stock Indicators ({outOfStock.length + lowStock.length})
+          Stock Indicators ({outOfStock.length + lowStock.length}{(hasMoreOut || hasMoreLow) ? "+" : ""})
         </button>
         {canWriteStock && (
           <button className={`tab-btn ${activeTab === "adjust" ? "active" : ""}`} onClick={() => setTab("adjust")}>
@@ -288,35 +411,63 @@ export function StockOperationsPage() {
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(280px, 100%), 1fr))", gap: 16 }}>
           <div className="card" style={{ padding: 18 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, color: "var(--danger)", marginBottom: 12 }}>
-              <PackageX size={18} /> Out of Stock ({outOfStock.length})
+              <PackageX size={18} /> Out of Stock ({outOfStock.length}{hasMoreOut ? "+" : ""})
             </div>
             {outOfStock.length === 0 ? (
               <div style={{ fontSize: 13, color: "var(--text-muted)" }}>No out-of-stock items.</div>
             ) : (
-              outOfStock.map((p) => (
-                <div key={p.id} style={{ display: "flex", justifyContent: "space-between", padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
-                  <span>{p.name}</span>
-                  <span className="badge badge-danger">0 {p.unit_type}</span>
-                </div>
-              ))
+              <>
+                {outOfStock.map((p) => (
+                  <div key={p.id} style={{ display: "flex", justifyContent: "space-between", padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
+                    <span>{p.name}</span>
+                    <span className="badge badge-danger">0 {p.unit_type}</span>
+                  </div>
+                ))}
+                {hasMoreOut && (
+                  <div style={{ marginTop: 10, display: "flex", justifyContent: "center" }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      disabled={loadingMoreOut}
+                      onClick={() => void loadAlertProducts("out", outOfStock.length, true)}
+                    >
+                      {loadingMoreOut ? "Loading..." : "Load More"}
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
 
           <div className="card" style={{ padding: 18 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, color: "#b45309", marginBottom: 12 }}>
-              <AlertTriangle size={18} /> Low Stock ({lowStock.length})
+              <AlertTriangle size={18} /> Low Stock ({lowStock.length}{hasMoreLow ? "+" : ""})
             </div>
             {lowStock.length === 0 ? (
               <div style={{ fontSize: 13, color: "var(--text-muted)" }}>All stocked items are healthy.</div>
             ) : (
-              lowStock.map((p) => (
-                <div key={p.id} style={{ display: "flex", justifyContent: "space-between", padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
-                  <span>{p.name}</span>
-                  <span className="badge badge-warning">
-                    {p.stock_qty} / {p.low_stock_threshold} {p.unit_type}
-                  </span>
-                </div>
-              ))
+              <>
+                {lowStock.map((p) => (
+                  <div key={p.id} style={{ display: "flex", justifyContent: "space-between", padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
+                    <span>{p.name}</span>
+                    <span className="badge badge-warning">
+                      {p.stock_qty} / {p.low_stock_threshold} {p.unit_type}
+                    </span>
+                  </div>
+                ))}
+                {hasMoreLow && (
+                  <div style={{ marginTop: 10, display: "flex", justifyContent: "center" }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      disabled={loadingMoreLow}
+                      onClick={() => void loadAlertProducts("low", lowStock.length, true)}
+                    >
+                      {loadingMoreLow ? "Loading..." : "Load More"}
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -325,22 +476,17 @@ export function StockOperationsPage() {
       {activeTab === "adjust" && canWriteStock && (
         <form className="card" style={{ padding: 20, maxWidth: 520, display: "grid", gap: 12 }} onSubmit={handleAdjust}>
           <h3 style={{ margin: 0 }}>Manual Stock Adjustment</h3>
-          <select
-            className="select"
+          <SearchableProductPicker
+            storeId={activeStore.store_id}
             value={adjustProductId}
-            onChange={(e) => setAdjustProductId(e.target.value)}
-            disabled={products.length === 0}
-          >
-            {products.length === 0 ? (
-              <option value="">No products available</option>
-            ) : (
-              products.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} (Current: {p.stock_qty} {p.unit_type})
-                </option>
-              ))
-            )}
-          </select>
+            selectedProduct={adjustProduct}
+            onChange={(productId, product) => {
+              setAdjustProductId(productId);
+              setAdjustProduct(product);
+            }}
+            placeholder="Search product to adjust..."
+            ariaLabel="Product to adjust"
+          />
           <input
             className="input"
             type="number"
@@ -380,8 +526,16 @@ export function StockOperationsPage() {
                   onChange={(e) => setCountTitle(e.target.value)}
                   placeholder="Stock count session title"
                 />
-                <button className="btn btn-primary" onClick={handleCreateCount} disabled={products.length === 0 || isSavingCount}>
-                  <ClipboardCheck size={15} /> {isSavingCount ? "Saving..." : "Save Physical Count"}
+                <input
+                  className="input"
+                  style={{ flex: "1 1 180px", maxWidth: 260, width: "100%" }}
+                  aria-label="Search products for stock count"
+                  value={countSearch}
+                  onChange={(e) => setCountSearch(e.target.value)}
+                  placeholder="Search products to count..."
+                />
+                <button className="btn btn-primary" onClick={handleCreateCount} disabled={countItemIds.length === 0 || isSavingCount}>
+                  <ClipboardCheck size={15} /> {isSavingCount ? "Saving..." : `Save Physical Count (${countItemIds.length})`}
                 </button>
               </div>
               <div className="table-wrap">
@@ -395,35 +549,61 @@ export function StockOperationsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {products.map((p) => {
-                      const counted = countedMap[p.id] ?? p.stock_qty;
-                      const variance = counted - p.stock_qty;
-                      return (
-                        <tr key={p.id}>
-                          <td style={{ fontWeight: 600 }}>{p.name}</td>
-                          <td>{p.stock_qty}</td>
-                          <td style={{ width: 130 }}>
-                            <input
-                              type="number"
-                              min={0}
-                              className="input"
-                              value={counted}
-                              onChange={(e) =>
-                                setCountedMap((prev) => ({ ...prev, [p.id]: Math.max(0, Number(e.target.value) || 0) }))
-                              }
-                            />
-                          </td>
-                          <td>
-                            <span className={`badge ${variance === 0 ? "badge-neutral" : variance > 0 ? "badge-success" : "badge-danger"}`}>
-                              {variance > 0 ? `+${variance}` : variance}
-                            </span>
-                          </td>
-                        </tr>
-                      );
-                    })}
+                    {countProductsLoading && countProducts.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} style={{ textAlign: "center", padding: 20, color: "var(--text-muted)" }}>
+                          Loading products...
+                        </td>
+                      </tr>
+                    ) : countProducts.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} style={{ textAlign: "center", padding: 20, color: "var(--text-muted)" }}>
+                          {countSearch.trim() ? "No matching products found." : "No products available."}
+                        </td>
+                      </tr>
+                    ) : (
+                      countProducts.map((p) => {
+                        const counted = countedMap[p.id] ?? p.stock_qty;
+                        const variance = counted - p.stock_qty;
+                        return (
+                          <tr key={p.id}>
+                            <td style={{ fontWeight: 600 }}>{p.name}</td>
+                            <td>{p.stock_qty}</td>
+                            <td style={{ width: 130 }}>
+                              <input
+                                type="number"
+                                min={0}
+                                className="input"
+                                value={counted}
+                                onChange={(e) =>
+                                  setCountedMap((prev) => ({ ...prev, [p.id]: Math.max(0, Number(e.target.value) || 0) }))
+                                }
+                              />
+                            </td>
+                            <td>
+                              <span className={`badge ${variance === 0 ? "badge-neutral" : variance > 0 ? "badge-success" : "badge-danger"}`}>
+                                {variance > 0 ? `+${variance}` : variance}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>
+              {hasMoreCountProducts && (
+                <div style={{ marginTop: 12, display: "flex", justifyContent: "center" }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={countProductsLoading}
+                    onClick={() => void loadCountProducts(countProducts.length, true)}
+                  >
+                    {countProductsLoading ? "Loading..." : "Load More Products"}
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="card" style={{ padding: 16, fontSize: 13, color: "var(--text-muted)" }}>
@@ -476,20 +656,20 @@ export function StockOperationsPage() {
       {activeTab === "history" && (
         <div style={{ display: "grid", gap: 16 }}>
           <div className="card" style={{ padding: 16, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-            <select
-              aria-label="Filter by product"
-              className="select"
-              style={{ maxWidth: 260 }}
+            <SearchableProductPicker
+              storeId={activeStore.store_id}
               value={filterProductId}
-              onChange={(e) => setFilterProductId(e.target.value)}
-            >
-              <option value="">All Products</option>
-              {products.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+              selectedProduct={filterProduct}
+              onChange={(productId, product) => {
+                setFilterProductId(productId);
+                setFilterProduct(product);
+              }}
+              allowAll
+              allLabel="All Products"
+              placeholder="Filter by product..."
+              ariaLabel="Filter by product"
+              style={{ flex: "1 1 220px", maxWidth: 280 }}
+            />
 
             <select
               aria-label="Filter by movement type"
