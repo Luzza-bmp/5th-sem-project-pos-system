@@ -296,3 +296,86 @@ def test_mark_all_notifications_read_is_per_user(client):
     cashier_after = client.get(f"/api/v1/stores/{store_id}/notifications", headers=cashier_headers)
     assert all(n["is_read"] for n in owner_after.json())
     assert all(not n["is_read"] for n in cashier_after.json())
+
+
+def test_mark_all_notifications_read_handles_partial_conflict_on_sqlite(client, db_session):
+    from app.models.operations import NotificationRead
+    from app.models.user import User
+
+    _, owner_headers, store_id = _register_and_create_store(client, email="readall-partial@pasaley.np")
+    prod_id = _create_product(client, owner_headers, store_id, sku="RAP-01", stock_qty=6, low_stock_threshold=5)
+    _checkout(client, owner_headers, store_id, prod_id, qty=2)
+
+    notifs = client.get(f"/api/v1/stores/{store_id}/notifications", headers=owner_headers).json()
+    assert len(notifs) == 2
+
+    user = db_session.query(User).filter(User.email == "readall-partial@pasaley.np").one()
+    db_session.add(
+        NotificationRead(
+            notification_id=uuid.UUID(notifs[0]["id"]),
+            user_id=user.id,
+            store_id=uuid.UUID(store_id),
+        )
+    )
+    db_session.commit()
+
+    mark = client.post(f"/api/v1/stores/{store_id}/notifications/read-all", headers=owner_headers)
+    assert mark.status_code == 200
+
+    after = client.get(f"/api/v1/stores/{store_id}/notifications", headers=owner_headers).json()
+    assert all(n["is_read"] for n in after)
+
+
+def test_update_notification_preferences_recovers_from_first_insert_race(client, db_session, monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session
+    from app.models.operations import NotificationPreference
+    from app.models.user import User
+
+    _, owner_headers, store_id = _register_and_create_store(client, email="pref-race@pasaley.np")
+    user = db_session.query(User).filter(User.email == "pref-race@pasaley.np").one()
+    store_uuid = uuid.UUID(store_id)
+
+    orig_commit = Session.commit
+    simulated = {"done": False}
+
+    def _race_commit(self):
+        if not simulated["done"]:
+            simulated["done"] = True
+            with Session(bind=db_session.get_bind()) as other_session:
+                other_session.add(
+                    NotificationPreference(
+                        store_id=store_uuid,
+                        user_id=user.id,
+                        transaction_alerts=True,
+                        stock_alerts=True,
+                        in_app_enabled=True,
+                        email_enabled=False,
+                        sound_enabled=True,
+                    )
+                )
+                orig_commit(other_session)
+            raise IntegrityError("INSERT INTO notification_preferences", {}, Exception("UNIQUE constraint failed"))
+        return orig_commit(self)
+
+    monkeypatch.setattr(Session, "commit", _race_commit)
+    res = client.put(
+        f"/api/v1/stores/{store_id}/notifications/preferences",
+        headers=owner_headers,
+        json={
+            "transaction_alerts": False,
+            "stock_alerts": True,
+            "in_app_enabled": True,
+            "email_enabled": False,
+            "sound_enabled": False,
+        },
+    )
+    monkeypatch.setattr(Session, "commit", orig_commit)
+    assert res.status_code == 200
+    assert res.json()["transaction_alerts"] is False
+    assert res.json()["sound_enabled"] is False
+
+    fetched = client.get(f"/api/v1/stores/{store_id}/notifications/preferences", headers=owner_headers)
+    assert fetched.status_code == 200
+    assert fetched.json()["transaction_alerts"] is False
+    assert fetched.json()["sound_enabled"] is False

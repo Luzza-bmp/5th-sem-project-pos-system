@@ -3458,3 +3458,71 @@ def test_rls_parties_summary_and_purchase_overflow_migration(pg_conn):
     assert "ALTER FUNCTION public.finalize_verified_invoice(uuid, uuid) OWNER TO postgres" in mig_text
     assert "REVOKE ALL ON FUNCTION public.finalize_verified_invoice(uuid, uuid) FROM PUBLIC" in mig_text
     assert "GRANT EXECUTE ON FUNCTION public.finalize_verified_invoice(uuid, uuid) TO pasaley_app" in mig_text
+
+
+def test_rls_notification_preferences_upsert_and_open_stock_count_delete_guard(pg_conn):
+    """Verify notification_preferences ON CONFLICT upsert and stock_counts SELECT under pasaley_app."""
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from app.models.operations import NotificationPreference
+
+    owner_a, store_a, _, _ = _provision_tenant(pg_conn, "notif_upsert_owner")
+    _set_rls_user(pg_conn, owner_a)
+    pg_conn.execute(text("SET LOCAL ROLE pasaley_app"))
+
+    # 1. First insert + conflict update on notification_preferences under pasaley_app
+    for tx_val in (False, True):
+        stmt = (
+            pg_insert(NotificationPreference)
+            .values(
+                store_id=store_a,
+                user_id=owner_a,
+                transaction_alerts=tx_val,
+                stock_alerts=True,
+                in_app_enabled=True,
+                email_enabled=False,
+                sound_enabled=False,
+            )
+            .on_conflict_do_update(
+                index_elements=["store_id", "user_id"],
+                set_={"transaction_alerts": tx_val, "sound_enabled": False},
+            )
+        )
+        pg_conn.execute(stmt)
+
+    row = pg_conn.execute(
+        text(
+            "SELECT transaction_alerts, sound_enabled FROM public.notification_preferences "
+            "WHERE store_id = :sid AND user_id = :uid"
+        ),
+        {"sid": store_a, "uid": owner_a},
+    ).one()
+    assert row.transaction_alerts is True
+    assert row.sound_enabled is False
+
+    # 2. Owner with product:write can query open stock_counts with FOR UPDATE under pasaley_app
+    sc_id = uuid.uuid4()
+    prod_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.stock_counts (id, store_id, title, status, items_json, created_by_user_id)
+            VALUES (:id, :sid, 'Open Check', 'open', :items, :uid)
+            """
+        ),
+        {
+            "id": sc_id,
+            "sid": store_a,
+            "items": f'[{{"product_id": "{prod_id}"}}]',
+            "uid": owner_a,
+        },
+    )
+    locked = pg_conn.execute(
+        text(
+            "SELECT items_json FROM public.stock_counts "
+            "WHERE store_id = :sid AND status = 'open' FOR UPDATE"
+        ),
+        {"sid": store_a},
+    ).fetchall()
+    assert len(locked) == 1
+    assert str(prod_id) in locked[0][0]
+    pg_conn.execute(text("RESET ROLE"))

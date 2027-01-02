@@ -20,6 +20,7 @@ export function SyncDevicesPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [isRegistering, setIsRegistering] = useState(false);
   const [checkingInId, setCheckingInId] = useState<string | null>(null);
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
   const [isSavingPrefs, setIsSavingPrefs] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -38,6 +39,7 @@ export function SyncDevicesPage() {
     setIsLoading(false);
     setIsRegistering(false);
     setCheckingInId(null);
+    setPrefsLoaded(false);
     setIsSavingPrefs(false);
     setMessage(null);
     setError(null);
@@ -55,6 +57,7 @@ export function SyncDevicesPage() {
       if (seq !== loadSeqRef.current) return;
       setDevices(devs);
       setPrefs(np);
+      setPrefsLoaded(true);
     } catch (e) {
       if (seq !== loadSeqRef.current) return;
       setError((e as Error).message);
@@ -127,7 +130,7 @@ export function SyncDevicesPage() {
   };
 
   const handleSavePrefs = async () => {
-    if (isSavingPrefs) return;
+    if (isSavingPrefs || !prefsLoaded) return;
     setError(null);
     setMessage(null);
     setIsSavingPrefs(true);
@@ -261,6 +264,11 @@ export function SyncDevicesPage() {
         <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 12 }}>
           Transaction, stock, and in-app toggles control live alerts in the notification bell.
         </div>
+        {isLoading && !prefsLoaded && (
+          <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 10 }}>
+            Loading notification preferences...
+          </div>
+        )}
         <div style={{ display: "grid", gap: 10, maxWidth: 460 }}>
           {(
             [
@@ -270,31 +278,34 @@ export function SyncDevicesPage() {
               ["sound_enabled", "POS Sound Alerts (chime on completed sales & new alerts)", false],
               ["email_enabled", "Email Digest Notifications (Coming soon)", true],
             ] as const
-          ).map(([key, label, isDisabled]) => (
-            <label
-              key={key}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 10,
-                fontSize: 14,
-                cursor: isDisabled ? "not-allowed" : "pointer",
-                opacity: isDisabled ? 0.6 : 1,
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={prefs[key]}
-                disabled={isDisabled}
-                onChange={(e) => setPrefs((p) => ({ ...p, [key]: e.target.checked }))}
-              />
-              {label}
-            </label>
-          ))}
+          ).map(([key, label, isDisabled]) => {
+            const checkboxDisabled = isDisabled || !prefsLoaded || isSavingPrefs;
+            return (
+              <label
+                key={key}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                  fontSize: 14,
+                  cursor: checkboxDisabled ? "not-allowed" : "pointer",
+                  opacity: checkboxDisabled ? 0.6 : 1,
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={prefs[key]}
+                  disabled={checkboxDisabled}
+                  onChange={(e) => setPrefs((p) => ({ ...p, [key]: e.target.checked }))}
+                />
+                {label}
+              </label>
+            );
+          })}
           <button
             className="btn btn-primary"
             style={{ width: "fit-content", marginTop: 6 }}
-            disabled={isSavingPrefs}
+            disabled={isSavingPrefs || !prefsLoaded}
             onClick={handleSavePrefs}
           >
             {isSavingPrefs ? "Saving..." : "Save Channel Settings"}

@@ -296,4 +296,39 @@ describe("SyncDevicesPage devices:manage gating and cloud copy", () => {
     });
     expect((screen.getByPlaceholderText(/Device Name/i) as HTMLInputElement).maxLength).toBe(120);
   });
+
+  it("disables notification checkboxes and Save button until initial preferences load", async () => {
+    let resolvePrefs!: (val: unknown) => void;
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.endsWith("/devices")) return Promise.resolve([]);
+      if (path.endsWith("/notifications/preferences")) {
+        return new Promise((res) => {
+          resolvePrefs = res;
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    render(<SyncDevicesPage />);
+
+    const saveBtn = screen.getByRole("button", { name: /Save Channel Settings/i });
+    const txCheckbox = screen.getByLabelText(/Transaction Notifications/i) as HTMLInputElement;
+    expect(saveBtn).toBeDisabled();
+    expect(txCheckbox).toBeDisabled();
+    expect(screen.getByText(/Loading notification preferences/i)).toBeInTheDocument();
+
+    resolvePrefs({
+      transaction_alerts: false,
+      stock_alerts: true,
+      in_app_enabled: true,
+      email_enabled: false,
+      sound_enabled: true,
+    });
+
+    await waitFor(() => {
+      expect(saveBtn).not.toBeDisabled();
+      expect(txCheckbox).not.toBeDisabled();
+      expect(txCheckbox.checked).toBe(false);
+    });
+  });
 });

@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import or_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -336,13 +337,21 @@ def mark_all_notifications_read(
         db.execute(stmt)
         db.commit()
         return {"ok": True}
+    if bind is not None and bind.dialect.name == "sqlite":
+        stmt = sqlite_insert(NotificationRead).values(rows).on_conflict_do_nothing(
+            index_elements=["notification_id", "user_id"]
+        )
+        db.execute(stmt)
+        db.commit()
+        return {"ok": True}
 
     for row in rows:
-        db.add(NotificationRead(**row))
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
+        try:
+            with db.begin_nested():
+                db.add(NotificationRead(**row))
+        except IntegrityError:
+            pass
+    db.commit()
     return {"ok": True}
 
 
@@ -379,18 +388,51 @@ def update_notification_preferences(
     ctx: StoreContext = Depends(require_permission("reports:read")),
     db: Session = Depends(get_db),
 ):
+    values = {
+        "store_id": ctx.store.id,
+        "user_id": ctx.user.id,
+        "transaction_alerts": payload.transaction_alerts,
+        "stock_alerts": payload.stock_alerts,
+        "in_app_enabled": payload.in_app_enabled,
+        "email_enabled": payload.email_enabled,
+        "sound_enabled": payload.sound_enabled,
+    }
+    update_fields = {k: v for k, v in values.items() if k not in {"store_id", "user_id"}}
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        stmt = (
+            pg_insert(NotificationPreference)
+            .values(**values)
+            .on_conflict_do_update(
+                index_elements=["store_id", "user_id"],
+                set_=update_fields,
+            )
+        )
+        db.execute(stmt)
+        db.commit()
+        return payload
+
     pref = (
         db.query(NotificationPreference)
         .filter(NotificationPreference.store_id == ctx.store.id, NotificationPreference.user_id == ctx.user.id)
         .first()
     )
     if pref is None:
-        pref = NotificationPreference(store_id=ctx.store.id, user_id=ctx.user.id)
+        pref = NotificationPreference(**values)
         db.add(pref)
-    pref.transaction_alerts = payload.transaction_alerts
-    pref.stock_alerts = payload.stock_alerts
-    pref.in_app_enabled = payload.in_app_enabled
-    pref.email_enabled = payload.email_enabled
-    pref.sound_enabled = payload.sound_enabled
-    db.commit()
+    else:
+        for field, value in update_fields.items():
+            setattr(pref, field, value)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        existing = (
+            db.query(NotificationPreference)
+            .filter(NotificationPreference.store_id == ctx.store.id, NotificationPreference.user_id == ctx.user.id)
+            .one()
+        )
+        for field, value in update_fields.items():
+            setattr(existing, field, value)
+        db.commit()
     return payload
