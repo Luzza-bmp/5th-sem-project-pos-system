@@ -200,4 +200,26 @@ describe("ActivitySearchPage filter & pagination (BUG-22)", () => {
     });
     expect(screen.queryByText("Stale Store 1 event")).not.toBeInTheDocument();
   });
+
+  it("shows distinct empty state when device filter has no matches vs no events recorded", async () => {
+    mockApiFetch.mockImplementation(() => {
+      return Promise.resolve({ page: 1, limit: 15, total: 0, items: [] });
+    });
+
+    render(<ActivitySearchPage />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByText(/No audit events recorded yet\./i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText("Filter by device name..."), {
+      target: { value: "MissingTerminal" },
+    });
+    fireEvent.submit(screen.getByPlaceholderText("Filter by device name...").closest("form")!);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText('No audit events match device "MissingTerminal".')).toBeInTheDocument();
+  });
 });

@@ -498,7 +498,7 @@ function AppShell() {
                           navigate(`/orders?q=${encodeURIComponent(i.invoice_number)}`);
                         }}
                       >
-                        <strong>Order:</strong> {i.invoice_number} · {i.total} ({i.status})
+                        <strong>Order:</strong> {i.invoice_number} · {activeStore.currency_code} {Number(i.total).toFixed(2)} ({i.status})
                       </div>
                     ))}
                     {searchResults.parties.map((pt) => (
@@ -625,7 +625,12 @@ function AppShell() {
               className="select store-select"
               aria-label="Select active store"
               value={activeStore.store_id}
-              onChange={(e) => setActiveStoreId(e.target.value)}
+              onChange={(e) => {
+                setActiveStoreId(e.target.value);
+                if (location.search) {
+                  navigate(location.pathname, { replace: true });
+                }
+              }}
             >
               {stores.map((s) => (
                 <option key={s.store_id} value={s.store_id}>

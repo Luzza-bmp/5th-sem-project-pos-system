@@ -454,6 +454,7 @@ describe("AppShell popovers (BUG-20)", () => {
       await vi.advanceTimersByTimeAsync(250);
     });
 
+    expect(screen.getByText(/INV-00042 · NPR 500\.00 \(paid\)/)).toBeInTheDocument();
     fireEvent.click(screen.getByText(/INV-00042/));
     expect(window.location.pathname).toBe("/orders");
     expect(window.location.search).toBe("?q=INV-00042");

@@ -103,6 +103,7 @@ def cross_feature_search(
                 Product.category.ilike(pattern, escape="\\"),
             ),
         )
+        .order_by(Product.name.asc(), Product.id.asc())
         .limit(8)
         .all()
     )
@@ -115,6 +116,7 @@ def cross_feature_search(
                 Invoice.customer_name.ilike(pattern, escape="\\"),
             ),
         )
+        .order_by(Invoice.created_at.desc(), Invoice.id.desc())
         .limit(8)
         .all()
         if "reports:read" in allowed
@@ -129,6 +131,7 @@ def cross_feature_search(
                 Party.phone.ilike(pattern, escape="\\"),
             ),
         )
+        .order_by(Party.name.asc(), Party.id.asc())
         .limit(8)
         .all()
         if "parties:read" in allowed
@@ -145,7 +148,7 @@ def cross_feature_search(
 def list_audit_events(
     page: int = Query(default=1, ge=1, le=PG_INT32_MAX // 100),
     limit: int = Query(default=20, ge=1, le=100),
-    device: str | None = Query(default=None),
+    device: str | None = Query(default=None, max_length=120),
     ctx: StoreContext = Depends(require_permission("audit:read")),
     db: Session = Depends(get_db),
 ):

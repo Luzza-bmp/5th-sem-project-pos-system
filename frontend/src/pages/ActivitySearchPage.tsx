@@ -142,7 +142,9 @@ export function ActivitySearchPage() {
             ) : !data || data.items.length === 0 ? (
               <tr>
                 <td colSpan={5} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
-                  No audit events recorded yet. Perform actions in POS, Inventory, or Settings to see events here.
+                  {appliedDevice
+                    ? `No audit events match device "${appliedDevice}".`
+                    : "No audit events recorded yet. Perform actions in POS, Inventory, or Settings to see events here."}
                 </td>
               </tr>
             ) : (
