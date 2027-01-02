@@ -531,4 +531,39 @@ describe("OrdersHistoryPage safety, wrapping, and modal errors", () => {
     fireEvent.click(screen.getByTitle("Edit Order"));
     expect(screen.getByPlaceholderText("Discount")).toBeDisabled();
   });
+
+  it("renders descriptive aria-labels on icon-only action buttons and clears error banner on retry (BUG-36, Low #14)", async () => {
+    mockApiFetch
+      .mockRejectedValueOnce(new Error("Orders fetch failed"))
+      .mockResolvedValueOnce([
+        {
+          id: "inv-1",
+          invoice_number: "INV-00001",
+          order_type: "sale",
+          customer_name: "Sita",
+          subtotal: "100.00",
+          discount: "0.00",
+          tax_amount: "0.00",
+          total: "100.00",
+          status: "paid",
+          payment_method: "cash",
+          notes: null,
+          created_at: "2026-12-15T10:00:00Z",
+          items: [],
+        },
+      ]);
+
+    renderOrdersPage();
+    expect(await screen.findByText("Orders fetch failed")).toBeInTheDocument();
+
+    // Trigger reload via status filter change -> error clears before fetch
+    fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "paid" } });
+    await screen.findByText("INV-00001");
+    expect(screen.queryByText("Orders fetch failed")).not.toBeInTheDocument();
+
+    expect(screen.getByRole("button", { name: "View or print receipt for INV-00001" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit order INV-00001" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Void or cancel order INV-00001" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Process return for INV-00001" })).toBeInTheDocument();
+  });
 });

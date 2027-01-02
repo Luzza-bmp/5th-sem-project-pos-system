@@ -5,6 +5,7 @@ import { useLocation, useSearchParams } from "react-router-dom";
 import { apiFetch, hasPermission, Invoice } from "../api/client";
 import { ReceiptModal } from "../components/ReceiptModal";
 import { useAuth } from "../context/AuthContext";
+import { getOrderStatusBadgeClass } from "../utils/orderStatus";
 import { useDebouncedValue } from "../utils/useDebouncedValue";
 
 const ORDERS_PAGE_SIZE = 50;
@@ -92,6 +93,7 @@ export function OrdersHistoryPage() {
     async (offset = 0, append = false, limit = ORDERS_PAGE_SIZE) => {
       if (!storeId) return;
       const seq = ++loadSeqRef.current;
+      setError(null);
       if (append) {
         setIsLoadingMore(true);
       } else {
@@ -278,7 +280,7 @@ export function OrdersHistoryPage() {
 
       <div className="card" style={{ padding: 0 }}>
         <div className="table-wrap">
-          <table className="table">
+          <table className="table table-compact">
           <thead>
             <tr>
               <th>Bill #</th>
@@ -313,33 +315,27 @@ export function OrdersHistoryPage() {
                       {(inv.order_type || "sale").toUpperCase()}
                     </span>
                   </td>
-                  <td>{inv.customer_name || "Walk-in"}</td>
+                  <td style={{ overflowWrap: "anywhere" }}>{inv.customer_name || "Walk-in"}</td>
                   <td style={{ whiteSpace: "nowrap" }}>{(inv.payment_method || "cash").toUpperCase()}</td>
                   <td style={{ fontWeight: 700, whiteSpace: "nowrap" }}>
                     {activeStore.currency_code} {Number(inv.total).toFixed(2)}
                   </td>
                   <td>
-                    <span
-                      className={`badge ${
-                        inv.status === "paid"
-                          ? "badge-success"
-                          : inv.status === "cancelled" || inv.status === "refunded"
-                          ? "badge-danger"
-                          : "badge-warning"
-                      }`}
-                    >
+                    <span className={`badge ${getOrderStatusBadgeClass(inv.status)}`}>
                       {inv.status}
                     </span>
                   </td>
-                  <td style={{ fontSize: 12, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
+                  <td style={{ fontSize: 12, color: "var(--text-muted)", whiteSpace: "normal" }}>
                     {new Date(inv.created_at).toLocaleString()}
                   </td>
                   <td>
-                    <div style={{ display: "flex", gap: 6 }}>
+                    <div style={{ display: "flex", gap: 4, flexWrap: "nowrap" }}>
                       <button
+                        type="button"
                         className="btn btn-secondary"
-                        style={{ padding: "5px 8px", fontSize: 12 }}
+                        style={{ padding: "5px 7px", fontSize: 12 }}
                         onClick={() => setReceiptInvoice(inv)}
+                        aria-label={`View or print receipt for ${inv.invoice_number}`}
                         title="View / Print Receipt"
                       >
                         <Printer size={13} />
@@ -347,8 +343,9 @@ export function OrdersHistoryPage() {
                       {canManageOrders && inv.status !== "cancelled" && inv.status !== "refunded" && (
                         <>
                           <button
+                            type="button"
                             className="btn btn-secondary"
-                            style={{ padding: "5px 8px", fontSize: 12 }}
+                            style={{ padding: "5px 7px", fontSize: 12 }}
                             onClick={() => {
                               setEditing(inv);
                               setEditError(null);
@@ -356,30 +353,35 @@ export function OrdersHistoryPage() {
                               setEditDiscount(String(inv.discount));
                               setEditNotes(inv.notes || "");
                             }}
+                            aria-label={`Edit order ${inv.invoice_number}`}
                             title="Edit Order"
                           >
                             <Edit3 size={13} />
                           </button>
                           <button
+                            type="button"
                             className="btn btn-secondary"
-                            style={{ padding: "5px 8px", fontSize: 12 }}
+                            style={{ padding: "5px 7px", fontSize: 12 }}
                             onClick={() => {
                               setVoidingTarget(inv);
                               setVoidError(null);
                             }}
                             disabled={voidingId !== null}
+                            aria-label={`Void or cancel order ${inv.invoice_number}`}
                             title="Void / Cancel Order"
                           >
                             <Ban size={13} />
                           </button>
                           {inv.status === "paid" && (
                             <button
+                              type="button"
                               className="btn btn-secondary"
-                              style={{ padding: "5px 8px", fontSize: 12 }}
+                              style={{ padding: "5px 7px", fontSize: 12 }}
                               onClick={() => {
                                 setReturning(inv);
                                 setReturnError(null);
                               }}
+                              aria-label={`Process return for ${inv.invoice_number}`}
                               title="Process Return"
                             >
                               <RotateCcw size={13} />

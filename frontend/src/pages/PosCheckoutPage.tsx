@@ -905,14 +905,32 @@ export function PosCheckoutPage() {
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
                       <div style={{ fontWeight: 600, fontSize: 13, minWidth: 0, overflowWrap: "anywhere" }}>{line.product.name}</div>
                       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <button className="btn btn-secondary" style={{ padding: "4px 7px" }} onClick={() => adjustQty(line.product.id, -1)}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ padding: "4px 7px" }}
+                          aria-label={`Decrease quantity for ${line.product.name}`}
+                          onClick={() => adjustQty(line.product.id, -1)}
+                        >
                           <Minus size={12} />
                         </button>
                         <span style={{ minWidth: 20, textAlign: "center", fontWeight: 700 }}>{line.qty}</span>
-                        <button className="btn btn-secondary" style={{ padding: "4px 7px" }} onClick={() => adjustQty(line.product.id, 1)}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ padding: "4px 7px" }}
+                          aria-label={`Increase quantity for ${line.product.name}`}
+                          onClick={() => adjustQty(line.product.id, 1)}
+                        >
                           <Plus size={12} />
                         </button>
-                        <button className="btn btn-secondary" style={{ padding: "4px 7px" }} onClick={() => adjustQty(line.product.id, -line.qty)}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ padding: "4px 7px" }}
+                          aria-label={`Remove ${line.product.name} from cart`}
+                          onClick={() => adjustQty(line.product.id, -line.qty)}
+                        >
                           <Trash2 size={12} />
                         </button>
                       </div>
@@ -962,8 +980,10 @@ export function PosCheckoutPage() {
                       <strong>{ci.name}</strong> (Custom) · {ci.qty} x {ci.unit_price.toFixed(2)}
                     </div>
                     <button
+                      type="button"
                       className="btn btn-secondary"
                       style={{ padding: "4px 7px", flexShrink: 0 }}
+                      aria-label={`Remove custom item ${ci.name}`}
                       onClick={() =>
                         updateActiveSession((s) => ({
                           ...s,

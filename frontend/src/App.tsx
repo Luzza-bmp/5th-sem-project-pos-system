@@ -454,6 +454,7 @@ function AppShell() {
                 className="input"
                 style={{ paddingLeft: 32 }}
                 placeholder="Search products, invoices, suppliers..."
+                aria-label="Global search"
                 value={searchQuery}
                 onFocus={() => {
                   setShowNotifDrawer(false);
@@ -476,9 +477,10 @@ function AppShell() {
                 ) : (
                   <>
                     {searchResults.products.map((p) => (
-                      <div
+                      <button
+                        type="button"
                         key={p.id}
-                        style={{ padding: "6px 8px", borderRadius: 8, cursor: "pointer", fontSize: 13 }}
+                        className="search-dropdown-item"
                         onClick={() => {
                           setSearchQuery("");
                           setShowSearchDropdown(false);
@@ -486,12 +488,13 @@ function AppShell() {
                         }}
                       >
                         <strong>Product:</strong> {p.name} ({p.stock_qty} in stock)
-                      </div>
+                      </button>
                     ))}
                     {searchResults.invoices.map((i) => (
-                      <div
+                      <button
+                        type="button"
                         key={i.id}
-                        style={{ padding: "6px 8px", borderRadius: 8, cursor: "pointer", fontSize: 13 }}
+                        className="search-dropdown-item"
                         onClick={() => {
                           setSearchQuery("");
                           setShowSearchDropdown(false);
@@ -499,12 +502,13 @@ function AppShell() {
                         }}
                       >
                         <strong>Order:</strong> {i.invoice_number} · {activeStore.currency_code} {Number(i.total).toFixed(2)} ({i.status})
-                      </div>
+                      </button>
                     ))}
                     {searchResults.parties.map((pt) => (
-                      <div
+                      <button
+                        type="button"
                         key={pt.id}
-                        style={{ padding: "6px 8px", borderRadius: 8, cursor: "pointer", fontSize: 13 }}
+                        className="search-dropdown-item"
                         onClick={() => {
                           setSearchQuery("");
                           setShowSearchDropdown(false);
@@ -512,7 +516,7 @@ function AppShell() {
                         }}
                       >
                         <strong>{pt.party_type}:</strong> {pt.name}
-                      </div>
+                      </button>
                     ))}
                   </>
                 )}

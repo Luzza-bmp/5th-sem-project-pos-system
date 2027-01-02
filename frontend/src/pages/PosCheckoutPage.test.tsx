@@ -1554,4 +1554,13 @@ describe("PosCheckoutPage tax calculation", () => {
       expect(screen.queryByText(/Pay with Khalti/i)).not.toBeInTheDocument();
     });
   });
+
+  it("renders descriptive aria-labels on icon-only cart quantity and remove buttons (Low #14)", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByText("Organic Tea"));
+
+    expect(screen.getByRole("button", { name: "Decrease quantity for Organic Tea" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Increase quantity for Organic Tea" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove Organic Tea from cart" })).toBeInTheDocument();
+  });
 });

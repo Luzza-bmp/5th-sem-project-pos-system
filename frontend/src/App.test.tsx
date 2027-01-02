@@ -481,7 +481,38 @@ describe("AppShell popovers (BUG-20)", () => {
     expect(screen.getByRole("button", { name: /Notifications/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Lock app" })).toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "Select active store" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Global search" })).toBeInTheDocument();
     mockAuthState.user = { ...mockAuthState.user, app_lock_enabled: false };
+  });
+
+  it("renders global search dropdown results as semantic button elements", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.includes("/search?")) {
+        return Promise.resolve({
+          products: [{ id: "p1", name: "Wai Wai", stock_qty: 12 }],
+          invoices: [{ id: "i1", invoice_number: "INV-100", total: 250, status: "paid" }],
+          parties: [{ id: "pt1", name: "Sita Store", party_type: "customer" }],
+        });
+      }
+      return Promise.resolve([]);
+    });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>
+    );
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Global search" }), { target: { value: "Wai" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+
+    expect(screen.getByRole("button", { name: /Wai Wai/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /INV-100/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Sita Store/i })).toBeInTheDocument();
   });
 
   it("plays notification beep only on newly arriving unread alerts when sound_enabled is true", async () => {
