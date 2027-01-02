@@ -1,4 +1,4 @@
-"""SMTP email delivery helpers with console fallback for local development."""
+"""SMTP email delivery helpers."""
 
 import logging
 import smtplib
@@ -12,16 +12,13 @@ logger = logging.getLogger("pasaley.email")
 
 
 def send_email(to_email: str, subject: str, body: str) -> None:
-    """Send an email via SMTP, or log it to console when SMTP_HOST is unset."""
+    """Send an email via SMTP."""
     settings = get_settings()
-    if not settings.smtp_host:
-        logger.warning(
-            "[DEV EMAIL] SMTP_HOST not configured. To=%s | Subject=%s | Body=%s",
-            to_email,
-            subject,
-            body,
+    if not settings.smtp_host or not settings.smtp_user or not settings.smtp_password:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="SMTP email delivery is not configured on the server.",
         )
-        return
 
     msg = EmailMessage()
     msg["From"] = settings.smtp_from_email
