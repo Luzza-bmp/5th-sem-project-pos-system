@@ -31,6 +31,10 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=72)
 
 
+class GoogleLoginRequest(BaseModel):
+    credential: str = Field(min_length=20)
+
+
 class RefreshRequest(BaseModel):
     refresh_token: str | None = Field(default=None, min_length=16)
 

@@ -300,6 +300,7 @@ const NO_REFRESH_PATHS = new Set([
   "/auth/login",
   "/auth/register",
   "/auth/signup",
+  "/auth/google",
   "/auth/refresh",
   "/auth/logout",
   "/auth/verify-email",

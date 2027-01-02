@@ -81,6 +81,7 @@ app.add_middleware(
 )
 
 
+
 @app.get("/health", tags=["Health"])
 def health_check():
     return {
