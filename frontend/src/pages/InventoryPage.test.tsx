@@ -610,4 +610,91 @@ describe("InventoryPage", () => {
     fireEvent.change(fileInput, { target: { files: [bigFile] } });
     await screen.findByText(/Maximum allowed size is 2 MB/i);
   });
+
+  it("renders variants as chips, keeps uploaded photo base64 out of URL input, and requires category/unit", async () => {
+    mockApiFetch.mockResolvedValue(sampleProducts);
+    const { container } = renderInventory();
+    await screen.findByText("E2E Coffee");
+
+    // Variant chips rendered instead of raw JSON string
+    expect(screen.getByText("Small")).toBeInTheDocument();
+    expect(screen.getByText("Large")).toBeInTheDocument();
+    expect(screen.queryByText(/Variants: \["Small","Large"\]/)).not.toBeInTheDocument();
+
+    // Category & Unit Type inputs are required on Create form
+    expect(screen.getByPlaceholderText("Category")).toBeRequired();
+    expect(screen.getByPlaceholderText("Unit (pcs, kg)")).toBeRequired();
+
+    // Upload photo: URL input stays empty, preview + Clear button appear
+    const origFileReader = globalThis.FileReader;
+    class MockFileReader {
+      result: string | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      readAsDataURL() {
+        this.result = "data:image/png;base64,iVBORw0KGgo=";
+        this.onload?.();
+      }
+    }
+    vi.stubGlobal("FileReader", MockFileReader);
+    try {
+      const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+      const pngFile = new File(["png"], "photo.png", { type: "image/png" });
+      fireEvent.change(fileInput, { target: { files: [pngFile] } });
+
+      expect(await screen.findByText("Uploaded photo")).toBeInTheDocument();
+      const urlInput = screen.getByPlaceholderText(/Uploaded image active/i) as HTMLInputElement;
+      expect(urlInput.value).toBe("");
+
+      // Clear button removes preview and restores default placeholder
+      fireEvent.click(screen.getByRole("button", { name: /Clear photo/i }));
+      expect(screen.queryByText("Uploaded photo")).not.toBeInTheDocument();
+      expect(screen.getByPlaceholderText("Photo URL")).toBeInTheDocument();
+    } finally {
+      vi.stubGlobal("FileReader", origFileReader);
+    }
+  });
+
+  it("clears ?q= on Clear search without wiping Add Product form, and guards mutations on store switch", async () => {
+    mockApiFetch.mockResolvedValue(sampleProducts);
+    const { rerenderInventory } = renderInventory(["/inventory?q=Coffee"]);
+    await screen.findByText("E2E Coffee");
+
+    const nameInput = screen.getByPlaceholderText("Product Name") as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: "Draft Item" } });
+
+    const searchInput = screen.getByLabelText("Search inventory") as HTMLInputElement;
+    expect(searchInput.value).toBe("Coffee");
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(searchInput.value).toBe("");
+    // Add Product form draft is preserved
+    expect(nameInput.value).toBe("Draft Item");
+
+    // Store-switch race: in-flight createMutation for store-1 must not show "Product created." in store-2
+    let resolveCreate!: (val: unknown) => void;
+    mockApiFetch.mockImplementation((path: string, opts?: RequestInit) => {
+      if (path === "/stores/store-1/products" && opts?.method === "POST") {
+        return new Promise((res) => {
+          resolveCreate = res;
+        });
+      }
+      return Promise.resolve([]);
+    });
+
+    fireEvent.change(screen.getByPlaceholderText("Selling Price"), { target: { value: "50" } });
+    fireEvent.submit(nameInput.closest("form")!);
+    await waitFor(() => expect(resolveCreate).toBeDefined());
+
+    mockActiveStore = {
+      ...mockActiveStore,
+      store_id: "store-2",
+      store_name: "Second Mart",
+    };
+    rerenderInventory(["/inventory"]);
+    resolveCreate({ ...sampleProducts[0], id: "prod-new" });
+    await waitFor(() => {
+      expect(screen.queryByText("Product created.")).not.toBeInTheDocument();
+    });
+  });
 });

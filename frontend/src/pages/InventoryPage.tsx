@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Archive, Download, FileSpreadsheet, PackagePlus, Pencil, RotateCcw, Search, Trash2, Upload, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { apiFetch, hasPermission, Product } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { useDebouncedValue } from "../utils/useDebouncedValue";
@@ -22,17 +22,31 @@ const ALLOWED_PHOTO_MIME_TYPES = new Set([
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
 const MAX_PHOTO_DATA_URL_LENGTH = 2_800_000;
 
-function parseVariantsToText(variantsJson?: string | null): string {
-  if (!variantsJson) return "";
+function parseVariantsToList(variantsJson?: string | null): string[] {
+  if (!variantsJson) return [];
+  const trimmed = variantsJson.trim();
+  if (!trimmed) return [];
   try {
-    const parsed: unknown = JSON.parse(variantsJson);
+    const parsed: unknown = JSON.parse(trimmed);
     if (Array.isArray(parsed)) {
-      return parsed.map(String).join(", ");
+      return parsed.map((v) => String(v).trim()).filter(Boolean);
+    }
+    if (parsed && typeof parsed === "object") {
+      return Object.entries(parsed)
+        .map(([k, v]) => `${k}: ${String(v)}`.trim())
+        .filter(Boolean);
     }
   } catch {
-    // Fall back to raw text when stored variants are not JSON.
+    // Fall back to comma-separated text when stored variants are not JSON.
   }
-  return variantsJson;
+  return trimmed
+    .split(",")
+    .map((v) => v.trim())
+    .filter(Boolean);
+}
+
+function parseVariantsToText(variantsJson?: string | null): string {
+  return parseVariantsToList(variantsJson).join(", ");
 }
 
 function serializeVariantsText(text: string): string | null {
@@ -107,6 +121,75 @@ function readPhotoDataUrl(
   reader.readAsDataURL(file);
 }
 
+function ProductPhotoField({
+  value,
+  onChange,
+  onFileChange,
+  placeholder = "Photo URL",
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  onFileChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  placeholder?: string;
+}) {
+  const isUploadedDataUrl = value.startsWith("data:");
+  const previewUrl = safeImageUrl(value);
+
+  return (
+    <div style={{ display: "grid", gap: 6, minWidth: 0 }}>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", minWidth: 0 }}>
+        <input
+          className="input"
+          style={{ flex: "1 1 160px", minWidth: 0 }}
+          placeholder={isUploadedDataUrl ? "Uploaded image active — paste URL to replace" : placeholder}
+          value={isUploadedDataUrl ? "" : value}
+          onChange={(e) => onChange(e.target.value)}
+        />
+        <label className="btn btn-secondary" style={{ cursor: "pointer", whiteSpace: "nowrap" }}>
+          <Upload size={14} /> Upload
+          <input
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            hidden
+            onChange={onFileChange}
+          />
+        </label>
+      </div>
+      {previewUrl && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "4px 8px",
+            borderRadius: 8,
+            border: "1px solid var(--border)",
+            background: "var(--bg-subtle, rgba(148,163,184,0.08))",
+          }}
+        >
+          <img
+            src={previewUrl}
+            alt="Product photo preview"
+            style={{ width: 32, height: 32, borderRadius: 6, objectFit: "cover", flexShrink: 0 }}
+          />
+          <span style={{ fontSize: 12, color: "var(--text-muted)", flex: 1, minWidth: 0 }}>
+            {isUploadedDataUrl ? "Uploaded photo" : "External photo"}
+          </span>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            aria-label="Clear photo"
+            style={{ padding: "3px 8px", fontSize: 12 }}
+            onClick={() => onChange("")}
+          >
+            <X size={13} /> Clear
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function InventoryPage() {
   const { activeStore } = useAuth();
   const queryClient = useQueryClient();
@@ -118,13 +201,14 @@ export function InventoryPage() {
   const downloadableSeqRef = useRef(0);
   const canEdit = hasPermission(activeStore, "product:write");
 
-  const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const urlSearch = searchParams.get("q") ?? "";
   const [searchQuery, setSearchQuery] = useState(urlSearch);
   const debouncedSearch = useDebouncedValue(searchQuery, 250);
   useEffect(() => {
     setSearchQuery(urlSearch);
-  }, [urlSearch]);
+  }, [urlSearch, location.key]);
 
   const [products, setProducts] = useState<Product[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -185,6 +269,7 @@ export function InventoryPage() {
       void queryClient.invalidateQueries({ queryKey: ["summary", targetStoreId] });
       void queryClient.invalidateQueries({ queryKey: ["analytics", targetStoreId] });
       void queryClient.invalidateQueries({ queryKey: ["stock-movements", targetStoreId] });
+      void queryClient.invalidateQueries({ queryKey: ["notifications", targetStoreId] });
     },
     [queryClient, storeId]
   );
@@ -342,14 +427,14 @@ export function InventoryPage() {
   );
 
   const createMutation = useMutation({
-    mutationFn: () =>
-      apiFetch<Product>(`/stores/${storeId}/products`, {
+    mutationFn: ({ targetStoreId }: { targetStoreId: string }) =>
+      apiFetch<Product>(`/stores/${targetStoreId}/products`, {
         method: "POST",
         body: JSON.stringify({
-          name,
+          name: name.trim(),
           sku: sku || null,
-          category,
-          unit_type: unitType,
+          category: category.trim(),
+          unit_type: unitType.trim(),
           unit_price: Number(unitPrice),
           cost_price: Number(costPrice || 0),
           mrp: mrp ? Number(mrp) : null,
@@ -362,7 +447,9 @@ export function InventoryPage() {
           download_url: isDownloadable ? downloadUrl || null : null,
         }),
       }),
-    onSuccess: () => {
+    onSuccess: (_, { targetStoreId }) => {
+      invalidateInventoryQueries(targetStoreId);
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setName("");
       setSku("");
       setUnitPrice("");
@@ -377,9 +464,10 @@ export function InventoryPage() {
       setDownloadUrl("");
       setErrorMsg(null);
       setSuccessMsg("Product created.");
-      refreshAllInventory();
+      refreshAllInventory(targetStoreId);
     },
-    onError: (e: Error) => {
+    onError: (e: Error, { targetStoreId }) => {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setSuccessMsg(null);
       setErrorMsg(e.message);
     },
@@ -410,11 +498,8 @@ export function InventoryPage() {
   };
 
   const updateMutation = useMutation({
-    mutationFn: () => {
-      if (!editingProduct) {
-        throw new Error("No product selected for editing");
-      }
-      return apiFetch<Product>(`/stores/${storeId}/products/${editingProduct.id}`, {
+    mutationFn: ({ targetStoreId, productId }: { targetStoreId: string; productId: string }) =>
+      apiFetch<Product>(`/stores/${targetStoreId}/products/${productId}`, {
         method: "PATCH",
         body: JSON.stringify({
           name: editName,
@@ -433,33 +518,38 @@ export function InventoryPage() {
           download_url: editIsDownloadable ? editDownloadUrl || null : null,
           is_active: editIsActive,
         }),
-      });
-    },
-    onSuccess: () => {
+      }),
+    onSuccess: (_, { targetStoreId }) => {
+      invalidateInventoryQueries(targetStoreId);
+      if (activeStoreIdRef.current !== targetStoreId) return;
       closeEditModal();
       setErrorMsg(null);
       setSuccessMsg("Product updated.");
-      refreshAllInventory();
+      refreshAllInventory(targetStoreId);
     },
-    onError: (e: Error) => {
+    onError: (e: Error, { targetStoreId }) => {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setSuccessMsg(null);
       setEditErrorMsg(e.message);
     },
   });
 
   const archiveMutation = useMutation({
-    mutationFn: (productId: string) =>
+    mutationFn: ({ targetStoreId, productId }: { targetStoreId: string; productId: string }) =>
       apiFetch<{ status: string; product_id: string; permanent: boolean }>(
-        `/stores/${storeId}/products/${productId}`,
+        `/stores/${targetStoreId}/products/${productId}`,
         { method: "DELETE" }
       ),
-    onSuccess: () => {
+    onSuccess: (_, { targetStoreId }) => {
+      invalidateInventoryQueries(targetStoreId);
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setConfirmAction(null);
       setErrorMsg(null);
       setSuccessMsg("Product archived.");
-      refreshAllInventory();
+      refreshAllInventory(targetStoreId);
     },
-    onError: (e: Error) => {
+    onError: (e: Error, { targetStoreId }) => {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setConfirmAction(null);
       setSuccessMsg(null);
       setErrorMsg(e.message);
@@ -467,34 +557,40 @@ export function InventoryPage() {
   });
 
   const restoreMutation = useMutation({
-    mutationFn: (productId: string) =>
-      apiFetch<Product>(`/stores/${storeId}/products/${productId}/restore`, {
+    mutationFn: ({ targetStoreId, productId }: { targetStoreId: string; productId: string }) =>
+      apiFetch<Product>(`/stores/${targetStoreId}/products/${productId}/restore`, {
         method: "POST",
       }),
-    onSuccess: () => {
+    onSuccess: (_, { targetStoreId }) => {
+      invalidateInventoryQueries(targetStoreId);
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setErrorMsg(null);
       setSuccessMsg("Product restored.");
-      refreshAllInventory();
+      refreshAllInventory(targetStoreId);
     },
-    onError: (e: Error) => {
+    onError: (e: Error, { targetStoreId }) => {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setSuccessMsg(null);
       setErrorMsg(e.message);
     },
   });
 
   const permanentDeleteMutation = useMutation({
-    mutationFn: (productId: string) =>
+    mutationFn: ({ targetStoreId, productId }: { targetStoreId: string; productId: string }) =>
       apiFetch<{ status: string; product_id: string; permanent: boolean }>(
-        `/stores/${storeId}/products/${productId}?permanent=true`,
+        `/stores/${targetStoreId}/products/${productId}?permanent=true`,
         { method: "DELETE" }
       ),
-    onSuccess: () => {
+    onSuccess: (_, { targetStoreId }) => {
+      invalidateInventoryQueries(targetStoreId);
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setConfirmAction(null);
       setErrorMsg(null);
       setSuccessMsg("Product permanently deleted.");
-      refreshAllInventory();
+      refreshAllInventory(targetStoreId);
     },
-    onError: (e: Error) => {
+    onError: (e: Error, { targetStoreId }) => {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setConfirmAction(null);
       setSuccessMsg(null);
       setErrorMsg(e.message);
@@ -633,8 +729,13 @@ export function InventoryPage() {
               style={{ padding: 18, display: "grid", gap: 10 }}
               onSubmit={(e) => {
                 e.preventDefault();
-                if (createMutation.isPending) return;
-                createMutation.mutate();
+                if (createMutation.isPending || !storeId) return;
+                if (!name.trim() || !category.trim() || !unitType.trim()) {
+                  setSuccessMsg(null);
+                  setErrorMsg("Product name, category, and unit type are required.");
+                  return;
+                }
+                createMutation.mutate({ targetStoreId: storeId });
               }}
             >
               <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
@@ -651,11 +752,11 @@ export function InventoryPage() {
                 </label>
                 <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
                   Category
-                  <input className="input" placeholder="Category" value={category} onChange={(e) => setCategory(e.target.value)} />
+                  <input className="input" placeholder="Category" value={category} onChange={(e) => setCategory(e.target.value)} required />
                 </label>
                 <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
                   Unit Type
-                  <input className="input" placeholder="Unit (pcs, kg)" value={unitType} onChange={(e) => setUnitType(e.target.value)} />
+                  <input className="input" placeholder="Unit (pcs, kg)" value={unitType} onChange={(e) => setUnitType(e.target.value)} required />
                 </label>
                 <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
                   Selling Price
@@ -682,18 +783,11 @@ export function InventoryPage() {
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(220px, 100%), 1fr))", gap: 10 }}>
                 <input className="input" placeholder="Variants (comma-separated, e.g. Small, Medium, Large)" value={variantsText} onChange={(e) => setVariantsText(e.target.value)} />
                 <input className="input" placeholder="Metadata JSON or notes (e.g. Brand: CG)" value={metadataText} onChange={(e) => setMetadataText(e.target.value)} />
-                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", minWidth: 0 }}>
-                  <input className="input" style={{ flex: "1 1 160px", minWidth: 0 }} placeholder="Photo URL" value={photoUrl} onChange={(e) => setPhotoUrl(e.target.value)} />
-                  <label className="btn btn-secondary" style={{ cursor: "pointer", whiteSpace: "nowrap" }}>
-                    <Upload size={14} /> Upload
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp,image/gif"
-                      hidden
-                      onChange={handlePhotoFile}
-                    />
-                  </label>
-                </div>
+                <ProductPhotoField
+                  value={photoUrl}
+                  onChange={setPhotoUrl}
+                  onFileChange={handlePhotoFile}
+                />
               </div>
 
               <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
@@ -726,7 +820,19 @@ export function InventoryPage() {
                 <button
                   type="button"
                   aria-label="Clear search"
-                  onClick={() => setSearchQuery("")}
+                  onClick={() => {
+                    setSearchQuery("");
+                    if (searchParams.has("q")) {
+                      setSearchParams(
+                        (prev) => {
+                          const next = new URLSearchParams(prev);
+                          next.delete("q");
+                          return next;
+                        },
+                        { replace: true }
+                      );
+                    }
+                  }}
                   style={{
                     position: "absolute",
                     right: 8,
@@ -808,8 +914,26 @@ export function InventoryPage() {
                     </td>
                     <td>{p.category}</td>
                     <td style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                      {p.variants_json ? `Variants: ${p.variants_json}` : "Standard"}
-                      {p.metadata_json ? ` · ${parseMetadataToText(p.metadata_json)}` : ""}
+                      {(() => {
+                        const variantList = parseVariantsToList(p.variants_json);
+                        const metaText = parseMetadataToText(p.metadata_json);
+                        return (
+                          <div style={{ display: "grid", gap: 4 }}>
+                            {variantList.length > 0 ? (
+                              <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                                {variantList.map((variant, vIdx) => (
+                                  <span key={`${p.id}-v-${vIdx}-${variant}`} className="badge badge-neutral">
+                                    {variant}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <span>Standard</span>
+                            )}
+                            {metaText && <div>{metaText}</div>}
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td>
                       <div style={{ fontWeight: 700 }}>
@@ -853,7 +977,7 @@ export function InventoryPage() {
                                 className="btn btn-secondary"
                                 style={{ padding: "5px 10px", fontSize: 12 }}
                                 disabled={restoreMutation.isPending}
-                                onClick={() => restoreMutation.mutate(p.id)}
+                                onClick={() => restoreMutation.mutate({ targetStoreId: storeId, productId: p.id })}
                               >
                                 <RotateCcw size={13} /> Restore
                               </button>
@@ -974,8 +1098,8 @@ export function InventoryPage() {
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => {
               e.preventDefault();
-              if (updateMutation.isPending) return;
-              updateMutation.mutate();
+              if (updateMutation.isPending || !editingProduct || !storeId) return;
+              updateMutation.mutate({ targetStoreId: storeId, productId: editingProduct.id });
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -1069,18 +1193,11 @@ export function InventoryPage() {
 
             <div style={{ display: "grid", gap: 4, fontSize: 12 }}>
               Photo URL
-              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", minWidth: 0 }}>
-                <input className="input" style={{ flex: "1 1 160px", minWidth: 0 }} value={editPhotoUrl} onChange={(e) => setEditPhotoUrl(e.target.value)} />
-                <label className="btn btn-secondary" style={{ cursor: "pointer", whiteSpace: "nowrap" }}>
-                  <Upload size={14} /> Upload
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif"
-                    hidden
-                    onChange={handleEditPhotoFile}
-                  />
-                </label>
-              </div>
+              <ProductPhotoField
+                value={editPhotoUrl}
+                onChange={setEditPhotoUrl}
+                onFileChange={handleEditPhotoFile}
+              />
             </div>
 
             <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
@@ -1143,7 +1260,7 @@ export function InventoryPage() {
               </p>
             ) : (
               <p style={{ margin: 0, fontSize: 14, color: "var(--text-muted)" }}>
-                Permanently delete <strong>{confirmAction.product.name}</strong>? This cannot be undone and is only allowed for products with no sales, stock movement, or restock history.
+                Permanently delete <strong>{confirmAction.product.name}</strong>? This cannot be undone and is only allowed for products with no sales, stock movement, restock, or open stock count history.
               </p>
             )}
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
@@ -1155,7 +1272,7 @@ export function InventoryPage() {
                   type="button"
                   className="btn btn-primary"
                   disabled={archiveMutation.isPending}
-                  onClick={() => archiveMutation.mutate(confirmAction.product.id)}
+                  onClick={() => archiveMutation.mutate({ targetStoreId: storeId, productId: confirmAction.product.id })}
                 >
                   {archiveMutation.isPending ? "Archiving..." : "Archive Product"}
                 </button>
@@ -1164,7 +1281,7 @@ export function InventoryPage() {
                   type="button"
                   className="btn btn-danger"
                   disabled={permanentDeleteMutation.isPending}
-                  onClick={() => permanentDeleteMutation.mutate(confirmAction.product.id)}
+                  onClick={() => permanentDeleteMutation.mutate({ targetStoreId: storeId, productId: confirmAction.product.id })}
                 >
                   {permanentDeleteMutation.isPending ? "Deleting..." : "Delete Permanently"}
                 </button>
