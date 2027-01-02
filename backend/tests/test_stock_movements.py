@@ -1,3 +1,9 @@
+import json
+import uuid
+
+from app.models.stock_count import StockCount
+
+
 def _register_and_token(client, email: str, name: str) -> str:
     res = client.post(
         "/api/v1/auth/register",
@@ -161,7 +167,7 @@ def test_list_stock_movements_archived_product_keeps_name_and_store_isolation(cl
     assert forbidden.status_code == 403
 
 
-def test_atomic_adjust_stock_and_idempotent_reconcile_stock_count(client):
+def test_atomic_adjust_stock_and_idempotent_reconcile_stock_count(client, db_session):
     store_id, headers = _setup_store_and_owner(client, email="owner-atomic@pasaley.np", name="Atomic Owner")
 
     p1 = client.post(
@@ -224,8 +230,8 @@ def test_atomic_adjust_stock_and_idempotent_reconcile_stock_count(client):
     )
     assert missing_res.status_code == 404
 
-    # Duplicate product_id in stock count fails with 400 and rolls back status
-    dup_sc = client.post(
+    # Duplicate product_id in stock count is rejected at creation with 422
+    dup_create = client.post(
         f"/api/v1/stores/{store_id}/products/stock-counts",
         headers=headers,
         json={
@@ -235,9 +241,26 @@ def test_atomic_adjust_stock_and_idempotent_reconcile_stock_count(client):
                 {"product_id": p1["id"], "counted_qty": 9},
             ],
         },
-    ).json()
+    )
+    assert dup_create.status_code == 422
+
+    # Defense-in-depth: legacy DB StockCount with duplicate product_id fails reconcile with 400 and rolls back status
+    legacy_dup_sc = StockCount(
+        store_id=uuid.UUID(store_id),
+        title="Legacy Dup Audit",
+        items_json=json.dumps([
+            {"product_id": p1["id"], "product_name": "Matcha Tin", "system_qty": 7, "counted_qty": 8, "variance": 1},
+            {"product_id": p1["id"], "product_name": "Matcha Tin", "system_qty": 7, "counted_qty": 9, "variance": 2},
+        ]),
+    )
+    db_session.add(legacy_dup_sc)
+    db_session.commit()
+    db_session.refresh(legacy_dup_sc)
+
     dup_rec = client.post(
-        f"/api/v1/stores/{store_id}/products/stock-counts/{dup_sc['id']}/reconcile",
+        f"/api/v1/stores/{store_id}/products/stock-counts/{legacy_dup_sc.id}/reconcile",
         headers=headers,
     )
     assert dup_rec.status_code == 400
+    db_session.refresh(legacy_dup_sc)
+    assert legacy_dup_sc.status == "open"

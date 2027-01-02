@@ -3,10 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivitySearchPage } from "./ActivitySearchPage";
 
 const mockApiFetch = vi.fn();
-const mockActiveStore = {
+let mockActiveStore: {
+  store_id: string;
+  store_name: string;
+  role: "owner" | "manager" | "cashier";
+  currency_code: string;
+  theme_color: string;
+  permissions?: string[];
+} = {
   store_id: "store-1",
   store_name: "Pasaley Mart",
-  role: "owner" as const,
+  role: "owner",
   currency_code: "NPR",
   theme_color: "#D81B60",
 };
@@ -28,6 +35,13 @@ vi.mock("../api/client", async (importOriginal) => {
 describe("ActivitySearchPage filter & pagination (BUG-22)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockActiveStore = {
+      store_id: "store-1",
+      store_name: "Pasaley Mart",
+      role: "owner",
+      currency_code: "NPR",
+      theme_color: "#D81B60",
+    };
     vi.useFakeTimers();
     mockApiFetch.mockImplementation((path: string) => {
       const url = new URL(`http://localhost${path}`);
@@ -92,5 +106,130 @@ describe("ActivitySearchPage filter & pagination (BUG-22)", () => {
       await vi.advanceTimersByTimeAsync(400);
     });
     expect(mockApiFetch).toHaveBeenCalledTimes(callsBeforeTyping + 1);
+  });
+
+  it("blocks audit fetch and shows permission notice for cashiers without audit:read", async () => {
+    mockActiveStore = {
+      ...mockActiveStore,
+      role: "cashier",
+      permissions: ["product:read", "pos:checkout", "payment:verify", "reports:read", "parties:read"],
+    };
+    render(<ActivitySearchPage />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mockApiFetch).not.toHaveBeenCalled();
+    expect(screen.getByText(/You do not have permission to view the store audit log/i)).toBeInTheDocument();
+  });
+
+  it("fetches audit log for cashiers granted custom audit:read", async () => {
+    mockActiveStore = {
+      ...mockActiveStore,
+      role: "cashier",
+      permissions: ["product:read", "pos:checkout", "reports:read", "audit:read"],
+    };
+    render(<ActivitySearchPage />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mockApiFetch).toHaveBeenCalledWith("/stores/store-1/audit?page=1&limit=15");
+    expect(screen.getByText("Event page 1")).toBeInTheDocument();
+  });
+
+  it("shows loading state, resets on store switch, and ignores stale responses", async () => {
+    let resolveStore1!: (v: unknown) => void;
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.startsWith("/stores/store-1/audit")) {
+        return new Promise((resolve) => {
+          resolveStore1 = resolve;
+        });
+      }
+      return Promise.resolve({
+        page: 1,
+        limit: 15,
+        total: 1,
+        items: [
+          {
+            id: "ev-s2",
+            actor_name: "Owner",
+            device_name: "Store2POS",
+            action: "sale",
+            summary: "Store 2 event",
+            created_at: "2026-12-15T10:00:00Z",
+          },
+        ],
+      });
+    });
+
+    const { rerender } = render(<ActivitySearchPage />);
+    expect(screen.getByText("Loading activity...")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText("Filter by device name..."), {
+      target: { value: "Front" },
+    });
+
+    mockActiveStore = { ...mockActiveStore, store_id: "store-2", store_name: "Store 2" };
+    rerender(<ActivitySearchPage />);
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText("Store 2 event")).toBeInTheDocument();
+    expect((screen.getByPlaceholderText("Filter by device name...") as HTMLInputElement).value).toBe("");
+
+    resolveStore1?.({
+      page: 1,
+      limit: 15,
+      total: 1,
+      items: [
+        {
+          id: "ev-stale",
+          actor_name: "Owner",
+          device_name: "OldPOS",
+          action: "sale",
+          summary: "Stale Store 1 event",
+          created_at: "2026-12-15T10:00:00Z",
+        },
+      ],
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByText("Stale Store 1 event")).not.toBeInTheDocument();
+  });
+
+  it("shows distinct empty state when device filter has no matches vs no events recorded", async () => {
+    mockApiFetch.mockImplementation(() => {
+      return Promise.resolve({ page: 1, limit: 15, total: 0, items: [] });
+    });
+
+    render(<ActivitySearchPage />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByText(/No audit events recorded yet\./i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText("Filter by device name..."), {
+      target: { value: "MissingTerminal" },
+    });
+    fireEvent.submit(screen.getByPlaceholderText("Filter by device name...").closest("form")!);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText('No audit events match device "MissingTerminal".')).toBeInTheDocument();
+  });
+
+  it("wraps table in .table-wrap and enables flexWrap on pagination controls", async () => {
+    const { container } = render(<ActivitySearchPage />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.querySelector(".table-wrap table.table")).not.toBeNull();
+    const paginationContainer = screen.getByText(/Showing page/i).parentElement;
+    expect(paginationContainer?.style.flexWrap).toBe("wrap");
   });
 });

@@ -20,25 +20,57 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Component, ErrorInfo, lazy, ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { apiFetch, hasPermission, NotificationItem } from "./api/client";
+import { apiFetch, hasPermission, NotificationItem, NotificationPreferences } from "./api/client";
 import { AuthProvider, useAuth } from "./context/AuthContext";
-import { safeHttpUrl } from "./utils/url";
-import { AccountingPage } from "./pages/AccountingPage";
-import { ActivitySearchPage } from "./pages/ActivitySearchPage";
-import { AiRestockPage } from "./pages/AiRestockPage";
+import { playNotificationBeep } from "./utils/sound";
+import { safeImageUrl } from "./utils/url";
 import { AuthPage } from "./pages/AuthPage";
-import { DashboardPage } from "./pages/DashboardPage";
-import { InventoryPage } from "./pages/InventoryPage";
-import { InvoicesReportsPage } from "./pages/InvoicesReportsPage";
-import { OrdersHistoryPage } from "./pages/OrdersHistoryPage";
-import { PartiesPage } from "./pages/PartiesPage";
-import { PosCheckoutPage } from "./pages/PosCheckoutPage";
-import { SettingsSecurityPage } from "./pages/SettingsSecurityPage";
-import { StaffSettingsPage } from "./pages/StaffSettingsPage";
-import { StockOperationsPage } from "./pages/StockOperationsPage";
-import { SyncDevicesPage } from "./pages/SyncDevicesPage";
+
+const AccountingPage = lazy(() => import("./pages/AccountingPage").then((m) => ({ default: m.AccountingPage })));
+const ActivitySearchPage = lazy(() => import("./pages/ActivitySearchPage").then((m) => ({ default: m.ActivitySearchPage })));
+const AiRestockPage = lazy(() => import("./pages/AiRestockPage").then((m) => ({ default: m.AiRestockPage })));
+const DashboardPage = lazy(() => import("./pages/DashboardPage").then((m) => ({ default: m.DashboardPage })));
+const InventoryPage = lazy(() => import("./pages/InventoryPage").then((m) => ({ default: m.InventoryPage })));
+const InvoicesReportsPage = lazy(() => import("./pages/InvoicesReportsPage").then((m) => ({ default: m.InvoicesReportsPage })));
+const OrdersHistoryPage = lazy(() => import("./pages/OrdersHistoryPage").then((m) => ({ default: m.OrdersHistoryPage })));
+const PartiesPage = lazy(() => import("./pages/PartiesPage").then((m) => ({ default: m.PartiesPage })));
+const PosCheckoutPage = lazy(() => import("./pages/PosCheckoutPage").then((m) => ({ default: m.PosCheckoutPage })));
+const SettingsSecurityPage = lazy(() => import("./pages/SettingsSecurityPage").then((m) => ({ default: m.SettingsSecurityPage })));
+const StaffSettingsPage = lazy(() => import("./pages/StaffSettingsPage").then((m) => ({ default: m.StaffSettingsPage })));
+const StockOperationsPage = lazy(() => import("./pages/StockOperationsPage").then((m) => ({ default: m.StockOperationsPage })));
+const SyncDevicesPage = lazy(() => import("./pages/SyncDevicesPage").then((m) => ({ default: m.SyncDevicesPage })));
+
+class RouteErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("Route render error:", error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="card" style={{ padding: 24, display: "grid", gap: 12, justifyItems: "start" }}>
+          <div style={{ fontWeight: 700, color: "var(--danger)" }}>Failed to load this page.</div>
+          <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
+            Please check your connection and reload to fetch the latest app bundle.
+          </div>
+          <button type="button" className="btn btn-primary" onClick={() => window.location.reload()}>
+            Reload page
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 interface SearchResults {
   products: Array<{ id: string; name: string; sku: string | null; unit_price: number; stock_qty: number }>;
@@ -61,37 +93,82 @@ function AppShell() {
   } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const queryClient = useQueryClient();
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const notifContainerRef = useRef<HTMLDivElement>(null);
 
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState<string | null>(null);
+  const [isUnlocking, setIsUnlocking] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SearchResults | null>(null);
   const [showSearchDropdown, setShowSearchDropdown] = useState(false);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [notifError, setNotifError] = useState<string | null>(null);
+  const [isMarkingRead, setIsMarkingRead] = useState(false);
   const [showNotifDrawer, setShowNotifDrawer] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const activeStoreId = activeStore?.store_id;
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const initializedNotifStoreRef = useRef<string | null>(null);
+
+  const {
+    data: notifications = [],
+    isFetched: notificationsFetched,
+    refetch: refetchNotifications,
+  } = useQuery<NotificationItem[]>({
+    queryKey: ["notifications", activeStoreId],
+    queryFn: () => apiFetch<NotificationItem[]>(`/stores/${activeStoreId}/notifications`),
+    enabled: Boolean(activeStoreId && user && !isLocked),
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: true,
+  });
+
+  const { data: notifPrefs } = useQuery<NotificationPreferences>({
+    queryKey: ["notification-preferences", activeStoreId],
+    queryFn: () =>
+      apiFetch<NotificationPreferences>(`/stores/${activeStoreId}/notifications/preferences`),
+    enabled: Boolean(activeStoreId && user && !isLocked),
+  });
 
   useEffect(() => {
+    initializedNotifStoreRef.current = null;
+    seenNotifIdsRef.current.clear();
     setShowNotifDrawer(false);
     setShowSearchDropdown(false);
     setSearchQuery("");
     setSearchResults(null);
-    setNotifications([]);
+    setNotifError(null);
     if (!activeStoreId) return;
-    let cancelled = false;
-    apiFetch<NotificationItem[]>(`/stores/${activeStoreId}/notifications`)
-      .then((items) => {
-        if (!cancelled) setNotifications(items);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
+
+    const handleRefresh = () => {
+      void queryClient.invalidateQueries({ queryKey: ["notifications", activeStoreId] });
+      void queryClient.invalidateQueries({ queryKey: ["notification-preferences", activeStoreId] });
     };
-  }, [activeStoreId]);
+
+    window.addEventListener("pasaley:notifications-refresh", handleRefresh);
+    return () => {
+      window.removeEventListener("pasaley:notifications-refresh", handleRefresh);
+    };
+  }, [activeStoreId, queryClient]);
+
+  useEffect(() => {
+    if (!activeStoreId || !notificationsFetched) return;
+    if (initializedNotifStoreRef.current !== activeStoreId) {
+      seenNotifIdsRef.current = new Set(notifications.map((n) => n.id));
+      initializedNotifStoreRef.current = activeStoreId;
+      return;
+    }
+    const hasNewUnread = notifications.some(
+      (n) => !n.is_read && !seenNotifIdsRef.current.has(n.id)
+    );
+    for (const n of notifications) {
+      seenNotifIdsRef.current.add(n.id);
+    }
+    if (hasNewUnread && notifPrefs?.sound_enabled) {
+      playNotificationBeep();
+    }
+  }, [activeStoreId, notifications, notificationsFetched, notifPrefs?.sound_enabled]);
 
   useEffect(() => {
     setShowNotifDrawer(false);
@@ -157,19 +234,34 @@ function AppShell() {
   }, [searchQuery, activeStoreId]);
 
   const markAllRead = async () => {
-    if (!activeStore) return;
-    await apiFetch(`/stores/${activeStore.store_id}/notifications/read-all`, { method: "POST" });
-    setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+    if (!activeStore || isMarkingRead) return;
+    setIsMarkingRead(true);
+    setNotifError(null);
+    const targetStoreId = activeStore.store_id;
+    try {
+      await apiFetch(`/stores/${targetStoreId}/notifications/read-all`, { method: "POST" });
+      queryClient.setQueryData<NotificationItem[]>(["notifications", targetStoreId], (prev) =>
+        (prev ?? []).map((n) => ({ ...n, is_read: true }))
+      );
+    } catch (err) {
+      setNotifError((err as Error).message || "Failed to mark notifications as read.");
+    } finally {
+      setIsMarkingRead(false);
+    }
   };
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isUnlocking) return;
     setPinError(null);
+    setIsUnlocking(true);
     try {
       await unlockApp(pinInput);
       setPinInput("");
     } catch (err) {
       setPinError((err as Error).message);
+    } finally {
+      setIsUnlocking(false);
     }
   };
 
@@ -213,8 +305,8 @@ function AppShell() {
               style={{ textAlign: "center", fontSize: 18, letterSpacing: 6, marginBottom: 12 }}
             />
             <div style={{ display: "flex", gap: 8 }}>
-              <button className="btn btn-primary" type="submit" style={{ flex: 1 }}>
-                Unlock
+              <button className="btn btn-primary" type="submit" disabled={isUnlocking} style={{ flex: 1 }}>
+                {isUnlocking ? "Unlocking..." : "Unlock"}
               </button>
               <button className="btn btn-secondary" type="button" onClick={() => void handleLogout()}>
                 Sign Out
@@ -235,9 +327,9 @@ function AppShell() {
       <aside className={`sidebar ${mobileMenuOpen ? "open" : ""}`}>
         <div className="brand" style={{ justifyContent: "space-between" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            {safeHttpUrl(activeStore.store_photo_url) ? (
+            {safeImageUrl(activeStore.store_photo_url) ? (
               <img
-                src={safeHttpUrl(activeStore.store_photo_url)!}
+                src={safeImageUrl(activeStore.store_photo_url)!}
                 alt={activeStore.store_name}
                 style={{ width: 36, height: 36, borderRadius: 10, objectFit: "cover" }}
               />
@@ -301,16 +393,18 @@ function AppShell() {
           <NavLink to="/reports" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
             <BarChart3 size={17} /> Reports & Analytics
           </NavLink>
-          {activeStore.role !== "cashier" && (
+          {hasPermission(activeStore, "ai:propose") && (
             <NavLink to="/ai-restock" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
               <Sparkles size={17} /> AI Assistant
             </NavLink>
           )}
 
           <div className="nav-group-label">System & Settings</div>
-          <NavLink to="/activity" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
-            <Activity size={17} /> Activity & Audit
-          </NavLink>
+          {hasPermission(activeStore, "audit:read") && (
+            <NavLink to="/activity" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
+              <Activity size={17} /> Activity & Audit
+            </NavLink>
+          )}
           <NavLink to="/sync" className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
             <Wifi size={17} /> Sync & Devices
           </NavLink>
@@ -360,6 +454,7 @@ function AppShell() {
                 className="input"
                 style={{ paddingLeft: 32 }}
                 placeholder="Search products, invoices, suppliers..."
+                aria-label="Global search"
                 value={searchQuery}
                 onFocus={() => {
                   setShowNotifDrawer(false);
@@ -382,9 +477,10 @@ function AppShell() {
                 ) : (
                   <>
                     {searchResults.products.map((p) => (
-                      <div
+                      <button
+                        type="button"
                         key={p.id}
-                        style={{ padding: "6px 8px", borderRadius: 8, cursor: "pointer", fontSize: 13 }}
+                        className="search-dropdown-item"
                         onClick={() => {
                           setSearchQuery("");
                           setShowSearchDropdown(false);
@@ -392,33 +488,35 @@ function AppShell() {
                         }}
                       >
                         <strong>Product:</strong> {p.name} ({p.stock_qty} in stock)
-                      </div>
+                      </button>
                     ))}
                     {searchResults.invoices.map((i) => (
-                      <div
+                      <button
+                        type="button"
                         key={i.id}
-                        style={{ padding: "6px 8px", borderRadius: 8, cursor: "pointer", fontSize: 13 }}
+                        className="search-dropdown-item"
                         onClick={() => {
                           setSearchQuery("");
                           setShowSearchDropdown(false);
-                          navigate("/orders");
+                          navigate(`/orders?q=${encodeURIComponent(i.invoice_number)}`);
                         }}
                       >
-                        <strong>Order:</strong> {i.invoice_number} · {i.total} ({i.status})
-                      </div>
+                        <strong>Order:</strong> {i.invoice_number} · {activeStore.currency_code} {Number(i.total).toFixed(2)} ({i.status})
+                      </button>
                     ))}
                     {searchResults.parties.map((pt) => (
-                      <div
+                      <button
+                        type="button"
                         key={pt.id}
-                        style={{ padding: "6px 8px", borderRadius: 8, cursor: "pointer", fontSize: 13 }}
+                        className="search-dropdown-item"
                         onClick={() => {
                           setSearchQuery("");
                           setShowSearchDropdown(false);
-                          navigate("/parties");
+                          navigate(`/parties?tab=${encodeURIComponent(pt.party_type)}&q=${encodeURIComponent(pt.name)}`);
                         }}
                       >
                         <strong>{pt.party_type}:</strong> {pt.name}
-                      </div>
+                      </button>
                     ))}
                   </>
                 )}
@@ -431,14 +529,20 @@ function AppShell() {
               {isOnline ? <Wifi size={12} /> : <WifiOff size={12} />} {isOnline ? "Online" : "Offline"}
             </span>
 
-            <div ref={notifContainerRef} style={{ position: "relative" }}>
+            <div ref={notifContainerRef} className="notif-wrapper">
               <button
                 className="btn btn-secondary"
+                aria-label={unreadCount > 0 ? `Notifications (${unreadCount} unread)` : "Notifications"}
                 aria-expanded={showNotifDrawer}
                 aria-haspopup="true"
                 onClick={() => {
                   setShowSearchDropdown(false);
-                  setShowNotifDrawer((v) => !v);
+                  setNotifError(null);
+                  const next = !showNotifDrawer;
+                  setShowNotifDrawer(next);
+                  if (next) {
+                    void refetchNotifications();
+                  }
                 }}
                 style={{ position: "relative", padding: "8px 10px" }}
                 title="Notifications"
@@ -464,13 +568,28 @@ function AppShell() {
               </button>
 
               {showNotifDrawer && (
-                <div className="search-dropdown notif-dropdown" style={{ right: 0, left: "auto", width: 320 }}>
+                <div className="search-dropdown notif-dropdown">
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "4px 6px 8px" }}>
                     <strong style={{ fontSize: 13 }}>Notifications</strong>
-                    <button className="btn btn-secondary" style={{ padding: "3px 8px", fontSize: 11 }} onClick={markAllRead}>
+                    <button className="btn btn-secondary" style={{ padding: "3px 8px", fontSize: 11 }} onClick={markAllRead} disabled={isMarkingRead}>
                       Mark all read
                     </button>
                   </div>
+                  {notifError && (
+                    <div
+                      role="alert"
+                      style={{
+                        padding: "6px 8px",
+                        marginBottom: 6,
+                        borderRadius: 8,
+                        background: "var(--danger-soft)",
+                        color: "var(--danger)",
+                        fontSize: 12,
+                      }}
+                    >
+                      {notifError}
+                    </div>
+                  )}
                   {notifications.length === 0 ? (
                     <div style={{ padding: 12, fontSize: 12, color: "var(--text-muted)" }}>No notifications yet.</div>
                   ) : (
@@ -495,15 +614,27 @@ function AppShell() {
             </div>
 
             {user.app_lock_enabled && (
-              <button className="btn btn-secondary" onClick={lockApp} style={{ padding: "8px 10px" }} title="Lock App">
+              <button
+                className="btn btn-secondary"
+                aria-label="Lock app"
+                onClick={lockApp}
+                style={{ padding: "8px 10px" }}
+                title="Lock App"
+              >
                 <Lock size={16} />
               </button>
             )}
 
             <select
               className="select store-select"
+              aria-label="Select active store"
               value={activeStore.store_id}
-              onChange={(e) => setActiveStoreId(e.target.value)}
+              onChange={(e) => {
+                setActiveStoreId(e.target.value);
+                if (location.search) {
+                  navigate(location.pathname, { replace: true });
+                }
+              }}
             >
               {stores.map((s) => (
                 <option key={s.store_id} value={s.store_id}>
@@ -515,22 +646,35 @@ function AppShell() {
         </header>
 
         <main className="page-content">
-          <Routes>
-            <Route path="/" element={<PosCheckoutPage />} />
-            <Route path="/dashboard" element={<DashboardPage />} />
-            <Route path="/orders" element={<OrdersHistoryPage />} />
-            <Route path="/inventory" element={<InventoryPage />} />
-            <Route path="/stock" element={<StockOperationsPage />} />
-            <Route path="/parties" element={<PartiesPage />} />
-            <Route path="/staff" element={<StaffSettingsPage />} />
-            <Route path="/accounting" element={<AccountingPage />} />
-            <Route path="/reports" element={<InvoicesReportsPage />} />
-            <Route path="/ai-restock" element={<AiRestockPage />} />
-            <Route path="/activity" element={<ActivitySearchPage />} />
-            <Route path="/sync" element={<SyncDevicesPage />} />
-            <Route path="/settings" element={<SettingsSecurityPage />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
+          <RouteErrorBoundary key={location.pathname}>
+            <Suspense
+              fallback={
+                <div className="card" style={{ padding: 24, color: "var(--text-muted)" }}>
+                  Loading page...
+                </div>
+              }
+            >
+              <Routes>
+                <Route path="/" element={<PosCheckoutPage />} />
+                <Route path="/dashboard" element={<DashboardPage />} />
+                <Route path="/orders" element={<OrdersHistoryPage />} />
+                <Route path="/inventory" element={<InventoryPage />} />
+                <Route path="/stock" element={<StockOperationsPage />} />
+                <Route path="/parties" element={<PartiesPage />} />
+                <Route path="/staff" element={<StaffSettingsPage />} />
+                <Route path="/accounting" element={<AccountingPage />} />
+                <Route path="/reports" element={<InvoicesReportsPage />} />
+                <Route
+                  path="/ai-restock"
+                  element={hasPermission(activeStore, "ai:propose") ? <AiRestockPage /> : <Navigate to="/" replace />}
+                />
+                <Route path="/activity" element={<ActivitySearchPage />} />
+                <Route path="/sync" element={<SyncDevicesPage />} />
+                <Route path="/settings" element={<SettingsSecurityPage />} />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </Suspense>
+          </RouteErrorBoundary>
         </main>
       </div>
     </div>

@@ -1,6 +1,6 @@
 import { Activity, ChevronLeft, ChevronRight, Monitor } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import { apiFetch, AuditEventItem } from "../api/client";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { apiFetch, AuditEventItem, hasPermission } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
 interface AuditPageResponse {
@@ -16,27 +16,43 @@ export function ActivitySearchPage() {
   const [deviceInput, setDeviceInput] = useState("");
   const [appliedDevice, setAppliedDevice] = useState("");
   const [data, setData] = useState<AuditPageResponse | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
 
   const storeId = activeStore?.store_id;
-  const [prevStoreId, setPrevStoreId] = useState(storeId);
-  if (storeId !== prevStoreId) {
-    setPrevStoreId(storeId);
-    if (page !== 1) setPage(1);
-  }
+  const canReadAudit = hasPermission(activeStore, "audit:read");
+
+  useEffect(() => {
+    loadSeqRef.current += 1;
+    setPage(1);
+    setDeviceInput("");
+    setAppliedDevice("");
+    setData(null);
+    setError(null);
+    setIsLoading(false);
+  }, [storeId]);
 
   const loadFeed = useCallback(async (targetPage: number, dev: string) => {
-    if (!storeId) return;
+    if (!storeId || !canReadAudit) return;
+    const seq = ++loadSeqRef.current;
     setError(null);
+    setIsLoading(true);
     try {
       const qs = new URLSearchParams({ page: String(targetPage), limit: "15" });
       if (dev.trim()) qs.set("device", dev.trim());
       const res = await apiFetch<AuditPageResponse>(`/stores/${storeId}/audit?${qs.toString()}`);
+      if (seq !== loadSeqRef.current) return;
       setData(res);
     } catch (e) {
+      if (seq !== loadSeqRef.current) return;
       setError((e as Error).message);
+    } finally {
+      if (seq === loadSeqRef.current) {
+        setIsLoading(false);
+      }
     }
-  }, [storeId]);
+  }, [storeId, canReadAudit]);
 
   useEffect(() => {
     const trimmed = deviceInput.trim();
@@ -54,6 +70,17 @@ export function ActivitySearchPage() {
 
   if (!activeStore) return null;
 
+  if (!canReadAudit) {
+    return (
+      <div className="card" style={{ padding: 24 }}>
+        <h2 style={{ marginTop: 0 }}>Activity Feed & Operational Audit</h2>
+        <div style={{ fontSize: 14, color: "var(--text-muted)" }}>
+          You do not have permission to view the store audit log.
+        </div>
+      </div>
+    );
+  }
+
   const totalPages = data ? Math.max(1, Math.ceil(data.total / data.limit)) : 1;
 
   const handleFilterSubmit = (e: React.FormEvent) => {
@@ -70,7 +97,7 @@ export function ActivitySearchPage() {
   };
 
   return (
-    <div style={{ display: "grid", gap: 16 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
         <div>
           <h2 style={{ margin: 0 }}>Activity Feed & Operational Audit</h2>
@@ -78,10 +105,10 @@ export function ActivitySearchPage() {
             Paginated cross-device activity feed and store-wide operational audit events.
           </div>
         </div>
-        <form onSubmit={handleFilterSubmit} style={{ display: "flex", gap: 8 }}>
+        <form onSubmit={handleFilterSubmit} style={{ display: "flex", gap: 8, flexWrap: "wrap", maxWidth: "100%" }}>
           <input
             className="input"
-            style={{ width: 210 }}
+            style={{ flex: "1 1 180px", minWidth: 0, maxWidth: "100%" }}
             placeholder="Filter by device name..."
             value={deviceInput}
             onChange={(e) => setDeviceInput(e.target.value)}
@@ -94,8 +121,9 @@ export function ActivitySearchPage() {
 
       {error && <div className="badge badge-danger">{error}</div>}
 
-      <div className="card" style={{ padding: 0, overflowX: "auto" }}>
-        <table className="table">
+      <div className="card" style={{ padding: 0 }}>
+        <div className="table-wrap">
+          <table className="table">
           <thead>
             <tr>
               <th>Time</th>
@@ -106,10 +134,18 @@ export function ActivitySearchPage() {
             </tr>
           </thead>
           <tbody>
-            {!data || data.items.length === 0 ? (
+            {isLoading && !data ? (
               <tr>
                 <td colSpan={5} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
-                  No audit events recorded yet. Perform actions in POS, Inventory, or Settings to see events here.
+                  Loading activity...
+                </td>
+              </tr>
+            ) : !data || data.items.length === 0 ? (
+              <tr>
+                <td colSpan={5} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
+                  {appliedDevice
+                    ? `No audit events match device "${appliedDevice}".`
+                    : "No audit events recorded yet. Perform actions in POS, Inventory, or Settings to see events here."}
                 </td>
               </tr>
             ) : (
@@ -137,17 +173,26 @@ export function ActivitySearchPage() {
             )}
           </tbody>
         </table>
+        </div>
       </div>
 
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
         <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
           Showing page {page} of {totalPages} ({data?.total ?? 0} total events)
         </div>
         <div style={{ display: "flex", gap: 8 }}>
-          <button className="btn btn-secondary" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
+          <button
+            className="btn btn-secondary"
+            disabled={isLoading || page <= 1}
+            onClick={() => setPage((p) => p - 1)}
+          >
             <ChevronLeft size={15} /> Prev
           </button>
-          <button className="btn btn-secondary" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
+          <button
+            className="btn btn-secondary"
+            disabled={isLoading || page >= totalPages}
+            onClick={() => setPage((p) => p + 1)}
+          >
             Next <ChevronRight size={15} />
           </button>
         </div>

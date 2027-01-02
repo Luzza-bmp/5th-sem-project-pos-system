@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Shield, Store as StoreIcon, UserPlus } from "lucide-react";
-import { useState } from "react";
-import { apiFetch, StoreMember } from "../api/client";
+import { useEffect, useRef, useState } from "react";
+import { apiFetch, StoreInvite, StoreMember, StoreSummary } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
 interface PermissionMeta {
@@ -101,6 +101,7 @@ export function StaffSettingsPage() {
   const queryClient = useQueryClient();
   const storeId = activeStore?.store_id ?? "";
   const isOwner = activeStore?.role === "owner";
+  const canManageStaff = Boolean(isOwner || activeStore?.permissions?.includes("staff:manage"));
 
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<"cashier" | "manager">("cashier");
@@ -109,125 +110,249 @@ export function StaffSettingsPage() {
   const [acceptToken, setAcceptToken] = useState("");
   const [editingMember, setEditingMember] = useState<StoreMember | null>(null);
   const [editRole, setEditRole] = useState<StoreMember["role"]>("cashier");
-  const [salaryAmount, setSalaryAmount] = useState("0");
+  const [salaryAmount, setSalaryAmount] = useState("");
   const [salaryCycle, setSalaryCycle] = useState<"monthly" | "weekly" | "daily">("monthly");
   const [customPerms, setCustomPerms] = useState<string[]>([]);
   const [showPermissions, setShowPermissions] = useState(false);
   const [togglingMemberId, setTogglingMemberId] = useState<string | null>(null);
   const [removingMemberId, setRemovingMemberId] = useState<string | null>(null);
+  const [revokingInviteId, setRevokingInviteId] = useState<string | null>(null);
   const [confirmDisableMember, setConfirmDisableMember] = useState<StoreMember | null>(null);
   const [confirmRemoveMember, setConfirmRemoveMember] = useState<StoreMember | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const [savingMember, setSavingMember] = useState(false);
+  const activeStoreIdRef = useRef(storeId);
+  activeStoreIdRef.current = storeId;
 
-  const { data: members = [] } = useQuery({
+  useEffect(() => {
+    setInviteEmail("");
+    setInviteRole("cashier");
+    setCreatedToken(null);
+    setNewStoreName("");
+    setAcceptToken("");
+    setEditingMember(null);
+    setEditRole("cashier");
+    setSalaryAmount("");
+    setSalaryCycle("monthly");
+    setCustomPerms([]);
+    setShowPermissions(false);
+    setTogglingMemberId(null);
+    setRemovingMemberId(null);
+    setRevokingInviteId(null);
+    setConfirmDisableMember(null);
+    setConfirmRemoveMember(null);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setEditError(null);
+    setSavingMember(false);
+  }, [storeId]);
+
+  const {
+    data: members = [],
+    isLoading: membersLoading,
+    isError: membersError,
+    error: membersQueryError,
+    refetch: refetchMembers,
+  } = useQuery({
     queryKey: ["members", storeId],
     queryFn: () => apiFetch<StoreMember[]>(`/stores/${storeId}/members`),
     enabled: Boolean(storeId),
   });
 
+  const {
+    data: invites = [],
+    isLoading: invitesLoading,
+    isError: invitesError,
+    error: invitesQueryError,
+    refetch: refetchInvites,
+  } = useQuery({
+    queryKey: ["invites", storeId],
+    queryFn: () => apiFetch<StoreInvite[]>(`/stores/${storeId}/invites`),
+    enabled: Boolean(storeId && isOwner),
+  });
+
+  const pendingInvites = Array.isArray(invites) ? invites.filter((inv) => inv.status === "pending") : [];
   const activeOwnerCount = members.filter((m) => m.role === "owner" && m.is_active).length;
 
   const inviteMutation = useMutation({
-    mutationFn: () =>
-      apiFetch<{ invite_token: string }>(`/stores/${storeId}/invites`, {
+    mutationFn: ({
+      email,
+      role,
+      targetStoreId,
+    }: {
+      email: string;
+      role: "cashier" | "manager";
+      targetStoreId: string;
+    }) =>
+      apiFetch<{ invite_token: string }>(`/stores/${targetStoreId}/invites`, {
         method: "POST",
-        body: JSON.stringify({ email: inviteEmail, role: inviteRole }),
+        body: JSON.stringify({ email, role }),
       }),
-    onSuccess: (data) => {
+    onMutate: () => {
+      setErrorMsg(null);
+      setSuccessMsg(null);
+    },
+    onSuccess: (data, { targetStoreId }) => {
+      void queryClient.invalidateQueries({ queryKey: ["invites", targetStoreId] });
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setErrorMsg(null);
       setCreatedToken(data.invite_token);
       setInviteEmail("");
     },
-    onError: (e: Error) => setErrorMsg(e.message),
+    onError: (e: Error, { targetStoreId }) => {
+      if (activeStoreIdRef.current !== targetStoreId) return;
+      setErrorMsg(e.message);
+    },
+  });
+
+  const revokeInviteMutation = useMutation({
+    mutationFn: ({ invite, targetStoreId }: { invite: StoreInvite; targetStoreId: string }) =>
+      apiFetch<StoreInvite>(`/stores/${targetStoreId}/invites/${invite.id}/revoke`, {
+        method: "POST",
+      }),
+    onMutate: ({ invite }) => {
+      setErrorMsg(null);
+      setSuccessMsg(null);
+      setRevokingInviteId(invite.id);
+    },
+    onSuccess: (_data, { invite, targetStoreId }) => {
+      void queryClient.invalidateQueries({ queryKey: ["invites", targetStoreId] });
+      if (activeStoreIdRef.current !== targetStoreId) return;
+      setErrorMsg(null);
+      setSuccessMsg(`Revoked invitation for ${invite.email}.`);
+    },
+    onError: (e: Error, { targetStoreId }) => {
+      if (activeStoreIdRef.current !== targetStoreId) return;
+      setErrorMsg(e.message);
+    },
+    onSettled: (_data, _err, { targetStoreId }) => {
+      if (activeStoreIdRef.current !== targetStoreId) return;
+      setRevokingInviteId(null);
+    },
   });
 
   const toggleMemberMutation = useMutation({
-    mutationFn: (m: StoreMember) =>
-      apiFetch(`/stores/${storeId}/members/${m.id}`, {
+    mutationFn: ({ member, targetStoreId }: { member: StoreMember; targetStoreId: string }) =>
+      apiFetch(`/stores/${targetStoreId}/members/${member.id}`, {
         method: "PATCH",
-        body: JSON.stringify({ role: m.role, is_active: !m.is_active }),
+        body: JSON.stringify({ role: member.role, is_active: !member.is_active }),
       }),
-    onMutate: (m: StoreMember) => {
+    onMutate: ({ member }) => {
       setErrorMsg(null);
-      setTogglingMemberId(m.id);
+      setSuccessMsg(null);
+      setTogglingMemberId(member.id);
     },
-    onSuccess: () => {
+    onSuccess: (_data, { targetStoreId }) => {
+      void queryClient.invalidateQueries({ queryKey: ["members", targetStoreId] });
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setErrorMsg(null);
       setConfirmDisableMember(null);
-      void queryClient.invalidateQueries({ queryKey: ["members", storeId] });
     },
-    onError: (e: Error) => {
+    onError: (e: Error, { targetStoreId }) => {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setConfirmDisableMember(null);
       setErrorMsg(e.message);
     },
-    onSettled: () => setTogglingMemberId(null),
+    onSettled: (_data, _err, { targetStoreId }) => {
+      if (activeStoreIdRef.current !== targetStoreId) return;
+      setTogglingMemberId(null);
+    },
   });
 
   const removeMemberMutation = useMutation({
-    mutationFn: (m: StoreMember) =>
-      apiFetch(`/stores/${storeId}/members/${m.id}`, {
+    mutationFn: ({ member, targetStoreId }: { member: StoreMember; targetStoreId: string }) =>
+      apiFetch(`/stores/${targetStoreId}/members/${member.id}`, {
         method: "DELETE",
       }),
-    onMutate: (m: StoreMember) => {
+    onMutate: ({ member }) => {
       setErrorMsg(null);
-      setRemovingMemberId(m.id);
+      setSuccessMsg(null);
+      setRemovingMemberId(member.id);
     },
-    onSuccess: () => {
+    onSuccess: (_data, { targetStoreId }) => {
+      void queryClient.invalidateQueries({ queryKey: ["members", targetStoreId] });
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setErrorMsg(null);
       setConfirmRemoveMember(null);
-      void queryClient.invalidateQueries({ queryKey: ["members", storeId] });
     },
-    onError: (e: Error) => {
+    onError: (e: Error, { targetStoreId }) => {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setConfirmRemoveMember(null);
       setErrorMsg(e.message);
     },
-    onSettled: () => setRemovingMemberId(null),
+    onSettled: (_data, _err, { targetStoreId }) => {
+      if (activeStoreIdRef.current !== targetStoreId) return;
+      setRemovingMemberId(null);
+    },
   });
 
   const saveMemberDetails = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingMember || savingMember) return;
     setEditError(null);
+
+    const trimmedSalary = salaryAmount.trim();
+    const payload: Record<string, unknown> = {
+      role: editRole,
+      custom_permissions: customPerms.filter(
+        (p) => !ROLE_DEFAULT_PERMISSIONS[editRole].includes(p)
+      ),
+    };
+    if (trimmedSalary !== "") {
+      const parsedSalary = Number(trimmedSalary);
+      if (!Number.isFinite(parsedSalary) || parsedSalary < 0 || parsedSalary > 9999999999.99) {
+        setEditError("Salary amount must be between 0 and 9,999,999,999.99.");
+        return;
+      }
+      payload.salary_amount = parsedSalary;
+      payload.salary_cycle = salaryCycle;
+    } else if (editingMember.salary_amount != null) {
+      payload.salary_amount = 0;
+      payload.salary_cycle = salaryCycle;
+    }
+
     setSavingMember(true);
     const editedSelf = user?.id === editingMember.user_id;
+    const targetStoreId = storeId;
     try {
-      await apiFetch(`/stores/${storeId}/members/${editingMember.id}`, {
+      await apiFetch(`/stores/${targetStoreId}/members/${editingMember.id}`, {
         method: "PATCH",
-        body: JSON.stringify({
-          role: editRole,
-          is_active: editingMember.is_active,
-          salary_amount: Number(salaryAmount) || 0,
-          salary_cycle: salaryCycle,
-          custom_permissions: customPerms.filter(
-            (p) => !ROLE_DEFAULT_PERMISSIONS[editRole].includes(p)
-          ),
-        }),
+        body: JSON.stringify(payload),
       });
-      setEditingMember(null);
-      setEditError(null);
-      setShowPermissions(false);
-      await queryClient.invalidateQueries({ queryKey: ["members", storeId] });
+      await queryClient.invalidateQueries({ queryKey: ["members", targetStoreId] });
       if (editedSelf) {
         await refreshSession();
       }
+      if (activeStoreIdRef.current !== targetStoreId) return;
+      setEditingMember(null);
+      setEditError(null);
+      setShowPermissions(false);
     } catch (err) {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setEditError((err as Error).message);
     } finally {
-      setSavingMember(false);
+      if (activeStoreIdRef.current === targetStoreId) {
+        setSavingMember(false);
+      }
     }
   };
 
   const createStoreMutation = useMutation({
     mutationFn: () =>
-      apiFetch("/stores", {
+      apiFetch<{ id: string; name: string }>("/stores", {
         method: "POST",
-        body: JSON.stringify({ name: newStoreName, theme_color: "#1E88E5", currency_code: "NPR" }),
+        body: JSON.stringify({ name: newStoreName.trim(), theme_color: "#1E88E5", currency_code: "NPR" }),
       }),
-    onSuccess: async () => {
+    onMutate: () => {
+      setErrorMsg(null);
+      setSuccessMsg(null);
+    },
+    onSuccess: async (created) => {
       setErrorMsg(null);
       setNewStoreName("");
+      setSuccessMsg(`Store "${created.name}" created.`);
       await refreshSession();
     },
     onError: (e: Error) => setErrorMsg(e.message),
@@ -235,23 +360,33 @@ export function StaffSettingsPage() {
 
   const acceptInviteMutation = useMutation({
     mutationFn: () =>
-      apiFetch("/stores/invites/accept", {
+      apiFetch<StoreSummary>("/stores/invites/accept", {
         method: "POST",
         body: JSON.stringify({ token: acceptToken.trim() }),
       }),
-    onSuccess: async () => {
+    onMutate: () => {
+      setErrorMsg(null);
+      setSuccessMsg(null);
+    },
+    onSuccess: async (joined) => {
       setErrorMsg(null);
       setAcceptToken("");
+      setSuccessMsg(`Joined store "${joined.store_name}" as ${joined.role}.`);
       await refreshSession();
     },
     onError: (e: Error) => setErrorMsg(e.message),
   });
 
   return (
-    <div style={{ display: "grid", gap: 20 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 20 }}>
       {errorMsg && (
         <div className="badge badge-danger" style={{ padding: "10px 14px", borderRadius: 10 }}>
           {errorMsg}
+        </div>
+      )}
+      {successMsg && (
+        <div className="badge badge-success" style={{ padding: "10px 14px", borderRadius: 10 }}>
+          {successMsg}
         </div>
       )}
 
@@ -266,20 +401,58 @@ export function StaffSettingsPage() {
           <span className="badge badge-info">Role: {activeStore?.role.toUpperCase()}</span>
         </div>
 
+        {membersError && (
+          <div
+            className="badge badge-danger"
+            style={{
+              padding: "10px 14px",
+              borderRadius: 10,
+              marginBottom: 12,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+              flexWrap: "wrap",
+            }}
+          >
+            <span>
+              {(membersQueryError as Error)?.message || "Failed to load staff members."}
+            </span>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ padding: "4px 10px", fontSize: 12 }}
+              onClick={() => void refetchMembers()}
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
         <div className="table-wrap">
           <table className="table">
           <thead>
             <tr>
               <th>Staff Member</th>
               <th>Role</th>
-              <th>Salary</th>
+              {canManageStaff && <th>Salary</th>}
               <th>Permissions</th>
               <th>Status</th>
               {isOwner && <th>Action</th>}
             </tr>
           </thead>
           <tbody>
-            {members.map((m) => (
+            {membersLoading && members.length === 0 ? (
+              <tr>
+                <td
+                  colSpan={4 + (canManageStaff ? 1 : 0) + (isOwner ? 1 : 0)}
+                  style={{ color: "var(--text-muted)", fontSize: 13 }}
+                >
+                  Loading staff members...
+                </td>
+              </tr>
+            ) : (
+              members.map((m) => (
               <tr key={m.id} style={!m.is_active ? { opacity: 0.72 } : undefined}>
                 <td>
                   <div style={{ fontWeight: 600 }}>{m.full_name}</div>
@@ -288,9 +461,13 @@ export function StaffSettingsPage() {
                 <td>
                   <span className="badge badge-neutral">{m.role}</span>
                 </td>
-                <td style={{ fontWeight: 600 }}>
-                  {activeStore?.currency_code} {Number(m.salary_amount || 0).toFixed(2)} / {m.salary_cycle || "monthly"}
-                </td>
+                {canManageStaff && (
+                  <td style={{ fontWeight: 600 }}>
+                    {m.salary_amount != null
+                      ? `${activeStore?.currency_code} ${Number(m.salary_amount).toFixed(2)} / ${m.salary_cycle || "monthly"}`
+                      : "—"}
+                  </td>
+                )}
                 <td style={{ fontSize: 12, color: "var(--text-muted)" }}>
                   {m.permissions?.length ?? 0} granted
                 </td>
@@ -304,12 +481,12 @@ export function StaffSettingsPage() {
                     <div style={{ display: "flex", gap: 6 }}>
                       <button
                         className="btn btn-secondary"
-                        style={{ padding: "5px 10px", fontSize: 12 }}
+                        style={{ padding: "5px 10px", fontSize: 12, flexShrink: 0 }}
                         onClick={() => {
                           setEditingMember(m);
                           setEditError(null);
                           setEditRole(m.role);
-                          setSalaryAmount(String(m.salary_amount || 0));
+                          setSalaryAmount(m.salary_amount != null ? String(m.salary_amount) : "");
                           setSalaryCycle((m.salary_cycle as "monthly" | "weekly" | "daily") || "monthly");
                           setCustomPerms(
                             m.custom_permissions ??
@@ -332,7 +509,7 @@ export function StaffSettingsPage() {
                               if (m.is_active) {
                                 setConfirmDisableMember(m);
                               } else {
-                                toggleMemberMutation.mutate(m);
+                                toggleMemberMutation.mutate({ member: m, targetStoreId: storeId });
                               }
                             }}
                           >
@@ -362,7 +539,7 @@ export function StaffSettingsPage() {
                   </td>
                 )}
               </tr>
-            ))}
+            )))}
           </tbody>
           </table>
         </div>
@@ -376,38 +553,100 @@ export function StaffSettingsPage() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              inviteMutation.mutate();
+              inviteMutation.mutate({ email: inviteEmail, role: inviteRole, targetStoreId: storeId });
             }}
-            style={{ display: "flex", gap: 10, flexWrap: "wrap" }}
+            style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}
           >
-            <input
-              className="input"
-              style={{ flex: "1 1 220px" }}
-              type="email"
-              placeholder="Staff email address"
-              value={inviteEmail}
-              onChange={(e) => setInviteEmail(e.target.value)}
-              required
-            />
-            <select
-              className="select"
-              style={{ width: 150 }}
-              value={inviteRole}
-              onChange={(e) => setInviteRole(e.target.value as "cashier" | "manager")}
-            >
-              <option value="cashier">Cashier</option>
-              <option value="manager">Manager</option>
-            </select>
+            <div style={{ flex: "1 1 220px", display: "grid", gap: 4 }}>
+              <label htmlFor="invite-staff-email" style={{ fontSize: 12, fontWeight: 600 }}>
+                Staff Email
+              </label>
+              <input
+                id="invite-staff-email"
+                className="input"
+                type="email"
+                placeholder="Staff email address"
+                maxLength={255}
+                value={inviteEmail}
+                onChange={(e) => setInviteEmail(e.target.value)}
+                required
+              />
+            </div>
+            <div style={{ width: 150, display: "grid", gap: 4 }}>
+              <label htmlFor="invite-staff-role" style={{ fontSize: 12, fontWeight: 600 }}>
+                Invite Role
+              </label>
+              <select
+                id="invite-staff-role"
+                className="select"
+                value={inviteRole}
+                onChange={(e) => setInviteRole(e.target.value as "cashier" | "manager")}
+              >
+                <option value="cashier">Cashier</option>
+                <option value="manager">Manager</option>
+              </select>
+            </div>
             <button className="btn btn-primary" type="submit" disabled={inviteMutation.isPending}>
               Generate Invite Token
             </button>
           </form>
 
           {createdToken && (
-            <div style={{ marginTop: 12, padding: 12, background: "var(--primary-soft)", borderRadius: 10, fontSize: 13 }}>
-              <strong>Invite Token (share with staff):</strong> <code>{createdToken}</code>
+            <div style={{ marginTop: 12, padding: 12, background: "var(--primary-soft)", borderRadius: 10, fontSize: 13, overflowWrap: "anywhere" }}>
+              <strong>Invite Token (share with staff):</strong> <code style={{ wordBreak: "break-all" }}>{createdToken}</code>
             </div>
           )}
+
+          <div style={{ marginTop: 16 }}>
+            <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 8 }}>Pending Invitations</div>
+            {invitesLoading && invites.length === 0 ? (
+              <div style={{ fontSize: 12, color: "var(--text-muted)" }}>Loading pending invitations...</div>
+            ) : invitesError ? (
+              <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "var(--danger, #dc2626)" }}>
+                <span>{(invitesQueryError as Error)?.message || "Failed to load invitations."}</span>
+                <button type="button" className="btn btn-secondary" style={{ padding: "3px 8px", fontSize: 11 }} onClick={() => void refetchInvites()}>
+                  Retry
+                </button>
+              </div>
+            ) : pendingInvites.length === 0 ? (
+              <div style={{ fontSize: 12, color: "var(--text-muted)" }}>No pending invitations.</div>
+            ) : (
+              <div style={{ display: "grid", gap: 8 }}>
+                {pendingInvites.map((inv) => (
+                  <div
+                    key={inv.id}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      flexWrap: "wrap",
+                      padding: "8px 12px",
+                      border: "1px solid var(--border)",
+                      borderRadius: 10,
+                      fontSize: 13,
+                    }}
+                  >
+                    <div>
+                      <span style={{ fontWeight: 600 }}>{inv.email}</span>{" "}
+                      <span className="badge badge-neutral" style={{ marginLeft: 4 }}>
+                        {inv.role}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      style={{ padding: "4px 10px", fontSize: 12 }}
+                      disabled={revokingInviteId === inv.id}
+                      onClick={() => revokeInviteMutation.mutate({ invite: inv, targetStoreId: storeId })}
+                    >
+                      {revokingInviteId === inv.id ? "Revoking..." : "Revoke"}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </section>
       )}
 
@@ -416,16 +655,24 @@ export function StaffSettingsPage() {
           <h3 style={{ marginTop: 0, display: "flex", alignItems: "center", gap: 8 }}>
             <StoreIcon size={17} /> Create Another Store Workspace
           </h3>
-          <div style={{ display: "flex", gap: 8 }}>
-            <input
-              className="input"
-              placeholder="New store name..."
-              value={newStoreName}
-              onChange={(e) => setNewStoreName(e.target.value)}
-            />
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-end" }}>
+            <div style={{ flex: "1 1 180px", minWidth: 0, display: "grid", gap: 4 }}>
+              <label htmlFor="new-store-name" style={{ fontSize: 12, fontWeight: 600 }}>
+                Store Name
+              </label>
+              <input
+                id="new-store-name"
+                className="input"
+                placeholder="New store name..."
+                minLength={2}
+                maxLength={150}
+                value={newStoreName}
+                onChange={(e) => setNewStoreName(e.target.value)}
+              />
+            </div>
             <button
               className="btn btn-primary"
-              disabled={!newStoreName.trim() || createStoreMutation.isPending}
+              disabled={newStoreName.trim().length < 2 || createStoreMutation.isPending}
               onClick={() => createStoreMutation.mutate()}
             >
               Create
@@ -435,13 +682,20 @@ export function StaffSettingsPage() {
 
         <section className="card" style={{ padding: 20 }}>
           <h3 style={{ marginTop: 0 }}>Join Store via Invite Token</h3>
-          <div style={{ display: "flex", gap: 8 }}>
-            <input
-              className="input"
-              placeholder="Paste invite token..."
-              value={acceptToken}
-              onChange={(e) => setAcceptToken(e.target.value)}
-            />
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-end" }}>
+            <div style={{ flex: "1 1 180px", minWidth: 0, display: "grid", gap: 4 }}>
+              <label htmlFor="accept-invite-token" style={{ fontSize: 12, fontWeight: 600 }}>
+                Invite Token
+              </label>
+              <input
+                id="accept-invite-token"
+                className="input"
+                placeholder="Paste invite token..."
+                maxLength={255}
+                value={acceptToken}
+                onChange={(e) => setAcceptToken(e.target.value)}
+              />
+            </div>
             <button
               className="btn btn-secondary"
               disabled={!acceptToken.trim() || acceptInviteMutation.isPending}
@@ -497,20 +751,38 @@ export function StaffSettingsPage() {
                     </div>
                   )}
                 </div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 8 }}>
-                  <input
-                    className="input"
-                    type="number"
-                    step="0.01"
-                    placeholder="Salary Amount"
-                    value={salaryAmount}
-                    onChange={(e) => setSalaryAmount(e.target.value)}
-                  />
-                  <select className="select" value={salaryCycle} onChange={(e) => setSalaryCycle(e.target.value as typeof salaryCycle)}>
-                    <option value="monthly">Monthly</option>
-                    <option value="weekly">Weekly</option>
-                    <option value="daily">Daily</option>
-                  </select>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(120px, 100%), 1fr))", gap: 8 }}>
+                  <div style={{ display: "grid", gap: 4 }}>
+                    <label htmlFor="edit-member-salary-amount" style={{ fontSize: 13, fontWeight: 700 }}>
+                      Salary Amount
+                    </label>
+                    <input
+                      id="edit-member-salary-amount"
+                      className="input"
+                      type="number"
+                      min="0"
+                      max="9999999999.99"
+                      step="0.01"
+                      placeholder="Salary Amount"
+                      value={salaryAmount}
+                      onChange={(e) => setSalaryAmount(e.target.value)}
+                    />
+                  </div>
+                  <div style={{ display: "grid", gap: 4 }}>
+                    <label htmlFor="edit-member-salary-cycle" style={{ fontSize: 13, fontWeight: 700 }}>
+                      Salary Cycle
+                    </label>
+                    <select
+                      id="edit-member-salary-cycle"
+                      className="select"
+                      value={salaryCycle}
+                      onChange={(e) => setSalaryCycle(e.target.value as typeof salaryCycle)}
+                    >
+                      <option value="monthly">Monthly</option>
+                      <option value="weekly">Weekly</option>
+                      <option value="daily">Daily</option>
+                    </select>
+                  </div>
                 </div>
 
                 {hasAllConfigurable ? (
@@ -640,7 +912,7 @@ export function StaffSettingsPage() {
                   </div>
                 )}
 
-                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 8 }}>
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
                   <button
                     type="button"
                     className="btn btn-secondary"
@@ -672,7 +944,7 @@ export function StaffSettingsPage() {
               access to this store. Their historical sales, audit logs, and salary records will remain intact, and you
               can re-enable them later.
             </p>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -685,7 +957,7 @@ export function StaffSettingsPage() {
                 type="button"
                 className="btn btn-primary"
                 disabled={togglingMemberId === confirmDisableMember.id}
-                onClick={() => toggleMemberMutation.mutate(confirmDisableMember)}
+                onClick={() => toggleMemberMutation.mutate({ member: confirmDisableMember, targetStoreId: storeId })}
               >
                 {togglingMemberId === confirmDisableMember.id ? "Disabling..." : "Confirm Disable"}
               </button>
@@ -702,7 +974,7 @@ export function StaffSettingsPage() {
               Are you sure you want to permanently remove <strong>{confirmRemoveMember.full_name}</strong> (
               {confirmRemoveMember.email}) from this store? They will need a new invite to rejoin.
             </p>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -716,7 +988,7 @@ export function StaffSettingsPage() {
                 className="btn btn-primary"
                 style={{ background: "var(--danger, #dc2626)", borderColor: "var(--danger, #dc2626)" }}
                 disabled={removingMemberId === confirmRemoveMember.id}
-                onClick={() => removeMemberMutation.mutate(confirmRemoveMember)}
+                onClick={() => removeMemberMutation.mutate({ member: confirmRemoveMember, targetStoreId: storeId })}
               >
                 {removingMemberId === confirmRemoveMember.id ? "Removing..." : "Permanently Remove"}
               </button>

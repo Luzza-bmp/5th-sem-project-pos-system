@@ -1,4 +1,4 @@
-"""Server-side payment initiation and verification (eSewa & Khalti + cash)."""
+"""Server-side payment initiation and verification (Khalti + cash)."""
 
 import json
 import uuid
@@ -445,7 +445,7 @@ def _lookup_khalti_epayment(
 
 
 def _verify_with_provider(payment: Payment, req: PaymentVerifyRequest) -> tuple[bool, str]:
-    """Verify transaction status with eSewa/Khalti test API or deterministic sandbox."""
+    """Verify transaction status with Khalti test API or deterministic sandbox."""
     settings = get_settings()
     outcome = req.simulate_outcome or "success"
 
@@ -471,26 +471,25 @@ def _verify_with_provider(payment: Payment, req: PaymentVerifyRequest) -> tuple[
             }
         )
 
+    # Live Khalti sandbox HTTP verification when real test key & token are supplied
     if (
-        payment.provider == "esewa_test"
+        payment.provider == "khalti_test"
+        and settings.khalti_secret_key
         and req.provider_token
         and not settings.payment_allow_sandbox_simulation
     ):
         try:
-            resp = httpx.get(
-                settings.esewa_verify_url,
-                params={
-                    "product_code": settings.esewa_product_code,
-                    "total_amount": str(payment.amount),
-                    "transaction_uuid": payment.provider_ref,
-                },
+            resp = httpx.post(
+                settings.khalti_verify_url,
+                headers={"Authorization": f"Key {settings.khalti_secret_key}"},
+                json={"pidx": req.provider_token},
                 timeout=8.0,
             )
             data = resp.json()
-            ok = resp.status_code == 200 and data.get("status") == "COMPLETE"
+            ok = resp.status_code == 200 and data.get("status") == "Completed"
             return ok, json.dumps(data)
         except httpx.TimeoutException as exc:
-            raise HTTPException(status_code=504, detail="eSewa verification timed out") from exc
+            raise HTTPException(status_code=504, detail="Khalti verification timed out") from exc
 
     # Deterministic test-sandbox verification for local/academic prototype
     return True, json.dumps(
@@ -508,6 +507,7 @@ def verify_payment(
     *,
     store_id: uuid.UUID,
     actor_user_id: uuid.UUID,
+    actor_name: str | None = None,
     payload: PaymentVerifyRequest,
 ) -> tuple[Payment, Invoice]:
     payment = (
@@ -529,6 +529,12 @@ def verify_payment(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Payment has already failed; initiate a new payment attempt",
+        )
+
+    if payment.provider not in ("khalti_test", "cash"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported payment provider: {payment.provider}",
         )
 
     if payment.status == "expired":
@@ -676,6 +682,7 @@ def verify_payment(
         store_id=store_id,
         invoice_id=payment.invoice_id,
         actor_user_id=actor_user_id,
+        actor_name=actor_name,
         commit=False,
     )
     db.commit()
@@ -689,6 +696,7 @@ def check_payment_status(
     *,
     store_id: uuid.UUID,
     actor_user_id: uuid.UUID,
+    actor_name: str | None = None,
     payment_id: uuid.UUID,
 ) -> tuple[str, Payment, Invoice | None, str | None]:
     """
@@ -718,7 +726,7 @@ def check_payment_status(
             detail="Payment is verified but invoice is not finalized",
         )
 
-    if payment.status in {"failed", "expired"}:
+    if payment.status in {"failed", "expired", "refunded"}:
         return payment.status, payment, None, f"Payment {payment.status}"
 
     if not payment.provider_ref:
@@ -732,6 +740,7 @@ def check_payment_status(
             db,
             store_id=store_id,
             actor_user_id=actor_user_id,
+            actor_name=actor_name,
             payload=PaymentVerifyRequest(
                 provider_ref=payment.provider_ref,
                 paid_amount=payment.amount,

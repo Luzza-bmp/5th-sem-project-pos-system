@@ -1,6 +1,7 @@
 """AI Restocking Assistant: Groq structured extraction + RapidFuzz matching + Human-in-the-loop approval."""
 
 import json
+import logging
 import re
 import uuid
 from datetime import datetime, timezone
@@ -17,8 +18,10 @@ from app.models.product import Product
 from app.models.restock import RestockBatch, RestockLine
 from app.models.stock_movement import StockMovement
 from app.schemas.ai import ParsedRestockItem, ParsedRestockPayload, RestockBatchReviewRequest
+from app.services.stock_service import increment_product_stock
 
 MATCH_CONFIDENCE_THRESHOLD = 65.0
+logger = logging.getLogger("pasaley.ai_restock")
 
 
 def _fallback_parse_instruction(instruction_text: str) -> ParsedRestockPayload:
@@ -65,6 +68,7 @@ def _fallback_parse_instruction(instruction_text: str) -> ParsedRestockPayload:
 def _extract_with_groq(instruction_text: str) -> tuple[ParsedRestockPayload, str]:
     settings = get_settings()
     if not settings.groq_api_key:
+        logger.info("GROQ_API_KEY not configured; using fallback restock parser.")
         return _fallback_parse_instruction(instruction_text), "fallback"
 
     client = Groq(api_key=settings.groq_api_key)
@@ -110,8 +114,14 @@ def _extract_with_groq(instruction_text: str) -> tuple[ParsedRestockPayload, str
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"AI returned invalid restock structure: {exc}",
         ) from exc
-    except Exception:
+    except Exception as exc:
         # Graceful fallback if Groq API is unreachable
+        logger.warning(
+            "Groq restock extraction failed with model %s (%s: %s); falling back to regex parser.",
+            settings.groq_model,
+            type(exc).__name__,
+            exc,
+        )
         return _fallback_parse_instruction(instruction_text), "fallback"
 
 
@@ -270,13 +280,13 @@ def review_restock_batch(
 
         qty_to_add = decision.final_quantity or line.requested_qty
 
-        db.execute(
-            update(Product)
-            .where(Product.id == line.matched_product_id, Product.store_id == store_id)
-            .values(stock_qty=Product.stock_qty + qty_to_add)
+        new_balance = increment_product_stock(
+            db,
+            store_id=store_id,
+            product_id=line.matched_product_id,
+            qty=qty_to_add,
+            product_name=line.raw_item_name,
         )
-        updated_product = db.get(Product, line.matched_product_id)
-        assert updated_product is not None
 
         db.add(
             StockMovement(
@@ -285,7 +295,7 @@ def review_restock_batch(
                 actor_user_id=reviewer_user_id,
                 movement_type="restock",
                 delta_qty=qty_to_add,
-                balance_after=updated_product.stock_qty,
+                balance_after=new_balance,
                 reference_type="restock_batch",
                 reference_id=batch.id,
                 note=f"AI restock approved: {line.raw_item_name}",

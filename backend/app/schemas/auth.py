@@ -100,6 +100,7 @@ class StoreMembershipSummary(BaseModel):
     business_category: str | None = None
     tax_rate: Decimal = Decimal("0.00")
     is_tax_inclusive: bool = False
+    timezone: str = "Asia/Kathmandu"
     permissions: list[str] = []
 
 

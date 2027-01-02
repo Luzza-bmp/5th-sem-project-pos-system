@@ -93,7 +93,7 @@ describe("DashboardPage", () => {
           },
           payment_breakdown: [
             { method: "cash", amount: 1200 },
-            { method: "esewa", amount: 650 },
+            { method: "khalti", amount: 650 },
           ],
           low_stock_items: [
             { id: "p-1", name: "Mustard Oil", stock_qty: 0, low_stock_threshold: 5 },
@@ -106,7 +106,7 @@ describe("DashboardPage", () => {
               order_type: "sale",
               customer_name: "Sita",
               status: "paid",
-              payment_method: "esewa",
+              payment_method: "khalti",
               total: 650,
               created_at: "2026-12-15T10:00:00Z",
             },
@@ -172,6 +172,27 @@ describe("DashboardPage", () => {
     expect(screen.queryByRole("button", { name: /Receive Stock/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Record Expense/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /AI Restock/i })).not.toBeInTheDocument();
+
+    cleanup();
+
+    mockActiveStore = {
+      store_id: "store-1",
+      store_name: "Pasaley Mart",
+      theme_color: "#D81B60",
+      currency_code: "NPR",
+      role: "cashier",
+      permissions: ["product:read", "pos:checkout", "ai:propose"],
+    };
+
+    renderDashboard();
+
+    await waitFor(() => {
+      expect(screen.getByText("NPR 1850.00")).toBeInTheDocument();
+    });
+
+    expect(screen.getByRole("button", { name: /AI Restock/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Receive Stock/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Record Expense/i })).not.toBeInTheDocument();
   });
 
   it("navigates to expected routes when clicking quick actions", async () => {
@@ -183,5 +204,61 @@ describe("DashboardPage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /New Sale \(POS\)/i }));
     expect(screen.getByText("POS Route")).toBeInTheDocument();
+  });
+
+  it("shows Showing 8 of N when >8 recent orders exist and uses distinct danger badges for cancelled/refunded/voided orders", async () => {
+    const manyOrders = Array.from({ length: 10 }, (_, idx) => ({
+      id: `inv-${idx + 1}`,
+      invoice_number: `INV-000${idx + 1}`,
+      order_type: "sale",
+      customer_name: `Customer ${idx + 1}`,
+      status: idx === 0 ? "cancelled" : idx === 1 ? "refunded" : idx === 2 ? "voided" : "paid",
+      payment_method: "cash",
+      total: 100,
+      created_at: "2026-12-15T10:00:00Z",
+    }));
+
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.endsWith("/reports/summary")) {
+        return Promise.resolve({
+          store_name: "Pasaley Mart",
+          currency_code: "NPR",
+          total_products: 42,
+          low_stock_count: 2,
+          paid_invoices_count: 15,
+          total_revenue: "12500.50",
+          pending_restock_batches: 0,
+        });
+      }
+      if (path.includes("/reports/analytics")) {
+        return Promise.resolve({
+          period: "daily",
+          currency_code: "NPR",
+          kpis: {
+            total_sales: 1850,
+            total_tax: 0,
+            paid_orders: 7,
+            average_order_value: 264,
+            inventory_value: 50000,
+            low_stock_count: 0,
+            out_of_stock_count: 0,
+          },
+          profit_breakdown: { gross_profit: 540, net_profit: 440 },
+          payment_breakdown: [],
+          low_stock_items: [],
+          recent_orders: manyOrders,
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    renderDashboard();
+
+    await waitFor(() => {
+      expect(screen.getByText(/Today's Recent Orders \(Showing 8 of 10\)/)).toBeInTheDocument();
+    });
+    expect(screen.getByText("cancelled")).toHaveClass("badge-danger");
+    expect(screen.getByText("refunded")).toHaveClass("badge-danger");
+    expect(screen.getByText("voided")).toHaveClass("badge-danger");
   });
 });

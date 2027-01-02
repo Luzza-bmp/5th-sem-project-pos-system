@@ -1,14 +1,16 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { KeyRound, Lock, Palette, Save, Store as StoreIcon } from "lucide-react";
-import { useEffect, useState } from "react";
-import { apiFetch } from "../api/client";
+import { useEffect, useRef, useState } from "react";
+import { apiFetch, setStoredToken, User } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { THEME_PRESETS, applyThemeColor } from "../utils/theme";
-import { safeHttpUrl } from "../utils/url";
+import { safeImageUrl } from "../utils/url";
 
 const COLOR_PRESETS = THEME_PRESETS.map((p) => p.value);
 
 export function SettingsSecurityPage() {
   const { user, activeStore, refreshSession, lockApp, logout } = useAuth();
+  const queryClient = useQueryClient();
   const [storeName, setStoreName] = useState(activeStore?.store_name || "");
   const [themeColor, setThemeColor] = useState(activeStore?.theme_color || "#D81B60");
   const [storePhotoUrl, setStorePhotoUrl] = useState(activeStore?.store_photo_url || "");
@@ -21,16 +23,34 @@ export function SettingsSecurityPage() {
 
   const [fullName, setFullName] = useState(user?.full_name || "");
   const [phone, setPhone] = useState(user?.phone || "");
+  const [isSavingStore, setIsSavingStore] = useState(false);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
 
   const [pin, setPin] = useState("");
   const [pinCurrentPassword, setPinCurrentPassword] = useState("");
   const [appLockEnabled, setAppLockEnabled] = useState(Boolean(user?.app_lock_enabled));
+  const [isSavingPin, setIsSavingPin] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [isChangingPassword, setIsChangingPassword] = useState(false);
+  const [pendingLogout, setPendingLogout] = useState(false);
+  const logoutTimerRef = useRef<number | null>(null);
+  const pendingLogoutRef = useRef(false);
 
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const storeId = activeStore?.store_id;
+  const activeStoreIdRef = useRef(storeId);
+  activeStoreIdRef.current = storeId;
+  const isOwner = activeStore?.role === "owner";
+  const storeSettingsDisabled = !isOwner || isSavingStore || pendingLogout;
+
+  useEffect(() => {
+    setMessage(null);
+    setError(null);
+  }, [storeId]);
 
   useEffect(() => {
     if (!activeStore) return;
@@ -58,16 +78,30 @@ export function SettingsSecurityPage() {
   }, [userId, userFullName, userPhone, userAppLockEnabled]);
 
   useEffect(() => {
-    applyThemeColor(themeColor);
+    applyThemeColor(isOwner ? themeColor : activeStore?.theme_color);
     return () => {
       applyThemeColor(activeStore?.theme_color);
     };
-  }, [themeColor, activeStore?.theme_color]);
+  }, [isOwner, themeColor, activeStore?.theme_color]);
+
+  useEffect(() => {
+    return () => {
+      if (logoutTimerRef.current !== null) {
+        window.clearTimeout(logoutTimerRef.current);
+        logoutTimerRef.current = null;
+      }
+      if (pendingLogoutRef.current) {
+        pendingLogoutRef.current = false;
+        void logout();
+      }
+    };
+  }, [logout]);
 
   if (!activeStore || !user) return null;
 
   const handleSaveStore = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isOwner || isSavingStore || pendingLogout) return;
     setError(null);
     setMessage(null);
     const trimmedTaxRate = taxRate.trim();
@@ -77,12 +111,14 @@ export function SettingsSecurityPage() {
       return;
     }
     const trimmedStorePhoto = storePhotoUrl.trim();
-    if (trimmedStorePhoto && !safeHttpUrl(trimmedStorePhoto)) {
-      setError("Store Photo URL must be a valid http:// or https:// URL.");
+    if (trimmedStorePhoto && !safeImageUrl(trimmedStorePhoto)) {
+      setError("Store Photo URL must be a valid http(s):// URL or raster data:image/* URL.");
       return;
     }
+    const targetStoreId = activeStore.store_id;
+    setIsSavingStore(true);
     try {
-      await apiFetch(`/stores/${activeStore.store_id}`, {
+      await apiFetch(`/stores/${targetStoreId}`, {
         method: "PATCH",
         body: JSON.stringify({
           name: storeName,
@@ -96,17 +132,25 @@ export function SettingsSecurityPage() {
           is_tax_inclusive: isTaxInclusive,
         }),
       });
+      void queryClient.invalidateQueries({ queryKey: ["summary", targetStoreId] });
+      void queryClient.invalidateQueries({ queryKey: ["analytics", targetStoreId] });
       await refreshSession();
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setMessage("Store settings & color preferences saved.");
     } catch (err) {
+      if (activeStoreIdRef.current !== targetStoreId) return;
       setError((err as Error).message);
+    } finally {
+      setIsSavingStore(false);
     }
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingProfile || pendingLogout) return;
     setError(null);
     setMessage(null);
+    setIsSavingProfile(true);
     try {
       await apiFetch("/auth/profile", {
         method: "PATCH",
@@ -116,33 +160,66 @@ export function SettingsSecurityPage() {
       setMessage("Profile updated.");
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setIsSavingProfile(false);
     }
   };
 
   const handleSavePin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingPin || pendingLogout) return;
     setError(null);
     setMessage(null);
+    const trimmedPin = pin.trim();
+    if (trimmedPin && !/^\d{4,6}$/.test(trimmedPin)) {
+      setError("PIN must be 4 to 6 digits.");
+      return;
+    }
+    if (appLockEnabled && !user.app_lock_enabled && !trimmedPin) {
+      setError("Please enter a 4-6 digit PIN to enable Application Lock.");
+      return;
+    }
+    setIsSavingPin(true);
     try {
-      await apiFetch("/auth/pin", {
+      const updatedUser = await apiFetch<User>("/auth/pin", {
         method: "POST",
         body: JSON.stringify({
-          pin: pin || undefined,
+          pin: trimmedPin || undefined,
           app_lock_enabled: appLockEnabled,
           current_password: pinCurrentPassword,
         }),
       });
+      const actualEnabled = Boolean(updatedUser?.app_lock_enabled);
+      setAppLockEnabled(actualEnabled);
       setPin("");
       setPinCurrentPassword("");
       await refreshSession();
-      setMessage("PIN & App Lock preferences updated.");
+      if (appLockEnabled && !actualEnabled) {
+        setError("Application Lock could not be enabled without a PIN.");
+      } else {
+        setMessage("PIN & App Lock preferences updated.");
+      }
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setIsSavingPin(false);
     }
+  };
+
+  const triggerImmediateLogout = async () => {
+    if (logoutTimerRef.current !== null) {
+      window.clearTimeout(logoutTimerRef.current);
+      logoutTimerRef.current = null;
+    }
+    if (!pendingLogoutRef.current) return;
+    pendingLogoutRef.current = false;
+    setPendingLogout(false);
+    await logout();
   };
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isChangingPassword || pendingLogout) return;
     setError(null);
     setMessage(null);
     if (newPassword.length < 8 || newPassword.length > 72) {
@@ -157,6 +234,7 @@ export function SettingsSecurityPage() {
       setError("New password and confirmation do not match.");
       return;
     }
+    setIsChangingPassword(true);
     try {
       await apiFetch<void>("/auth/change-password", {
         method: "POST",
@@ -168,10 +246,22 @@ export function SettingsSecurityPage() {
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      setMessage("Password changed. Signing you out so you can log in with your new password.");
-      await logout();
+      setStoredToken(null);
+      pendingLogoutRef.current = true;
+      setPendingLogout(true);
+      setMessage("Password changed successfully. Signing you out in a moment...");
+      logoutTimerRef.current = window.setTimeout(() => {
+        logoutTimerRef.current = null;
+        if (pendingLogoutRef.current) {
+          pendingLogoutRef.current = false;
+          setPendingLogout(false);
+          void logout();
+        }
+      }, 2500);
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setIsChangingPassword(false);
     }
   };
 
@@ -185,48 +275,142 @@ export function SettingsSecurityPage() {
       </div>
 
       {error && <div className="badge badge-danger">{error}</div>}
-      {message && <div className="badge badge-success">{message}</div>}
+      {message && (
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <div className="badge badge-success">{message}</div>
+          {pendingLogout && (
+            <button type="button" className="btn btn-secondary" onClick={() => void triggerImmediateLogout()}>
+              Sign Out Now
+            </button>
+          )}
+        </div>
+      )}
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(320px, 100%), 1fr))", gap: 16 }}>
         <form className="card" style={{ padding: 18, display: "grid", gap: 10 }} onSubmit={handleSaveStore}>
           <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
             <StoreIcon size={17} /> Store Settings & Photo
           </div>
-          <input className="input" placeholder="Store Name" value={storeName} onChange={(e) => setStoreName(e.target.value)} required />
-          <input className="input" placeholder="Business Category (e.g., Retail & Grocery)" maxLength={100} value={businessCategory} onChange={(e) => setBusinessCategory(e.target.value)} />
-          <input className="input" placeholder="Store Address" maxLength={255} value={address} onChange={(e) => setAddress(e.target.value)} />
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 8 }}>
-            <input className="input" placeholder="Store Phone" maxLength={30} value={storePhone} onChange={(e) => setStorePhone(e.target.value)} />
+          <div style={{ display: "grid", gap: 4 }}>
+            <label htmlFor="store-settings-name" style={{ fontSize: 12, fontWeight: 600 }}>
+              Store Name
+            </label>
             <input
+              id="store-settings-name"
               className="input"
-              type="number"
-              min={0}
-              max={100}
-              step="0.01"
-              placeholder="Tax Rate (%)"
-              aria-label="Default Tax Rate (%)"
-              value={taxRate}
-              onChange={(e) => setTaxRate(e.target.value)}
+              placeholder="Store Name"
+              minLength={2}
+              maxLength={150}
+              value={storeName}
+              onChange={(e) => setStoreName(e.target.value)}
+              disabled={storeSettingsDisabled}
+              required
             />
           </div>
-          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+          <div style={{ display: "grid", gap: 4 }}>
+            <label htmlFor="store-settings-category" style={{ fontSize: 12, fontWeight: 600 }}>
+              Business Category
+            </label>
+            <input
+              id="store-settings-category"
+              className="input"
+              placeholder="Business Category (e.g., Retail & Grocery)"
+              maxLength={100}
+              value={businessCategory}
+              onChange={(e) => setBusinessCategory(e.target.value)}
+              disabled={storeSettingsDisabled}
+            />
+          </div>
+          <div style={{ display: "grid", gap: 4 }}>
+            <label htmlFor="store-settings-address" style={{ fontSize: 12, fontWeight: 600 }}>
+              Store Address
+            </label>
+            <input
+              id="store-settings-address"
+              className="input"
+              placeholder="Store Address"
+              maxLength={255}
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              disabled={storeSettingsDisabled}
+            />
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 8 }}>
+            <div style={{ display: "grid", gap: 4 }}>
+              <label htmlFor="store-settings-phone" style={{ fontSize: 12, fontWeight: 600 }}>
+                Store Phone
+              </label>
+              <input
+                id="store-settings-phone"
+                className="input"
+                placeholder="Store Phone"
+                maxLength={30}
+                value={storePhone}
+                onChange={(e) => setStorePhone(e.target.value)}
+                disabled={storeSettingsDisabled}
+              />
+            </div>
+            <div style={{ display: "grid", gap: 4 }}>
+              <label htmlFor="store-settings-tax-rate" style={{ fontSize: 12, fontWeight: 600 }}>
+                Tax Rate (%)
+              </label>
+              <input
+                id="store-settings-tax-rate"
+                className="input"
+                type="number"
+                min={0}
+                max={100}
+                step="0.01"
+                placeholder="Tax Rate (%)"
+                aria-label="Default Tax Rate (%)"
+                value={taxRate}
+                onChange={(e) => setTaxRate(e.target.value)}
+                disabled={storeSettingsDisabled}
+              />
+            </div>
+          </div>
+          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: storeSettingsDisabled ? "not-allowed" : "pointer" }}>
             <input
               type="checkbox"
               aria-label="Tax Inclusive Pricing"
               checked={isTaxInclusive}
               onChange={(e) => setIsTaxInclusive(e.target.checked)}
+              disabled={storeSettingsDisabled}
             />
             Prices include tax (tax-inclusive)
           </label>
           <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
             Default tax rate (%) is automatically applied to sales at POS checkout (can be overridden per cart).
           </div>
-          <input className="input" placeholder="Store Photo URL (https://...)" value={storePhotoUrl} onChange={(e) => setStorePhotoUrl(e.target.value)} />
-          <select className="select" value={currencyCode} onChange={(e) => setCurrencyCode(e.target.value)}>
-            <option value="NPR">NPR</option>
-            <option value="USD">USD</option>
-            <option value="INR">INR</option>
-          </select>
+          <div style={{ display: "grid", gap: 4 }}>
+            <label htmlFor="store-settings-photo-url" style={{ fontSize: 12, fontWeight: 600 }}>
+              Store Photo URL
+            </label>
+            <input
+              id="store-settings-photo-url"
+              className="input"
+              placeholder="Store Photo URL (https://... or data:image/...)"
+              value={storePhotoUrl}
+              onChange={(e) => setStorePhotoUrl(e.target.value)}
+              disabled={storeSettingsDisabled}
+            />
+          </div>
+          <div style={{ display: "grid", gap: 4 }}>
+            <label htmlFor="store-settings-currency" style={{ fontSize: 12, fontWeight: 600 }}>
+              Currency
+            </label>
+            <select
+              id="store-settings-currency"
+              className="select"
+              value={currencyCode}
+              onChange={(e) => setCurrencyCode(e.target.value)}
+              disabled={storeSettingsDisabled}
+            >
+              <option value="NPR">NPR</option>
+              <option value="USD">USD</option>
+              <option value="INR">INR</option>
+            </select>
+          </div>
 
           <div style={{ fontSize: 13, fontWeight: 600, display: "flex", alignItems: "center", gap: 6, marginTop: 4 }}>
             <Palette size={15} /> Color Preference
@@ -236,6 +420,8 @@ export function SettingsSecurityPage() {
               <button
                 key={c}
                 type="button"
+                aria-label={`Select theme color ${c}`}
+                disabled={storeSettingsDisabled}
                 onClick={() => setThemeColor(c)}
                 style={{
                   width: 28,
@@ -243,20 +429,29 @@ export function SettingsSecurityPage() {
                   borderRadius: "50%",
                   background: c,
                   border: themeColor === c ? "3px solid #18181b" : "2px solid #fff",
-                  cursor: "pointer",
+                  cursor: storeSettingsDisabled ? "not-allowed" : "pointer",
+                  opacity: storeSettingsDisabled ? 0.6 : 1,
                 }}
               />
             ))}
             <input
               type="color"
+              aria-label="Custom theme color"
+              disabled={storeSettingsDisabled}
               value={themeColor}
               onChange={(e) => setThemeColor(e.target.value)}
-              style={{ width: 36, height: 28, border: "none", background: "transparent", cursor: "pointer" }}
+              style={{
+                width: 36,
+                height: 28,
+                border: "none",
+                background: "transparent",
+                cursor: storeSettingsDisabled ? "not-allowed" : "pointer",
+              }}
             />
           </div>
 
-          <button className="btn btn-primary" type="submit" disabled={activeStore.role !== "owner"}>
-            <Save size={15} /> {activeStore.role === "owner" ? "Save Store Settings" : "Owner Only"}
+          <button className="btn btn-primary" type="submit" disabled={storeSettingsDisabled}>
+            <Save size={15} /> {isSavingStore ? "Saving..." : isOwner ? "Save Store Settings" : "Owner Only"}
           </button>
         </form>
 
@@ -265,8 +460,8 @@ export function SettingsSecurityPage() {
             <div style={{ fontWeight: 700 }}>Owner / Staff Profile</div>
             <input className="input" placeholder="Full Name" value={fullName} onChange={(e) => setFullName(e.target.value)} required />
             <input className="input" placeholder="Phone Number" value={phone} onChange={(e) => setPhone(e.target.value)} />
-            <button className="btn btn-secondary" type="submit">
-              Update Profile
+            <button className="btn btn-secondary" type="submit" disabled={isSavingProfile || pendingLogout}>
+              {isSavingProfile ? "Updating..." : "Update Profile"}
             </button>
           </form>
 
@@ -295,8 +490,8 @@ export function SettingsSecurityPage() {
               Enable Application Lock
             </label>
             <div style={{ display: "flex", gap: 8 }}>
-              <button className="btn btn-primary" type="submit">
-                Save PIN Settings
+              <button className="btn btn-primary" type="submit" disabled={isSavingPin || pendingLogout}>
+                {isSavingPin ? "Saving..." : "Save PIN Settings"}
               </button>
               {user.app_lock_enabled && (
                 <button className="btn btn-secondary" type="button" onClick={lockApp}>
@@ -334,8 +529,8 @@ export function SettingsSecurityPage() {
               onChange={(e) => setConfirmPassword(e.target.value)}
               required
             />
-            <button className="btn btn-secondary" type="submit">
-              Update Password
+            <button className="btn btn-secondary" type="submit" disabled={isChangingPassword || pendingLogout}>
+              {isChangingPassword ? "Updating..." : "Update Password"}
             </button>
           </form>
         </div>

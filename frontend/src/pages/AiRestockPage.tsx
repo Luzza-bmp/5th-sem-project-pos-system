@@ -136,7 +136,7 @@ export function AiRestockPage() {
   };
 
   return (
-    <div style={{ display: "grid", gap: 18 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 18 }}>
       <div>
         <h2 style={{ margin: 0 }}>AI Assistant & Restocking</h2>
         <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
@@ -192,7 +192,7 @@ export function AiRestockPage() {
             );
             return (
               <section key={batch.id} className="card" style={{ padding: 18 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
                   <div>
                     <div style={{ fontWeight: 700 }}>{batch.instruction_text}</div>
                     <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
@@ -216,7 +216,8 @@ export function AiRestockPage() {
                     </button>
                   )}
                 </div>
-                <table className="table">
+                <div className="table-wrap">
+                  <table className="table">
                   <thead>
                     <tr>
                       <th>Parsed Item</th>
@@ -317,7 +318,8 @@ export function AiRestockPage() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                  </table>
+                </div>
               </section>
             );
           })}
@@ -329,14 +331,15 @@ export function AiRestockPage() {
           <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
             <Bot size={18} color="var(--primary)" /> Store Data Q&A & How-To Guide
           </div>
-          <form style={{ display: "flex", gap: 8 }} onSubmit={handleAsk}>
+          <form style={{ display: "flex", gap: 8, flexWrap: "wrap" }} onSubmit={handleAsk}>
             <input
               className="input"
+              style={{ flex: "1 1 200px", minWidth: 0 }}
               placeholder="Ask about low stock, total sales, or how to import CSV / process returns..."
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
             />
-            <button className="btn btn-primary" type="submit">
+            <button className="btn btn-primary" type="submit" style={{ flexShrink: 0 }}>
               Ask AI
             </button>
           </form>
@@ -365,30 +368,32 @@ export function AiRestockPage() {
           </button>
           {extractMsg && <div className="badge badge-info">{extractMsg}</div>}
           {extractedItems.length > 0 && (
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Extracted Item</th>
-                  <th>Qty</th>
-                  <th>Unit Price</th>
-                  <th>Review Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {extractedItems.map((it, idx) => (
-                  <tr key={idx}>
-                    <td style={{ fontWeight: 600 }}>{it.name}</td>
-                    <td>{it.qty}</td>
-                    <td>{it.unit_price.toFixed(2)}</td>
-                    <td>
-                      <span className={`badge ${it.requires_review ? "badge-warning" : "badge-success"}`}>
-                        {it.requires_review ? "Needs Manual Match" : "Matched to Catalog"}
-                      </span>
-                    </td>
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Extracted Item</th>
+                    <th>Qty</th>
+                    <th>Unit Price</th>
+                    <th>Review Status</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {extractedItems.map((it, idx) => (
+                    <tr key={idx}>
+                      <td style={{ fontWeight: 600 }}>{it.name}</td>
+                      <td>{it.qty}</td>
+                      <td>{it.unit_price.toFixed(2)}</td>
+                      <td>
+                        <span className={`badge ${it.requires_review ? "badge-warning" : "badge-success"}`}>
+                          {it.requires_review ? "Needs Manual Match" : "Matched to Catalog"}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
       )}

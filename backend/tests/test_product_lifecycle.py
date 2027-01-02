@@ -181,3 +181,96 @@ def test_cashier_cannot_delete_or_restore_product(client):
 
     assert client.delete(f"/api/v1/stores/{store_id}/products/{prod['id']}", headers=cashier_headers).status_code == 403
     assert client.post(f"/api/v1/stores/{store_id}/products/{prod['id']}/restore", headers=cashier_headers).status_code == 403
+
+
+def test_adjust_stock_blocked_on_archived_product(client):
+    store_id, headers = _setup_store_and_owner(client, "owner-archived-adj@pasaley.np")
+
+    prod = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Archived Coffee", "unit_price": "150.00", "stock_qty": 10},
+    ).json()
+
+    arch_res = client.delete(f"/api/v1/stores/{store_id}/products/{prod['id']}", headers=headers)
+    assert arch_res.status_code == 200
+
+    # adjust-stock on archived product returns 409 and leaves stock_qty unchanged
+    adj_res = client.post(
+        f"/api/v1/stores/{store_id}/products/{prod['id']}/adjust-stock",
+        headers=headers,
+        json={"delta_qty": 5, "note": "Should be blocked"},
+    )
+    assert adj_res.status_code == 409
+    assert "archived" in adj_res.json()["detail"].lower()
+
+    all_list = client.get(f"/api/v1/stores/{store_id}/products?include_inactive=true", headers=headers).json()
+    archived_item = next(p for p in all_list if p["id"] == prod["id"])
+    assert archived_item["stock_qty"] == 10
+
+    # After restore, adjust-stock succeeds
+    assert client.post(f"/api/v1/stores/{store_id}/products/{prod['id']}/restore", headers=headers).status_code == 200
+    ok_adj = client.post(
+        f"/api/v1/stores/{store_id}/products/{prod['id']}/adjust-stock",
+        headers=headers,
+        json={"delta_qty": 5, "note": "Restored restock"},
+    )
+    assert ok_adj.status_code == 200
+    assert ok_adj.json()["stock_qty"] == 15
+
+
+def test_list_products_pagination_and_stock_count_duplicate_rejected(client):
+    store_id, headers = _setup_store_and_owner(client, "owner-page@pasaley.np")
+
+    created_ids = []
+    for name in ("Alpha", "Bravo", "Charlie", "Delta"):
+        res = client.post(
+            f"/api/v1/stores/{store_id}/products",
+            headers=headers,
+            json={"name": name, "unit_price": "10.00", "stock_qty": 5},
+        )
+        assert res.status_code == 201
+        created_ids.append(res.json()["id"])
+
+    page1 = client.get(f"/api/v1/stores/{store_id}/products?limit=2&offset=0", headers=headers)
+    page2 = client.get(f"/api/v1/stores/{store_id}/products?limit=2&offset=2", headers=headers)
+    assert page1.status_code == 200
+    assert page2.status_code == 200
+    assert [p["name"] for p in page1.json()] == ["Alpha", "Bravo"]
+    assert [p["name"] for p in page2.json()] == ["Charlie", "Delta"]
+
+    # Out-of-bounds pagination params -> 422
+    assert client.get(f"/api/v1/stores/{store_id}/products?limit=0", headers=headers).status_code == 422
+    assert client.get(f"/api/v1/stores/{store_id}/products?limit=501", headers=headers).status_code == 422
+    assert client.get(f"/api/v1/stores/{store_id}/products?offset=-1", headers=headers).status_code == 422
+
+    # Duplicate product_id at POST /stock-counts creation -> 422
+    dup_sc = client.post(
+        f"/api/v1/stores/{store_id}/products/stock-counts",
+        headers=headers,
+        json={
+            "title": "Duplicate Check",
+            "items": [
+                {"product_id": created_ids[0], "counted_qty": 4},
+                {"product_id": created_ids[0], "counted_qty": 6},
+            ],
+        },
+    )
+    assert dup_sc.status_code == 422
+
+    # Whitespace-only stock count title -> 422
+    blank_sc = client.post(
+        f"/api/v1/stores/{store_id}/products/stock-counts",
+        headers=headers,
+        json={"title": "   ", "items": [{"product_id": created_ids[0], "counted_qty": 4}]},
+    )
+    assert blank_sc.status_code == 422
+
+    # adjust-stock exceeding PG_INT32_MAX -> 409
+    overflow_adj = client.post(
+        f"/api/v1/stores/{store_id}/products/{created_ids[0]}/adjust-stock",
+        headers=headers,
+        json={"delta_qty": 2_147_483_645, "note": "Overflow test"},
+    )
+    assert overflow_adj.status_code == 409
+    assert "maximum" in overflow_adj.json()["detail"].lower()

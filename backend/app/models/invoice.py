@@ -108,7 +108,7 @@ class Invoice(Base):
 
     order_type: Mapped[str] = mapped_column(String(20), nullable=False, default="sale")
     payment_method: Mapped[str] = mapped_column(String(30), nullable=False, default="cash")
-    party_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    party_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("parties.id"), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     return_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     custom_items_json: Mapped[str | None] = mapped_column(Text, nullable=True)

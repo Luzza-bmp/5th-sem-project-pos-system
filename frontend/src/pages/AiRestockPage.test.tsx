@@ -168,4 +168,12 @@ describe("AiRestockPage", () => {
       );
     });
   });
+
+  it("wraps restock table in .table-wrap and constrains outer grid for mobile layout (BUG-16)", async () => {
+    const { container } = renderAiRestock();
+    await screen.findByText("Approve All (1)");
+    const tableWrap = container.querySelector(".table-wrap");
+    expect(tableWrap).not.toBeNull();
+    expect(tableWrap?.querySelector("table.table")).not.toBeNull();
+  });
 });

@@ -21,21 +21,22 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     """Allow active store members to update payment records."""
-
-    op.execute("""
-        CREATE POLICY payments_update_members
-        ON public.payments
-        FOR UPDATE
-        TO pasaley_app
-        USING (public.is_active_store_member(store_id))
-        WITH CHECK (public.is_active_store_member(store_id));
-    """)
+    if op.get_bind().dialect.name == "postgresql":
+        op.execute("DROP POLICY IF EXISTS payments_update_members ON public.payments;")
+        op.execute("""
+            CREATE POLICY payments_update_members
+            ON public.payments
+            FOR UPDATE
+            TO pasaley_app
+            USING (public.is_active_store_member(store_id))
+            WITH CHECK (public.is_active_store_member(store_id));
+        """)
 
 
 def downgrade() -> None:
     """Remove the payments update policy."""
-
-    op.execute("""
-        DROP POLICY IF EXISTS payments_update_members
-        ON public.payments;
-    """)
+    if op.get_bind().dialect.name == "postgresql":
+        op.execute("""
+            DROP POLICY IF EXISTS payments_update_members
+            ON public.payments;
+        """)

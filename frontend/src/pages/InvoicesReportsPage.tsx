@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { BarChart3, Download, FileText, TrendingUp } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { apiFetch, apiFetchBlob } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+import { getOrderStatusBadgeClass } from "../utils/orderStatus";
 
 interface AnalyticsReport {
   period: string;
@@ -45,6 +46,13 @@ interface AnalyticsReport {
   }>;
 }
 
+function formatLocalDate(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 export function InvoicesReportsPage() {
   const { activeStore } = useAuth();
   const storeId = activeStore?.store_id ?? "";
@@ -55,6 +63,26 @@ export function InvoicesReportsPage() {
   const [csvError, setCsvError] = useState<string | null>(null);
   const [downloadingCsv, setDownloadingCsv] = useState(false);
 
+  const todayStr = formatLocalDate(new Date());
+
+  useEffect(() => {
+    setCsvError(null);
+  }, [storeId, period, startDate, endDate]);
+
+  const isCustomIncomplete = period === "custom" && (!startDate || !endDate);
+  const isCustomInvalidOrder = period === "custom" && Boolean(startDate && endDate && startDate > endDate);
+  const isCustomFuture =
+    period === "custom" && Boolean((startDate && startDate > todayStr) || (endDate && endDate > todayStr));
+  const isCustomInvalid = isCustomIncomplete || isCustomInvalidOrder || isCustomFuture;
+
+  const customHint = isCustomIncomplete
+    ? "Select both start and end dates to load the custom report."
+    : isCustomInvalidOrder
+      ? "Start date must be on or before end date."
+      : isCustomFuture
+        ? "Custom dates cannot be in the future."
+        : null;
+
   const queryParams = new URLSearchParams({ period });
   if (period === "custom" && startDate && endDate) {
     queryParams.set("start_date", startDate);
@@ -64,10 +92,11 @@ export function InvoicesReportsPage() {
   const { data: report, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["analytics", storeId, period, startDate, endDate],
     queryFn: () => apiFetch<AnalyticsReport>(`/stores/${storeId}/reports/analytics?${queryParams.toString()}`),
-    enabled: Boolean(storeId),
+    enabled: Boolean(storeId) && !isCustomInvalid,
   });
 
   const handleDownloadCsv = async () => {
+    if (isCustomInvalid || downloadingCsv) return;
     setCsvError(null);
     setDownloadingCsv(true);
     try {
@@ -76,8 +105,10 @@ export function InvoicesReportsPage() {
       const a = document.createElement("a");
       a.href = url;
       a.download = `pasaley-report-${period}.csv`;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
       setCsvError((err as Error).message || "Failed to export CSV report.");
     } finally {
@@ -90,7 +121,7 @@ export function InvoicesReportsPage() {
   const maxTrendSale = report?.trends.reduce((m, t) => Math.max(m, t.sales), 1) ?? 1;
 
   return (
-    <div style={{ display: "grid", gap: 18 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 18 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
         <div>
           <h2 style={{ margin: 0 }}>Reports & Analytics</h2>
@@ -111,23 +142,32 @@ export function InvoicesReportsPage() {
               <input
                 className="input"
                 type="date"
-                max={endDate || undefined}
+                aria-label="Start date"
+                max={endDate && endDate < todayStr ? endDate : todayStr}
                 value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setStartDate(val && val > todayStr ? todayStr : val);
+                }}
               />
               <input
                 className="input"
                 type="date"
+                aria-label="End date"
                 min={startDate || undefined}
+                max={todayStr}
                 value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setEndDate(val && val > todayStr ? todayStr : val);
+                }}
               />
             </>
           )}
-          <button className="btn btn-secondary" onClick={handleDownloadCsv} disabled={downloadingCsv}>
+          <button className="btn btn-secondary" onClick={handleDownloadCsv} disabled={downloadingCsv || isCustomInvalid}>
             <Download size={14} /> {downloadingCsv ? "Exporting..." : "Export CSV"}
           </button>
-          <button className="btn btn-primary" onClick={() => window.print()}>
+          <button className="btn btn-primary" onClick={() => window.print()} disabled={isCustomInvalid || isLoading || !report}>
             <FileText size={14} /> Export PDF / Print
           </button>
         </div>
@@ -139,7 +179,11 @@ export function InvoicesReportsPage() {
         </div>
       )}
 
-      {isError ? (
+      {isCustomInvalid ? (
+        <div role="status" className="card" style={{ padding: 24, color: "var(--text-muted)" }}>
+          {customHint}
+        </div>
+      ) : isError ? (
         <div className="card" style={{ padding: 24, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
           <div style={{ color: "var(--danger)", fontSize: 14 }}>
             {(error as Error)?.message || "Failed to load analytics report."}
@@ -188,29 +232,46 @@ export function InvoicesReportsPage() {
           </div>
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(300px, 100%), 1fr))", gap: 16 }}>
-            <div className="card" style={{ padding: 18 }}>
+            <div className="card" style={{ padding: 18, minWidth: 0 }}>
               <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}>
                 <TrendingUp size={17} /> Sales Trend
               </div>
               {report.trends.length === 0 ? (
                 <div style={{ fontSize: 13, color: "var(--text-muted)" }}>No paid sales in this period.</div>
               ) : (
-                <div style={{ display: "flex", alignItems: "flex-end", gap: 8, height: 160, paddingTop: 12 }}>
-                  {report.trends.map((t) => (
-                    <div key={t.date} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 4 }}>
+                <div
+                  data-testid="sales-trend-scroll"
+                  style={{ overflowX: "auto", paddingBottom: 6, WebkitOverflowScrolling: "touch" }}
+                >
+                  <div style={{ display: "flex", alignItems: "flex-end", gap: 8, height: 160, paddingTop: 12, minWidth: "100%" }}>
+                    {report.trends.map((t) => (
                       <div
-                        title={`${t.date}: ${currency} ${t.sales.toFixed(2)}`}
+                        key={t.date}
                         style={{
-                          width: "100%",
-                          maxWidth: 34,
-                          height: `${Math.max(10, (t.sales / maxTrendSale) * 120)}px`,
-                          background: "var(--primary)",
-                          borderRadius: "6px 6px 0 0",
+                          flex: "1 0 36px",
+                          minWidth: 36,
+                          display: "flex",
+                          flexDirection: "column",
+                          alignItems: "center",
+                          gap: 4,
                         }}
-                      />
-                      <div style={{ fontSize: 10, color: "var(--text-muted)" }}>{t.date.slice(5)}</div>
-                    </div>
-                  ))}
+                      >
+                        <div
+                          title={`${t.date}: ${currency} ${t.sales.toFixed(2)}`}
+                          style={{
+                            width: "100%",
+                            maxWidth: 34,
+                            height: `${Math.max(10, (t.sales / maxTrendSale) * 120)}px`,
+                            background: "var(--primary)",
+                            borderRadius: "6px 6px 0 0",
+                          }}
+                        />
+                        <div style={{ fontSize: 10, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
+                          {t.date.slice(5)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
@@ -258,38 +319,48 @@ export function InvoicesReportsPage() {
             </div>
           </div>
 
-          <div className="card" style={{ padding: 0, overflowX: "auto" }}>
+          <div className="card" style={{ padding: 0 }}>
             <div style={{ padding: "14px 18px", fontWeight: 700, borderBottom: "1px solid var(--border)" }}>
               Transaction & Order Report ({report.recent_orders.length})
             </div>
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Bill #</th>
-                  <th>Type</th>
-                  <th>Customer</th>
-                  <th>Payment</th>
-                  <th>Status</th>
-                  <th>Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {report.recent_orders.map((o) => (
-                  <tr key={o.id}>
-                    <td style={{ fontWeight: 700 }}>{o.invoice_number}</td>
-                    <td>{o.order_type.toUpperCase()}</td>
-                    <td>{o.customer_name}</td>
-                    <td>{o.payment_method.toUpperCase()}</td>
-                    <td>
-                      <span className={`badge ${o.status === "paid" ? "badge-success" : "badge-neutral"}`}>{o.status}</span>
-                    </td>
-                    <td style={{ fontWeight: 700 }}>
-                      {currency} {o.total.toFixed(2)}
-                    </td>
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Bill #</th>
+                    <th>Type</th>
+                    <th>Customer</th>
+                    <th>Payment</th>
+                    <th>Status</th>
+                    <th>Total</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {report.recent_orders.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}>
+                        No transactions found for this period.
+                      </td>
+                    </tr>
+                  ) : (
+                    report.recent_orders.map((o) => (
+                      <tr key={o.id}>
+                        <td style={{ fontWeight: 700 }}>{o.invoice_number}</td>
+                        <td>{o.order_type.toUpperCase()}</td>
+                        <td>{o.customer_name}</td>
+                        <td>{o.payment_method.toUpperCase()}</td>
+                        <td>
+                          <span className={`badge ${getOrderStatusBadgeClass(o.status)}`}>{o.status}</span>
+                        </td>
+                        <td style={{ fontWeight: 700 }}>
+                          {currency} {o.total.toFixed(2)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </>
       )}

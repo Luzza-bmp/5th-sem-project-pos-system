@@ -50,7 +50,7 @@ def test_server_totals_atomic_stock_and_idempotent_finalization(client):
     # Pay and verify inv1 -> stock becomes 1
     p1 = client.post(
         f"/api/v1/stores/{store['id']}/payments/initiate",
-        json={"invoice_id": inv1["id"], "provider": "esewa_test"},
+        json={"invoice_id": inv1["id"], "provider": "khalti_test"},
         headers=headers,
     ).json()
     v1 = client.post(

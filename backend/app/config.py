@@ -39,11 +39,8 @@ class Settings(BaseSettings):
     refresh_token_expire_days: int = 7
 
     groq_api_key: str = ""
-    groq_model: str = "llama-3.3-70b-versatile"
+    groq_model: str = "openai/gpt-oss-120b"
 
-    esewa_product_code: str = "EPAYTEST"
-    esewa_secret_key: str = "8gBm/:&EnhH.1/q"
-    esewa_verify_url: str = "https://rc.esewa.com.np/api/epay/transaction/status/"
     khalti_env: Literal["sandbox", "production"] = "sandbox"
     khalti_secret_key: str = ""
     khalti_initiate_url: str = ""

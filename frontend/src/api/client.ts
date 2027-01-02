@@ -24,6 +24,7 @@ export interface StoreSummary {
   business_category?: string | null;
   tax_rate?: string | number;
   is_tax_inclusive?: boolean;
+  timezone?: string;
   permissions?: string[];
 }
 
@@ -84,7 +85,9 @@ export interface InvoiceItem {
   line_total: string;
 }
 
-export type PaymentCheckStatus = "pending" | "verified" | "failed" | "expired";
+export type PaymentProvider = "khalti_test" | "cash";
+
+export type PaymentCheckStatus = "pending" | "verified" | "failed" | "expired" | "refunded";
 
 export interface PaymentCheckResponse {
   status: PaymentCheckStatus;
@@ -97,10 +100,10 @@ export interface Payment {
   id: string;
   store_id: string;
   invoice_id: string;
-  provider: "esewa_test" | "khalti_test" | "cash";
+  provider: PaymentProvider | (string & {});
   provider_ref: string;
   amount: string;
-  status: "initiated" | "verified" | "failed" | "expired";
+  status: "initiated" | "verified" | "failed" | "expired" | "refunded";
   qr_payload: string | null;
   checkout_url: string | null;
   expires_at: string;
@@ -167,6 +170,19 @@ export interface StoreReportSummary {
   pending_restock_batches: number;
 }
 
+export interface StoreInvite {
+  id: string;
+  store_id: string;
+  email: string;
+  role: "manager" | "cashier" | "owner";
+  created_by_user_id?: string | null;
+  expires_at: string;
+  accepted_at?: string | null;
+  revoked_at?: string | null;
+  created_at: string;
+  status: "pending" | "accepted" | "revoked" | "expired";
+}
+
 export interface StoreMember {
   id: string;
   user_id: string;
@@ -176,8 +192,8 @@ export interface StoreMember {
   is_active: boolean;
   permissions?: string[];
   custom_permissions?: string[];
-  salary_amount?: string;
-  salary_cycle?: string;
+  salary_amount?: string | null;
+  salary_cycle?: string | null;
   created_at: string;
 }
 
@@ -194,6 +210,13 @@ export interface Party {
   payable_balance: string;
   notes: string | null;
   created_at: string;
+}
+
+export interface PartySummary {
+  total_receivable: string;
+  total_payable: string;
+  customer_count: number;
+  supplier_count: number;
 }
 
 export interface LedgerCategory {
@@ -218,7 +241,9 @@ export interface FinancialEntry {
   store_id: string;
   entry_type: "income" | "expense";
   category_id: string | null;
+  category_name?: string | null;
   cash_account_id: string | null;
+  cash_account_name?: string | null;
   amount: string;
   description: string;
   entry_date: string;
@@ -226,8 +251,23 @@ export interface FinancialEntry {
 
 export interface FinancialStatement {
   currency_code: string;
-  income: { pos_sales: number; other_income: number; total_income: number };
-  expenses: { pos_purchases: number; operating_expenses: number; total_expenses: number };
+  income: {
+    gross_pos_sales?: number;
+    tax_collected?: number;
+    pos_sales: number;
+    other_income: number;
+    total_income: number;
+  };
+  cogs?: number;
+  gross_profit?: number;
+  expenses: {
+    cogs?: number;
+    pos_purchases: number;
+    pos_purchases_gross?: number;
+    purchase_tax_paid?: number;
+    operating_expenses: number;
+    total_expenses: number;
+  };
   net_profit: number;
   balance_sheet: {
     cash_and_bank: number;
@@ -288,10 +328,7 @@ export interface NotificationPreferences {
 export function hasPermission(store: StoreSummary | null, perm: string): boolean {
   if (!store) return false;
   if (store.role === "owner") return true;
-  if (store.permissions && store.permissions.length > 0) {
-    return store.permissions.includes(perm);
-  }
-  return true;
+  return Array.isArray(store.permissions) && store.permissions.includes(perm);
 }
 
 const LEGACY_TOKEN_KEY = "pasaley_token";
