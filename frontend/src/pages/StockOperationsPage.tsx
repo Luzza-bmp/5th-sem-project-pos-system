@@ -8,7 +8,53 @@ import { useDebouncedValue } from "../utils/useDebouncedValue";
 
 const MOVEMENT_PAGE_SIZE = 50;
 const STOCK_PAGE_SIZE = 50;
+const PG_INT32_MAX = 2_147_483_647;
 const MOVEMENT_TYPES = ["restock", "sale", "purchase", "adjustment", "return", "damage"] as const;
+
+interface StockCountItemSnapshot {
+  product_id: string;
+  product_name?: string;
+  system_qty: number;
+  counted_qty: number;
+  variance: number;
+}
+
+function parseNonNegativeInteger(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed || !/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > PG_INT32_MAX) return null;
+  return parsed;
+}
+
+function parseStockCountItems(itemsJson: string): StockCountItemSnapshot[] {
+  try {
+    const parsed: unknown = JSON.parse(itemsJson || "[]");
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (entry): entry is Record<string, unknown> =>
+          Boolean(entry && typeof entry === "object" && "product_id" in entry)
+      )
+      .map((entry) => {
+        const systemQty = Number(entry.system_qty ?? 0);
+        const countedQty = Number(entry.counted_qty ?? 0);
+        const variance =
+          typeof entry.variance === "number" && Number.isFinite(entry.variance)
+            ? entry.variance
+            : countedQty - systemQty;
+        return {
+          product_id: String(entry.product_id),
+          product_name: typeof entry.product_name === "string" ? entry.product_name : undefined,
+          system_qty: Number.isFinite(systemQty) ? systemQty : 0,
+          counted_qty: Number.isFinite(countedQty) ? countedQty : 0,
+          variance: Number.isFinite(variance) ? variance : 0,
+        };
+      });
+  } catch {
+    return [];
+  }
+}
 
 function movementTypeBadgeClass(type: string): string {
   switch (type) {
@@ -51,7 +97,8 @@ export function StockOperationsPage() {
   const [adjustDelta, setAdjustDelta] = useState("0");
   const [adjustNote, setAdjustNote] = useState("");
   const [countTitle, setCountTitle] = useState("Monthly Physical Count");
-  const [countedMap, setCountedMap] = useState<Record<string, number>>({});
+  const [countedMap, setCountedMap] = useState<Record<string, string>>({});
+  const [expandedCounts, setExpandedCounts] = useState<Record<string, boolean>>({});
   const [movements, setMovements] = useState<StockMovement[]>([]);
   const [movementsLoading, setMovementsLoading] = useState(false);
   const [hasMoreMovements, setHasMoreMovements] = useState(false);
@@ -101,6 +148,7 @@ export function StockOperationsPage() {
     setAdjustDelta("0");
     setAdjustNote("");
     setCountedMap({});
+    setExpandedCounts({});
     setFilterProductId("");
     setFilterProduct(null);
     setFilterType("");
@@ -209,7 +257,7 @@ export function StockOperationsPage() {
           const next = resetMap ? {} : { ...prev };
           list.forEach((p) => {
             if (next[p.id] === undefined) {
-              next[p.id] = p.stock_qty;
+              next[p.id] = String(p.stock_qty);
             }
           });
           return next;
@@ -326,19 +374,32 @@ export function StockOperationsPage() {
 
   const handleCreateCount = async () => {
     if (!canWriteStock || isSavingCount || countItemIds.length === 0) return;
+    const trimmedTitle = countTitle.trim();
+    if (trimmedTitle.length < 2) {
+      setError("Stock count title must be at least 2 characters.");
+      setMessage(null);
+      return;
+    }
+    const productById = new Map(countProducts.map((p) => [p.id, p]));
+    const items: Array<{ product_id: string; counted_qty: number }> = [];
+    for (const pid of countItemIds) {
+      const raw = countedMap[pid] ?? String(productById.get(pid)?.stock_qty ?? 0);
+      const parsedQty = parseNonNegativeInteger(raw);
+      if (parsedQty === null) {
+        setError("Counted quantities must be non-negative whole numbers.");
+        setMessage(null);
+        return;
+      }
+      items.push({ product_id: pid, counted_qty: parsedQty });
+    }
     setError(null);
     setMessage(null);
     setIsSavingCount(true);
     const targetStoreId = activeStore.store_id;
     try {
-      const productById = new Map(countProducts.map((p) => [p.id, p]));
-      const items = countItemIds.map((pid) => ({
-        product_id: pid,
-        counted_qty: countedMap[pid] ?? productById.get(pid)?.stock_qty ?? 0,
-      }));
       await apiFetch(`/stores/${targetStoreId}/products/stock-counts`, {
         method: "POST",
-        body: JSON.stringify({ title: countTitle, items }),
+        body: JSON.stringify({ title: trimmedTitle, items }),
       });
       if (activeStoreIdRef.current !== targetStoreId) return;
       setMessage("Physical stock count saved.");
@@ -563,8 +624,9 @@ export function StockOperationsPage() {
                       </tr>
                     ) : (
                       countProducts.map((p) => {
-                        const counted = countedMap[p.id] ?? p.stock_qty;
-                        const variance = counted - p.stock_qty;
+                        const rawCounted = countedMap[p.id] ?? String(p.stock_qty);
+                        const parsedCounted = parseNonNegativeInteger(rawCounted);
+                        const variance = parsedCounted !== null ? parsedCounted - p.stock_qty : null;
                         return (
                           <tr key={p.id}>
                             <td style={{ fontWeight: 600 }}>{p.name}</td>
@@ -573,17 +635,24 @@ export function StockOperationsPage() {
                               <input
                                 type="number"
                                 min={0}
+                                step={1}
+                                aria-label={`Counted quantity for ${p.name}`}
+                                aria-invalid={parsedCounted === null ? "true" : undefined}
                                 className="input"
-                                value={counted}
+                                value={rawCounted}
                                 onChange={(e) =>
-                                  setCountedMap((prev) => ({ ...prev, [p.id]: Math.max(0, Number(e.target.value) || 0) }))
+                                  setCountedMap((prev) => ({ ...prev, [p.id]: e.target.value }))
                                 }
                               />
                             </td>
                             <td>
-                              <span className={`badge ${variance === 0 ? "badge-neutral" : variance > 0 ? "badge-success" : "badge-danger"}`}>
-                                {variance > 0 ? `+${variance}` : variance}
-                              </span>
+                              {variance === null ? (
+                                <span className="badge badge-danger">Invalid</span>
+                              ) : (
+                                <span className={`badge ${variance === 0 ? "badge-neutral" : variance > 0 ? "badge-success" : "badge-danger"}`}>
+                                  {variance > 0 ? `+${variance}` : variance}
+                                </span>
+                              )}
                             </td>
                           </tr>
                         );
@@ -616,38 +685,111 @@ export function StockOperationsPage() {
             {counts.length === 0 ? (
               <div style={{ color: "var(--text-muted)", fontSize: 13 }}>No stock counts recorded yet.</div>
             ) : (
-              counts.map((sc) => (
-                <div
-                  key={sc.id}
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    flexWrap: "wrap",
-                    gap: 10,
-                    padding: "10px 0",
-                    borderBottom: "1px solid var(--border)",
-                  }}
-                >
-                  <div>
-                    <div style={{ fontWeight: 700 }}>{sc.title}</div>
-                    <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                      {new Date(sc.created_at).toLocaleString()} · Status: {sc.status}
+              counts.map((sc) => {
+                const items = parseStockCountItems(sc.items_json);
+                const changedCount = items.filter((item) => item.variance !== 0).length;
+                const isExpanded = expandedCounts[sc.id] ?? sc.status === "open";
+                return (
+                  <div
+                    key={sc.id}
+                    style={{
+                      display: "grid",
+                      gap: 10,
+                      padding: "12px 0",
+                      borderBottom: "1px solid var(--border)",
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                        gap: 10,
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 700 }}>{sc.title}</div>
+                        <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                          {new Date(sc.created_at).toLocaleString()} · Status: {sc.status} · {items.length} items ·{" "}
+                          {changedCount > 0 ? `${changedCount} with variance` : "All matched"}
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        {items.length > 0 && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            style={{ fontSize: 12, padding: "6px 10px" }}
+                            onClick={() =>
+                              setExpandedCounts((prev) => ({
+                                ...prev,
+                                [sc.id]: !isExpanded,
+                              }))
+                            }
+                          >
+                            {isExpanded ? "Hide Variances" : "Preview Variances"}
+                          </button>
+                        )}
+                        {sc.status === "open" ? (
+                          canWriteStock ? (
+                            <button className="btn btn-primary" onClick={() => handleReconcile(sc.id)} disabled={reconcilingId !== null}>
+                              <CheckCircle2 size={14} /> {reconcilingId === sc.id ? "Reconciling..." : "Reconcile Stock"}
+                            </button>
+                          ) : (
+                            <span className="badge badge-neutral">Open</span>
+                          )
+                        ) : (
+                          <span className="badge badge-success">Reconciled</span>
+                        )}
+                      </div>
                     </div>
+                    {isExpanded && items.length > 0 && (
+                      <div style={{ display: "grid", gap: 6 }}>
+                        <div className="table-wrap">
+                          <table className="table">
+                            <thead>
+                              <tr>
+                                <th>Product</th>
+                                <th>System Qty</th>
+                                <th>Counted Qty</th>
+                                <th>Variance</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {items.map((item) => (
+                                <tr key={`${sc.id}-${item.product_id}`}>
+                                  <td style={{ fontWeight: 600 }}>
+                                    {item.product_name ?? productNameMap[item.product_id] ?? item.product_id}
+                                  </td>
+                                  <td>{item.system_qty}</td>
+                                  <td>{item.counted_qty}</td>
+                                  <td>
+                                    <span
+                                      className={`badge ${
+                                        item.variance === 0
+                                          ? "badge-neutral"
+                                          : item.variance > 0
+                                            ? "badge-success"
+                                            : "badge-danger"
+                                      }`}
+                                    >
+                                      {item.variance > 0 ? `+${item.variance}` : item.variance}
+                                    </span>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                        <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                          System Qty reflects stock at count time; reconciling adjusts from current stock to Counted Qty.
+                        </div>
+                      </div>
+                    )}
                   </div>
-                  {sc.status === "open" ? (
-                    canWriteStock ? (
-                      <button className="btn btn-primary" onClick={() => handleReconcile(sc.id)} disabled={reconcilingId !== null}>
-                        <CheckCircle2 size={14} /> {reconcilingId === sc.id ? "Reconciling..." : "Reconcile Stock"}
-                      </button>
-                    ) : (
-                      <span className="badge badge-neutral">Open</span>
-                    )
-                  ) : (
-                    <span className="badge badge-success">Reconciled</span>
-                  )}
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>

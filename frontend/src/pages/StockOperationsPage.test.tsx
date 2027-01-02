@@ -533,4 +533,84 @@ describe("StockOperationsPage permission gating (H-11)", () => {
     expect(tableWrap).not.toBeNull();
     expect(tableWrap!.querySelector("table.table")).not.toBeNull();
   });
+
+  it("rejects decimal counted quantities and blank stock count title client-side (BUG-37)", async () => {
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.startsWith("/stores/store-1/products?")) return Promise.resolve(sampleProducts);
+      if (path === "/stores/store-1/products/stock-counts") return Promise.resolve([]);
+      if (path.startsWith("/stores/store-1/products/movements")) return Promise.resolve([]);
+      return Promise.resolve([]);
+    });
+    renderStockPage();
+    fireEvent.click(screen.getByRole("button", { name: /Physical Stock Count/i }));
+    await screen.findByText("E2E Coffee");
+
+    const titleInput = screen.getByPlaceholderText("Stock count session title");
+    fireEvent.change(titleInput, { target: { value: " " } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Physical Count/i }));
+    expect(await screen.findByText("Stock count title must be at least 2 characters.")).toBeInTheDocument();
+
+    fireEvent.change(titleInput, { target: { value: "Valid Count" } });
+    const qtyInput = screen.getByLabelText("Counted quantity for E2E Coffee");
+    fireEvent.change(qtyInput, { target: { value: "2.5" } });
+    expect(await screen.findByText("Invalid")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Save Physical Count/i }));
+    expect(await screen.findByText("Counted quantities must be non-negative whole numbers.")).toBeInTheDocument();
+
+    const postCalls = mockApiFetch.mock.calls.filter(
+      ([p, o]) => p === "/stores/store-1/products/stock-counts" && (o as RequestInit | undefined)?.method === "POST"
+    );
+    expect(postCalls).toHaveLength(0);
+  });
+
+  it("displays per-item variances on saved stock count sessions before reconciling (F-39)", async () => {
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.startsWith("/stores/store-1/products?")) return Promise.resolve(sampleProducts);
+      if (path === "/stores/store-1/products/stock-counts") {
+        return Promise.resolve([
+          {
+            id: "sc-open-1",
+            store_id: "store-1",
+            title: "April Audit",
+            status: "open",
+            items_json: JSON.stringify([
+              { product_id: "prod-1", product_name: "E2E Coffee", system_qty: 10, counted_qty: 7, variance: -3 },
+            ]),
+            notes: null,
+            reconciled_at: null,
+            created_at: "2026-12-15T10:00:00Z",
+          },
+          {
+            id: "sc-rec-1",
+            store_id: "store-1",
+            title: "March Audit",
+            status: "reconciled",
+            items_json: JSON.stringify([
+              { product_id: "prod-2", product_name: "Milk Pack", system_qty: 5, counted_qty: 5, variance: 0 },
+            ]),
+            notes: null,
+            reconciled_at: "2026-12-01T10:00:00Z",
+            created_at: "2026-12-01T09:00:00Z",
+          },
+        ]);
+      }
+      if (path.startsWith("/stores/store-1/products/movements")) return Promise.resolve([]);
+      return Promise.resolve([]);
+    });
+
+    renderStockPage();
+    fireEvent.click(screen.getByRole("button", { name: /Physical Stock Count/i }));
+
+    expect(await screen.findByText("April Audit")).toBeInTheDocument();
+    // Open session is auto-expanded showing per-item variance (-3) before Reconcile is clicked
+    expect(screen.getByText("-3")).toBeInTheDocument();
+    expect(screen.getByText(/1 items · 1 with variance/i)).toBeInTheDocument();
+
+    // Reconciled session is collapsed by default, can be expanded via Preview Variances
+    expect(screen.getByText("March Audit")).toBeInTheDocument();
+    expect(screen.getByText(/1 items · All matched/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Preview Variances" }));
+    expect(await screen.findByText("Milk Pack")).toBeInTheDocument();
+  });
 });
