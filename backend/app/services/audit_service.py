@@ -111,3 +111,28 @@ def create_notification(
     )
     db.add(item)
     return item
+
+
+def notify_low_stock_if_needed(
+    db: Session,
+    *,
+    store_id: uuid.UUID,
+    product_name: str,
+    stock_qty: int,
+    low_stock_threshold: int,
+    unit_type: str,
+    context: str | None = None,
+) -> NotificationItem | None:
+    """Create a stock notification when stock_qty is at or below low_stock_threshold."""
+    if stock_qty > low_stock_threshold:
+        return None
+    title = "Low Stock Alert" if stock_qty > 0 else "Out of Stock Alert"
+    suffix = f" ({context})" if context else ""
+    message = f"{product_name} is at {stock_qty} {unit_type}{suffix}."
+    return create_notification(
+        db,
+        store_id=store_id,
+        category="stock",
+        title=title,
+        message=message,
+    )

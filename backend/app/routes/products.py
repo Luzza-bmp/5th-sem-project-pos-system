@@ -31,7 +31,7 @@ from app.schemas.pos import (
     StockCountOut,
     StockMovementOut,
 )
-from app.services.audit_service import create_notification, log_audit
+from app.services.audit_service import create_notification, log_audit, notify_low_stock_if_needed
 
 router = APIRouter(prefix="/stores/{store_id}/products", tags=["Products & Inventory"])
 
@@ -133,6 +133,17 @@ def create_product(
     try:
         db.flush()
 
+        log_audit(
+            db,
+            store_id=ctx.store.id,
+            actor_user_id=ctx.user.id,
+            actor_name=ctx.user.full_name or ctx.user.email,
+            action="product.create",
+            entity_type="product",
+            entity_id=str(product.id),
+            summary=f"Created product '{product.name}' (stock={product.stock_qty})",
+        )
+
         if payload.stock_qty > 0:
             db.add(
                 StockMovement(
@@ -171,12 +182,25 @@ def update_product(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
 
     nullable_str_fields = {"sku", "photo_url", "download_url", "variants_json", "metadata_json"}
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    updates = payload.model_dump(exclude_unset=True)
+    for field, value in updates.items():
         if isinstance(value, str):
             value = value.strip()
             if field in nullable_str_fields and not value:
                 value = None
         setattr(product, field, value)
+
+    if updates:
+        log_audit(
+            db,
+            store_id=ctx.store.id,
+            actor_user_id=ctx.user.id,
+            actor_name=ctx.user.full_name or ctx.user.email,
+            action="product.update",
+            entity_type="product",
+            entity_id=str(product.id),
+            summary=f"Updated product '{product.name}' ({', '.join(sorted(updates.keys()))})",
+        )
 
     try:
         db.commit()
@@ -193,6 +217,18 @@ def delete_product(
     ctx: StoreContext = Depends(require_permission("product:write")),
     db: Session = Depends(get_db),
 ):
+    # Lock open stock counts before locking Product (matching reconcile_stock_count's
+    # StockCount -> Product lock order) to prevent AB-BA deadlocks.
+    open_counts: list[tuple[uuid.UUID, str]] = []
+    if permanent:
+        open_counts = (
+            db.query(StockCount.id, StockCount.items_json)
+            .filter(StockCount.store_id == ctx.store.id, StockCount.status == "open")
+            .order_by(StockCount.id.asc())
+            .with_for_update()
+            .all()
+        )
+
     product_query = db.query(Product).filter(Product.id == product_id, Product.store_id == ctx.store.id)
     if permanent:
         product_query = product_query.with_for_update()
@@ -233,6 +269,23 @@ def delete_product(
         is not None
     ):
         reasons.append("restock lines")
+    product_id_str_check = str(product.id)
+    referenced_in_open_count = False
+    for _, items_json in open_counts:
+        try:
+            parsed_items = json.loads(items_json or "[]")
+            if isinstance(parsed_items, list) and any(
+                isinstance(entry, dict) and str(entry.get("product_id")) == product_id_str_check
+                for entry in parsed_items
+            ):
+                referenced_in_open_count = True
+                break
+        except (TypeError, ValueError):
+            if product_id_str_check in (items_json or ""):
+                referenced_in_open_count = True
+                break
+    if referenced_in_open_count:
+        reasons.append("open stock counts")
 
     if reasons:
         raise HTTPException(
@@ -316,10 +369,10 @@ def adjust_stock(
         update(Product)
         .where(*conditions)
         .values(stock_qty=Product.stock_qty + payload.delta_qty)
-        .returning(Product.stock_qty)
+        .returning(Product.stock_qty, Product.name, Product.low_stock_threshold, Product.unit_type)
     )
-    new_qty = db.execute(stmt).scalar_one_or_none()
-    if new_qty is None:
+    row = db.execute(stmt).first()
+    if row is None:
         existing = (
             db.query(Product.stock_qty, Product.deleted_at)
             .filter(Product.id == product_id, Product.store_id == ctx.store.id)
@@ -343,6 +396,8 @@ def adjust_stock(
             detail=f"Adjustment would result in negative stock ({existing_qty + payload.delta_qty})",
         )
 
+    new_qty, product_name, low_stock_threshold, unit_type = row
+    note_clean = payload.note.strip()
     db.add(
         StockMovement(
             store_id=ctx.store.id,
@@ -353,9 +408,29 @@ def adjust_stock(
             balance_after=new_qty,
             reference_type="manual_adjustment",
             reference_id=product_id,
-            note=payload.note.strip(),
+            note=note_clean,
         )
     )
+    log_audit(
+        db,
+        store_id=ctx.store.id,
+        actor_user_id=ctx.user.id,
+        actor_name=ctx.user.full_name or ctx.user.email,
+        action="product.adjust_stock",
+        entity_type="product",
+        entity_id=str(product_id),
+        summary=f"Adjusted stock for '{product_name}' by {payload.delta_qty:+d} -> {new_qty} ({note_clean})",
+    )
+    if payload.delta_qty < 0:
+        notify_low_stock_if_needed(
+            db,
+            store_id=ctx.store.id,
+            product_name=product_name,
+            stock_qty=new_qty,
+            low_stock_threshold=low_stock_threshold,
+            unit_type=unit_type,
+            context="manual adjustment",
+        )
     db.commit()
     return (
         db.query(Product)
@@ -617,102 +692,135 @@ def import_products_csv(
         )
         existing_by_sku = {p.sku: p for p in locked_products if p.sku is not None}
 
-    for parsed in parsed_rows:
-        idx = parsed["idx"]
-        name = str(parsed["name"])
-        sku = parsed["sku"]
-        category_raw = str(parsed["category_raw"])
-        unit_type_raw = str(parsed["unit_type_raw"])
-        unit_price = parsed["unit_price"]
-        cost_price = parsed["cost_price"]
-        stock_qty = parsed["stock_qty"]
-        mrp = parsed["mrp"]
+    low_stock_items: list[tuple[str, int, int, str]] = []
+    try:
+        for parsed in parsed_rows:
+            idx = parsed["idx"]
+            name = str(parsed["name"])
+            sku = parsed["sku"]
+            category_raw = str(parsed["category_raw"])
+            unit_type_raw = str(parsed["unit_type_raw"])
+            unit_price = parsed["unit_price"]
+            cost_price = parsed["cost_price"]
+            stock_qty = parsed["stock_qty"]
+            mrp = parsed["mrp"]
 
-        existing = existing_by_sku.get(sku) if isinstance(sku, str) else None
-        if existing is not None:
-            if not existing.is_active:
-                errors.append(f"Row {idx} ({name}): SKU '{sku}' belongs to an archived product; restore it first")
-                continue
-            existing.name = name
-            if has_category and category_raw:
-                existing.category = category_raw
-            if has_unit_type and unit_type_raw:
-                existing.unit_type = unit_type_raw
-            if has_unit_price and unit_price is not None:
-                existing.unit_price = unit_price
-            if has_cost_price and cost_price is not None:
-                existing.cost_price = cost_price
-            if has_mrp and mrp is not None:
-                existing.mrp = mrp
-            if has_stock_qty and stock_qty is not None:
-                prev_qty = existing.stock_qty
-                new_qty = int(stock_qty)
-                existing.stock_qty = new_qty
-                delta = new_qty - prev_qty
-                if delta != 0:
+            existing = existing_by_sku.get(sku) if isinstance(sku, str) else None
+            if existing is not None:
+                if not existing.is_active:
+                    errors.append(f"Row {idx} ({name}): SKU '{sku}' belongs to an archived product; restore it first")
+                    continue
+                existing.name = name
+                if has_category and category_raw:
+                    existing.category = category_raw
+                if has_unit_type and unit_type_raw:
+                    existing.unit_type = unit_type_raw
+                if has_unit_price and unit_price is not None:
+                    existing.unit_price = unit_price
+                if has_cost_price and cost_price is not None:
+                    existing.cost_price = cost_price
+                if has_mrp and mrp is not None:
+                    existing.mrp = mrp
+                if has_stock_qty and stock_qty is not None:
+                    prev_qty = existing.stock_qty
+                    new_qty = int(stock_qty)
+                    existing.stock_qty = new_qty
+                    delta = new_qty - prev_qty
+                    if delta != 0:
+                        db.add(
+                            StockMovement(
+                                store_id=ctx.store.id,
+                                product_id=existing.id,
+                                actor_user_id=ctx.user.id,
+                                movement_type="adjustment",
+                                delta_qty=delta,
+                                balance_after=new_qty,
+                                reference_type="csv_import",
+                                reference_id=existing.id,
+                                note="CSV import stock update",
+                            )
+                        )
+                        if delta < 0 and new_qty <= existing.low_stock_threshold:
+                            low_stock_items.append(
+                                (existing.name, new_qty, existing.low_stock_threshold, existing.unit_type)
+                            )
+                updated += 1
+            else:
+                final_unit_price = unit_price if unit_price is not None else Decimal("0.00")
+                final_cost_price = cost_price if cost_price is not None else Decimal("0.00")
+                final_stock_qty = int(stock_qty) if stock_qty is not None else 0
+                p = Product(
+                    store_id=ctx.store.id,
+                    name=name,
+                    sku=sku if isinstance(sku, str) else None,
+                    category=category_raw or "General",
+                    unit_type=unit_type_raw or "pcs",
+                    unit_price=final_unit_price,
+                    cost_price=final_cost_price,
+                    stock_qty=final_stock_qty,
+                    mrp=mrp,
+                )
+                db.add(p)
+                db.flush()
+                if final_stock_qty > 0:
                     db.add(
                         StockMovement(
                             store_id=ctx.store.id,
-                            product_id=existing.id,
+                            product_id=p.id,
                             actor_user_id=ctx.user.id,
-                            movement_type="adjustment",
-                            delta_qty=delta,
-                            balance_after=new_qty,
+                            movement_type="restock",
+                            delta_qty=final_stock_qty,
+                            balance_after=final_stock_qty,
                             reference_type="csv_import",
-                            reference_id=existing.id,
-                            note="CSV import stock update",
+                            reference_id=p.id,
+                            note="CSV import opening stock",
                         )
                     )
-            updated += 1
-        else:
-            final_unit_price = unit_price if unit_price is not None else Decimal("0.00")
-            final_cost_price = cost_price if cost_price is not None else Decimal("0.00")
-            final_stock_qty = int(stock_qty) if stock_qty is not None else 0
-            p = Product(
-                store_id=ctx.store.id,
-                name=name,
-                sku=sku if isinstance(sku, str) else None,
-                category=category_raw or "General",
-                unit_type=unit_type_raw or "pcs",
-                unit_price=final_unit_price,
-                cost_price=final_cost_price,
-                stock_qty=final_stock_qty,
-                mrp=mrp,
-            )
-            db.add(p)
-            db.flush()
-            if final_stock_qty > 0:
-                db.add(
-                    StockMovement(
-                        store_id=ctx.store.id,
-                        product_id=p.id,
-                        actor_user_id=ctx.user.id,
-                        movement_type="restock",
-                        delta_qty=final_stock_qty,
-                        balance_after=final_stock_qty,
-                        reference_type="csv_import",
-                        reference_id=p.id,
-                        note="CSV import opening stock",
-                    )
-                )
-            created += 1
+                if final_stock_qty <= p.low_stock_threshold:
+                    low_stock_items.append((p.name, final_stock_qty, p.low_stock_threshold, p.unit_type))
+                created += 1
 
-    log_audit(
-        db,
-        store_id=ctx.store.id,
-        actor_user_id=ctx.user.id,
-        actor_name=ctx.user.full_name or ctx.user.email,
-        action="product.csv_import",
-        entity_type="product",
-        summary=f"CSV import: {created} created, {updated} updated, {len(errors)} errors",
-    )
-    try:
+        if 1 <= len(low_stock_items) <= 3:
+            for item_name, item_qty, item_threshold, item_unit in low_stock_items:
+                notify_low_stock_if_needed(
+                    db,
+                    store_id=ctx.store.id,
+                    product_name=item_name,
+                    stock_qty=item_qty,
+                    low_stock_threshold=item_threshold,
+                    unit_type=item_unit,
+                    context="CSV import",
+                )
+        elif len(low_stock_items) > 3:
+            sample_names = ", ".join(item[0] for item in low_stock_items[:3])
+            create_notification(
+                db,
+                store_id=ctx.store.id,
+                category="stock",
+                title="Low Stock Alert (CSV Import)",
+                message=f"{len(low_stock_items)} imported products are at or below low-stock threshold (e.g. {sample_names}...).",
+            )
+
+        log_audit(
+            db,
+            store_id=ctx.store.id,
+            actor_user_id=ctx.user.id,
+            actor_name=ctx.user.full_name or ctx.user.email,
+            action="product.csv_import",
+            entity_type="product",
+            summary=f"CSV import: {created} created, {updated} updated, {len(errors)} errors",
+        )
         db.commit()
     except IntegrityError as exc:
         db.rollback()
+        detail = (
+            "A product with this SKU already exists in this store."
+            if _is_sku_unique_violation(exc)
+            else "CSV import failed due to a conflicting SKU or constraint violation."
+        )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="CSV import failed due to a conflicting SKU or constraint violation.",
+            detail=detail,
         ) from exc
     return {"created": created, "updated": updated, "errors": errors}
 
@@ -883,13 +991,15 @@ def reconcile_stock_count(
                         note=f"Physical count: {sc.title}",
                     )
                 )
-                if p.stock_qty <= p.low_stock_threshold:
-                    create_notification(
+                if delta < 0:
+                    notify_low_stock_if_needed(
                         db,
                         store_id=ctx.store.id,
-                        category="stock",
-                        title="Low Stock Alert",
-                        message=f"{p.name} has {p.stock_qty} {p.unit_type} left after stock count.",
+                        product_name=p.name,
+                        stock_qty=p.stock_qty,
+                        low_stock_threshold=p.low_stock_threshold,
+                        unit_type=p.unit_type,
+                        context="stock count",
                     )
 
         log_audit(

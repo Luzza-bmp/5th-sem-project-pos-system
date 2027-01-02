@@ -20,7 +20,7 @@ from app.models.stock_movement import StockMovement
 from app.models.store import Store
 from app.schemas.common import PG_INT32_MAX
 from app.schemas.pos import InvoiceCreateRequest, InvoiceUpdateRequest
-from app.services.audit_service import create_notification, log_audit, resolve_actor_name
+from app.services.audit_service import create_notification, log_audit, notify_low_stock_if_needed, resolve_actor_name
 from app.services.reporting_service import normalize_payment_method
 from app.services.stock_service import increment_product_stock
 
@@ -483,12 +483,13 @@ def finalize_invoice(
                         db.expire(updated_product, ["stock_qty"])
                         if updated_product.stock_qty <= updated_product.low_stock_threshold:
                             notified_product_ids.add(item.product_id)
-                            create_notification(
+                            notify_low_stock_if_needed(
                                 db,
                                 store_id=store_id,
-                                category="stock",
-                                title="Low Stock Alert" if updated_product.stock_qty > 0 else "Out of Stock Alert",
-                                message=f"{updated_product.name} is at {updated_product.stock_qty} {updated_product.unit_type}.",
+                                product_name=updated_product.name,
+                                stock_qty=updated_product.stock_qty,
+                                low_stock_threshold=updated_product.low_stock_threshold,
+                                unit_type=updated_product.unit_type,
                             )
         else:
             if invoice.order_type not in {"sale", "purchase"}:
@@ -558,14 +559,14 @@ def finalize_invoice(
                 updated_product = db.get(Product, pid)
                 if updated_product is not None:
                     db.expire(updated_product, ["stock_qty"])
-                    if updated_product.stock_qty <= updated_product.low_stock_threshold:
-                        create_notification(
-                            db,
-                            store_id=store_id,
-                            category="stock",
-                            title="Low Stock Alert" if updated_product.stock_qty > 0 else "Out of Stock Alert",
-                            message=f"{updated_product.name} is at {updated_product.stock_qty} {updated_product.unit_type}.",
-                        )
+                    notify_low_stock_if_needed(
+                        db,
+                        store_id=store_id,
+                        product_name=updated_product.name,
+                        stock_qty=updated_product.stock_qty,
+                        low_stock_threshold=updated_product.low_stock_threshold,
+                        unit_type=updated_product.unit_type,
+                    )
 
             normalized_method = normalize_payment_method(verified_payment.payment_method)
             invoice.payment_method = normalized_method

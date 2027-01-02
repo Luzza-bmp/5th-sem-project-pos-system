@@ -19,7 +19,7 @@ def _register_and_create_store(client, email: str, store_name: str = "Test Mart"
     return store.json()["id"], headers
 
 
-def test_stock_counts_reject_missing_cross_store_and_archived_products(client):
+def test_stock_counts_reject_missing_cross_store_and_archived_products(client, db_session):
     store_a, headers_a = _register_and_create_store(client, "sc-owner-a@pasaley.np", "Store A")
     store_b, headers_b = _register_and_create_store(client, "sc-owner-b@pasaley.np", "Store B")
 
@@ -109,10 +109,19 @@ def test_stock_counts_reject_missing_cross_store_and_archived_products(client):
         headers=headers_a,
         json={"title": "Before Delete", "items": [{"product_id": temp_prod["id"], "counted_qty": 4}]},
     ).json()
-    assert (
-        client.delete(f"/api/v1/stores/{store_a}/products/{temp_prod['id']}?permanent=true", headers=headers_a).status_code
-        == 200
+    # Permanent delete is blocked while product is referenced by an open stock count
+    blocked_del = client.delete(
+        f"/api/v1/stores/{store_a}/products/{temp_prod['id']}?permanent=true",
+        headers=headers_a,
     )
+    assert blocked_del.status_code == 409
+    assert "open stock counts" in blocked_del.json()["detail"].lower()
+
+    # Simulate product disappearing out-of-band; reconcile still returns 409 and keeps status open
+    from app.models.product import Product
+
+    db_session.query(Product).filter(Product.id == uuid.UUID(temp_prod["id"])).delete()
+    db_session.commit()
     rec_deleted = client.post(
         f"/api/v1/stores/{store_a}/products/stock-counts/{sc_del['id']}/reconcile",
         headers=headers_a,
@@ -268,3 +277,117 @@ def test_product_json_notes_limits_ilike_escaping_and_delete_fk_conflict(client,
         headers=headers,
     )
     assert del_conflict.status_code == 409
+
+
+def test_csv_import_flush_integrity_error_returns_409(client, monkeypatch):
+    store_id, headers = _register_and_create_store(client, "csv-flush-race@pasaley.np")
+    from sqlalchemy.orm import Session
+
+    orig_flush = Session.flush
+
+    def _race_flush(self, objects=None):
+        raise IntegrityError(
+            "INSERT INTO products",
+            {},
+            Exception("UNIQUE constraint failed: products.store_id, products.sku"),
+        )
+
+    monkeypatch.setattr(Session, "flush", _race_flush)
+    res = client.post(
+        f"/api/v1/stores/{store_id}/products/import-csv",
+        headers=headers,
+        json={"csv_text": "name,sku,unit_price\nRace Item,RACE-1,50.00\n"},
+    )
+    monkeypatch.setattr(Session, "flush", orig_flush)
+    assert res.status_code == 409
+
+
+def test_product_create_update_adjust_audit_logs_and_low_stock_notifications(client, db_session):
+    from app.models.operations import AuditEvent, NotificationItem
+
+    store_id, headers = _register_and_create_store(client, "prod-audit-notif@pasaley.np")
+    store_uuid = uuid.UUID(store_id)
+
+    create_res = client.post(
+        f"/api/v1/stores/{store_id}/products",
+        headers=headers,
+        json={"name": "Audit Coffee", "sku": "AUD-1", "unit_price": "100.00", "stock_qty": 10, "low_stock_threshold": 5},
+    )
+    assert create_res.status_code == 201
+    prod_id = create_res.json()["id"]
+
+    patch_res = client.patch(
+        f"/api/v1/stores/{store_id}/products/{prod_id}",
+        headers=headers,
+        json={"name": "Audit Coffee Gold"},
+    )
+    assert patch_res.status_code == 200
+
+    # Positive adjustment -> audit logged, no low-stock notification
+    pos_adj = client.post(
+        f"/api/v1/stores/{store_id}/products/{prod_id}/adjust-stock",
+        headers=headers,
+        json={"delta_qty": 5, "note": "Restock batch"},
+    )
+    assert pos_adj.status_code == 200
+    assert (
+        db_session.query(NotificationItem)
+        .filter(NotificationItem.store_id == store_uuid, NotificationItem.category == "stock")
+        .count()
+        == 0
+    )
+
+    # Negative adjustment below threshold -> audit logged + low-stock notification
+    neg_adj = client.post(
+        f"/api/v1/stores/{store_id}/products/{prod_id}/adjust-stock",
+        headers=headers,
+        json={"delta_qty": -12, "note": "Damaged units"},
+    )
+    assert neg_adj.status_code == 200
+    assert neg_adj.json()["stock_qty"] == 3
+
+    audits = (
+        db_session.query(AuditEvent)
+        .filter(AuditEvent.store_id == store_uuid)
+        .order_by(AuditEvent.created_at.asc())
+        .all()
+    )
+    actions = [a.action for a in audits]
+    assert "product.create" in actions
+    assert "product.update" in actions
+    assert "product.adjust_stock" in actions
+
+    stock_notifs = (
+        db_session.query(NotificationItem)
+        .filter(NotificationItem.store_id == store_uuid, NotificationItem.category == "stock")
+        .all()
+    )
+    assert len(stock_notifs) == 1
+    assert "Audit Coffee Gold" in stock_notifs[0].message
+
+    # CSV import <= 3 low-stock items -> individual alerts; > 3 -> single summary alert
+    csv_small = "name,sku,unit_price,stock_qty\nLow A,LOW-A,10.00,2\nHealthy B,OK-B,10.00,20\n"
+    assert client.post(f"/api/v1/stores/{store_id}/products/import-csv", headers=headers, json={"csv_text": csv_small}).status_code == 200
+    notifs_after_small = (
+        db_session.query(NotificationItem)
+        .filter(NotificationItem.store_id == store_uuid, NotificationItem.category == "stock")
+        .all()
+    )
+    assert len(notifs_after_small) == 2
+    assert any("Low A" in n.message for n in notifs_after_small)
+
+    csv_bulk = (
+        "name,sku,unit_price,stock_qty\n"
+        "Bulk 1,BLK-1,10.00,1\n"
+        "Bulk 2,BLK-2,10.00,2\n"
+        "Bulk 3,BLK-3,10.00,3\n"
+        "Bulk 4,BLK-4,10.00,4\n"
+    )
+    assert client.post(f"/api/v1/stores/{store_id}/products/import-csv", headers=headers, json={"csv_text": csv_bulk}).status_code == 200
+    notifs_after_bulk = (
+        db_session.query(NotificationItem)
+        .filter(NotificationItem.store_id == store_uuid, NotificationItem.category == "stock")
+        .all()
+    )
+    assert len(notifs_after_bulk) == 3
+    assert notifs_after_bulk[-1].title == "Low Stock Alert (CSV Import)"
