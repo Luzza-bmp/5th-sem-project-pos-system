@@ -24,6 +24,7 @@ from app.schemas.auth import (
     AuthResponse,
     ChangePasswordRequest,
     EmailRequest,
+    GoogleLoginRequest,
     LoginRequest,
     MessageResponse,
     PinSetupRequest,
@@ -44,6 +45,7 @@ from app.security import (
     hash_password,
     hash_token,
     normalize_email,
+    verify_google_id_token,
     verify_password,
 )
 
@@ -390,6 +392,44 @@ def login(payload: LoginRequest, response: Response, db: Session = Depends(get_d
         )
 
     user.last_login_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(user)
+    return _issue_auth_response(db, user, response=response)
+
+
+@router.post("/google", response_model=AuthResponse)
+def google_login(
+    payload: GoogleLoginRequest, response: Response, db: Session = Depends(get_db)
+) -> AuthResponse:
+    info = verify_google_id_token(payload.credential)
+    email = normalize_email(str(info["email"]))
+    full_name = str(info.get("name") or email.split("@")[0]).strip()[:120]
+    now = datetime.now(timezone.utc)
+
+    uid = _lookup_user_id_by_email(db, email)
+    if uid is None:
+        user_id = uuid.uuid4()
+        set_rls_user_context(db, user_id)
+        user = User(
+            id=user_id,
+            full_name=full_name,
+            email=email,
+            password_hash=hash_password(secrets.token_urlsafe(32)),
+            is_verified=True,
+            last_login_at=now,
+        )
+        db.add(user)
+    else:
+        set_rls_user_context(db, uid)
+        user = db.get(User, uid)
+        if user is None or not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Account is disabled",
+            )
+        user.is_verified = True
+        user.last_login_at = now
+
     db.commit()
     db.refresh(user)
     return _issue_auth_response(db, user, response=response)

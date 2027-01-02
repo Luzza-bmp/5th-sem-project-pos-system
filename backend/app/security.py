@@ -1,12 +1,17 @@
 import hashlib
+import json
 import re
 import secrets
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
 
 import jwt
+from fastapi import HTTPException, status
 from pwdlib import PasswordHash
 
 from app.config import get_settings
@@ -86,7 +91,6 @@ def decode_access_token(token: str) -> dict[str, Any]:
     settings = get_settings()
     return jwt.decode(token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
 
-
 def decode_access_token_unverified_exp(token: str) -> dict[str, Any]:
     """Decode and verify token signature while ignoring expiration (for logout revocation)."""
     settings = get_settings()
@@ -115,6 +119,44 @@ def validate_http_url(
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
         raise ValueError(f"{field_name} must be a valid http:// or https:// URL")
     return cleaned
+
+
+def verify_google_id_token(id_token: str) -> dict[str, Any]:
+    """Verify a Google ID token via Google's tokeninfo endpoint."""
+    settings = get_settings()
+    if not settings.google_client_id:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google sign-in is not configured on the server.",
+        )
+
+    url = f"https://oauth2.googleapis.com/tokeninfo?{urllib.parse.urlencode({'id_token': id_token})}"
+    try:
+        with urllib.request.urlopen(url, timeout=10) as resp:
+            info = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, json.JSONDecodeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid Google ID token.",
+        ) from exc
+
+    if info.get("aud") != settings.google_client_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google token audience mismatch.",
+        )
+    if info.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid Google token issuer.",
+        )
+    if str(info.get("email_verified")).lower() != "true" or not info.get("email"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google account email is not verified.",
+        )
+
+    return info
 
 
 def validate_photo_url(value: str | None, field_name: str = "photo_url") -> str | None:

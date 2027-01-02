@@ -66,6 +66,8 @@ class Settings(BaseSettings):
     smtp_from_email: str = "no-reply@pasaley.local"
     smtp_use_tls: bool = True
 
+    google_client_id: str | None = None
+
     model_config = SettingsConfigDict(
         env_file=str(ROOT_DIR / "backend" / ".env"),
         env_file_encoding="utf-8",

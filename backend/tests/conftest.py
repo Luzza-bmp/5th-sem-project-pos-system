@@ -19,6 +19,14 @@ from app.database import Base, get_db  # noqa: E402
 from app.main import app  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _mock_smtp_delivery(monkeypatch):
+    """Prevent unit tests from making real outbound SMTP connections."""
+    monkeypatch.setattr("app.email.send_email", lambda to_email, subject, body: None)
+    monkeypatch.setattr("app.routes.auth.send_verification_email", lambda to_email, otp: None)
+    monkeypatch.setattr("app.routes.auth.send_password_reset_email", lambda to_email, token: None)
+
+
 @pytest.fixture()
 def db_session(tmp_path):
     db_file = tmp_path / "test_pasaley.db"

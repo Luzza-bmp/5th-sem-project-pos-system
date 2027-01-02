@@ -28,6 +28,7 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 const ACTIVE_STORE_KEY = "pasaley_active_store_id";
+const HAS_SESSION_KEY = "pasaley_has_session";
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
@@ -47,6 +48,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const applyAuth = useCallback((auth: AuthResponse) => {
     setStoredToken(auth.access_token);
+    localStorage.setItem(HAS_SESSION_KEY, "1");
     setUser(auth.user);
     setStores(auth.stores);
     setActiveStoreIdState((prev) => {
@@ -63,6 +65,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     localStorage.removeItem("pasaley_token");
     localStorage.removeItem("pasaley_refresh_token");
     const token = getStoredToken();
+    const hasSession = localStorage.getItem(HAS_SESSION_KEY) === "1";
+    if (!token && !hasSession) {
+      setLoading(false);
+      return;
+    }
     try {
       const auth = token
         ? await apiFetch<AuthResponse>("/auth/me")
@@ -70,6 +77,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       applyAuth(auth);
     } catch {
       setStoredToken(null);
+      localStorage.removeItem(HAS_SESSION_KEY);
       setUser(null);
       setStores([]);
     } finally {
@@ -84,6 +92,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Clear local session even if server is unreachable
     } finally {
       setStoredToken(null);
+      localStorage.removeItem(HAS_SESSION_KEY);
       localStorage.removeItem(ACTIVE_STORE_KEY);
       setUser(null);
       setStores([]);
