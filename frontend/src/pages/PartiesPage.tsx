@@ -99,6 +99,7 @@ export function PartiesPage() {
     async (offset = 0, append = false, limit = PARTIES_PAGE_SIZE) => {
       if (!storeId) return;
       const seq = ++loadSeqRef.current;
+      setError(null);
       if (append) {
         setIsLoadingMore(true);
       } else {
@@ -227,7 +228,7 @@ export function PartiesPage() {
   };
 
   return (
-    <div style={{ display: "grid", gap: 16 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
         <div>
           <h2 style={{ margin: 0 }}>Suppliers & Customers</h2>
@@ -307,8 +308,9 @@ export function PartiesPage() {
         </form>
       )}
 
-      <div className="card" style={{ padding: 0, overflowX: "auto" }}>
-        <table className="table">
+      <div className="card" style={{ padding: 0 }}>
+        <div className="table-wrap">
+          <table className="table">
           <thead>
             <tr>
               <th>Name</th>
@@ -375,6 +377,7 @@ export function PartiesPage() {
             )}
           </tbody>
         </table>
+        </div>
       </div>
 
       {hasMore && (

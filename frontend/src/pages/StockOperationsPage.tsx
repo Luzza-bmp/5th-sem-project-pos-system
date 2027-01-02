@@ -173,6 +173,7 @@ export function StockOperationsPage() {
       if (kind === "out" && loadingMoreOut) return;
       if (kind === "low" && loadingMoreLow) return;
       const seq = loadDataSeqRef.current;
+      setError(null);
       if (kind === "out") setLoadingMoreOut(true);
       else setLoadingMoreLow(true);
       try {
@@ -212,6 +213,7 @@ export function StockOperationsPage() {
   const loadData = useCallback(async () => {
     if (!storeId) return;
     const seq = ++loadDataSeqRef.current;
+    setError(null);
     try {
       const [outRows, lowRows, sc] = await Promise.all([
         apiFetch<Product[]>(`/stores/${storeId}/products?stock_status=out&limit=${STOCK_PAGE_SIZE}&offset=0`),
@@ -236,6 +238,7 @@ export function StockOperationsPage() {
     async (offset = 0, append = false, resetMap = false) => {
       if (!storeId) return;
       const seq = ++countSeqRef.current;
+      setError(null);
       setCountProductsLoading(true);
       try {
         const params = new URLSearchParams({
@@ -286,6 +289,7 @@ export function StockOperationsPage() {
     async (offset: number, append: boolean) => {
       if (!storeId) return;
       const seq = ++movementsSeqRef.current;
+      setError(null);
       setMovementsLoading(true);
       try {
         const params = new URLSearchParams({
@@ -845,7 +849,8 @@ export function StockOperationsPage() {
               <div style={{ color: "var(--text-muted)", fontSize: 13 }}>No stock movements found.</div>
             ) : (
               <>
-                <table className="table">
+                <div className="table-wrap">
+                  <table className="table">
                   <thead>
                     <tr>
                       <th>Date / Time</th>
@@ -885,7 +890,8 @@ export function StockOperationsPage() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                  </table>
+                </div>
 
                 {hasMoreMovements && (
                   <div style={{ marginTop: 14, display: "flex", justifyContent: "center" }}>

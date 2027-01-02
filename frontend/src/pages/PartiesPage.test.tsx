@@ -417,4 +417,27 @@ describe("PartiesPage permission gating (H-11)", () => {
     expect(await screen.findByText("NPR 9999.50")).toBeInTheDocument();
     expect(screen.getByText("NPR 1234.25")).toBeInTheDocument();
   });
+
+  it("clears sticky error banner when switching tabs or reloading (BUG-36)", async () => {
+    let calls = 0;
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.endsWith("/parties/summary")) {
+        return Promise.resolve({ total_receivable: "0.00", total_payable: "0.00" });
+      }
+      if (path.startsWith("/stores/store-1/parties?")) {
+        calls += 1;
+        if (calls === 1) return Promise.reject(new Error("Parties load failed"));
+        return Promise.resolve([]);
+      }
+      return Promise.resolve({});
+    });
+
+    renderPartiesPage();
+    expect(await screen.findByText("Parties load failed")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Customers" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Parties load failed")).not.toBeInTheDocument();
+    });
+  });
 });

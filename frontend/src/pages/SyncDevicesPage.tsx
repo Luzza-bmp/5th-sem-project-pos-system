@@ -48,6 +48,7 @@ export function SyncDevicesPage() {
   const loadAll = useCallback(async () => {
     if (!storeId) return;
     const seq = ++loadSeqRef.current;
+    setError(null);
     setIsLoading(true);
     try {
       const [devs, np] = await Promise.all([

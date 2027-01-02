@@ -383,4 +383,53 @@ describe("AccountingPage (BUG-16)", () => {
     expect(screen.getByText("Nabil Bank")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Load More" })).not.toBeInTheDocument();
   });
+
+  it("clears sticky error banner when Load More retries and succeeds (BUG-36)", async () => {
+    const firstPage = Array.from({ length: 50 }, (_, idx) => ({
+      id: `ent-${idx + 1}`,
+      entry_type: "expense",
+      category_id: "cat-1",
+      category_name: "Rent",
+      cash_account_id: "acc-1",
+      cash_account_name: "Cash",
+      amount: "10.00",
+      description: `Entry ${idx + 1}`,
+      entry_date: "2027-01-01T08:00:00Z",
+    }));
+
+    let entriesCall = 0;
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.endsWith("/accounting/categories")) return Promise.resolve([]);
+      if (path.endsWith("/accounting/accounts")) return Promise.resolve([]);
+      if (path.includes("/accounting/entries?")) {
+        entriesCall += 1;
+        if (entriesCall === 1) return Promise.resolve(firstPage);
+        if (entriesCall === 2) return Promise.reject(new Error("Page 2 failed"));
+        return Promise.resolve([]);
+      }
+      if (path.endsWith("/accounting/statement")) {
+        return Promise.resolve({
+          currency_code: "NPR",
+          income: { pos_sales: 0, other_income: 0, total_income: 0 },
+          cogs: 0,
+          gross_profit: 0,
+          expenses: { cogs: 0, pos_purchases: 0, operating_expenses: 0, total_expenses: 0 },
+          net_profit: 0,
+          balance_sheet: { cash_and_bank: 0, accounts_receivable: 0, accounts_payable: 0, net_position: 0 },
+        });
+      }
+      return Promise.resolve([]);
+    });
+
+    renderAccountingPage();
+    await screen.findByText("Entry 1");
+
+    fireEvent.click(screen.getByRole("button", { name: "Load More" }));
+    expect(await screen.findByText("Page 2 failed")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Load More" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Page 2 failed")).not.toBeInTheDocument();
+    });
+  });
 });

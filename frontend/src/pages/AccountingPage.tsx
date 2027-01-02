@@ -77,6 +77,7 @@ export function AccountingPage() {
   const loadAll = useCallback(async () => {
     if (!storeId || !canReadAccounting) return;
     const seq = ++loadSeqRef.current;
+    setError(null);
     setIsLoading(true);
     try {
       const [cats, accs, ents, stmt] = await Promise.all([
@@ -112,6 +113,7 @@ export function AccountingPage() {
   const loadMoreEntries = useCallback(async () => {
     if (!storeId || !canReadAccounting || isLoadingMore || !hasMoreEntries) return;
     const seq = loadSeqRef.current;
+    setError(null);
     setIsLoadingMore(true);
     try {
       const nextPage = await apiFetch<FinancialEntry[]>(

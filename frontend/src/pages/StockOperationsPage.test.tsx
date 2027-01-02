@@ -613,4 +613,40 @@ describe("StockOperationsPage permission gating (H-11)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Preview Variances" }));
     expect(await screen.findByText("Milk Pack")).toBeInTheDocument();
   });
+
+  it("clears sticky error banner on movement history refresh and wraps movements table in .table-wrap (BUG-36)", async () => {
+    let movCalls = 0;
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.startsWith("/stores/store-1/products/movements")) {
+        movCalls += 1;
+        if (movCalls === 1) return Promise.reject(new Error("Movements failed"));
+        return Promise.resolve([
+          {
+            id: "mov-1",
+            product_id: "prod-1",
+            product_name: "E2E Coffee",
+            movement_type: "sale",
+            delta_qty: -1,
+            balance_after: 9,
+            actor_name: "Owner",
+            note: "POS sale",
+            reference_type: "invoice",
+            created_at: "2026-12-15T10:00:00Z",
+          },
+        ]);
+      }
+      return Promise.resolve([]);
+    });
+
+    const { container } = renderStockPage();
+    expect(await screen.findByText("Movements failed")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Movement History/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Refresh/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByText("Movements failed")).not.toBeInTheDocument();
+    });
+    expect(container.querySelector(".table-wrap")).not.toBeNull();
+  });
 });

@@ -331,4 +331,32 @@ describe("SyncDevicesPage devices:manage gating and cloud copy", () => {
       expect(txCheckbox.checked).toBe(false);
     });
   });
+
+  it("clears sticky error banner when loadAll retries on store switch or action (BUG-36)", async () => {
+    let deviceCalls = 0;
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.endsWith("/devices")) {
+        deviceCalls += 1;
+        if (deviceCalls === 1) return Promise.reject(new Error("Devices fetch failed"));
+        return Promise.resolve([]);
+      }
+      return Promise.resolve({
+        transaction_alerts: true,
+        stock_alerts: true,
+        in_app_enabled: true,
+        email_enabled: false,
+        sound_enabled: true,
+      });
+    });
+
+    const { rerender } = render(<SyncDevicesPage />);
+    expect(await screen.findByText("Devices fetch failed")).toBeInTheDocument();
+
+    mockActiveStore = { ...mockActiveStore, store_id: "store-2", store_name: "Store 2" };
+    rerender(<SyncDevicesPage />);
+
+    await waitFor(() => {
+      expect(screen.queryByText("Devices fetch failed")).not.toBeInTheDocument();
+    });
+  });
 });
