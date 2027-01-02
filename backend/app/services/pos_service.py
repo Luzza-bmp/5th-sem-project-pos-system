@@ -18,9 +18,11 @@ from app.models.payment import Payment
 from app.models.product import Product
 from app.models.stock_movement import StockMovement
 from app.models.store import Store
+from app.schemas.common import PG_INT32_MAX
 from app.schemas.pos import InvoiceCreateRequest, InvoiceUpdateRequest
 from app.services.audit_service import create_notification, log_audit, resolve_actor_name
 from app.services.reporting_service import normalize_payment_method
+from app.services.stock_service import increment_product_stock
 
 MAX_NUMERIC_12_2 = Decimal("9999999999.99")
 
@@ -230,6 +232,14 @@ def create_invoice(
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=f"Insufficient stock for '{product.name}' (available: {product.stock_qty}, requested: {total_qty})",
+                )
+    elif payload.order_type == "purchase":
+        for product_id, total_qty in total_qty_by_product.items():
+            product = product_map[product_id]
+            if product.stock_qty > PG_INT32_MAX - total_qty:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Purchase quantity for '{product.name}' would exceed maximum allowed stock ({PG_INT32_MAX})",
                 )
 
     subtotal = Decimal("0.00")
@@ -457,6 +467,11 @@ def finalize_invoice(
                         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                         detail="Resulting cash account balance exceeds maximum allowed precision",
                     ) from exc
+                if sqlstate in {"P0006", "22003"}:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Purchase quantity would exceed maximum allowed stock quantity",
+                    ) from exc
                 raise
 
             db.expire(invoice, ["status", "payment_method", "finalized_at", "updated_at"])
@@ -484,15 +499,13 @@ def finalize_invoice(
             low_stock_candidates: set[uuid.UUID] = set()
             for item in sorted_items:
                 if invoice.order_type == "purchase":
-                    stmt = (
-                        update(Product)
-                        .where(Product.id == item.product_id, Product.store_id == store_id)
-                        .values(stock_qty=Product.stock_qty + item.qty)
+                    new_balance = increment_product_stock(
+                        db,
+                        store_id=store_id,
+                        product_id=item.product_id,
+                        qty=item.qty,
+                        product_name=item.product_name_snapshot,
                     )
-                    db.execute(stmt)
-                    updated_product = db.get(Product, item.product_id)
-                    assert updated_product is not None
-                    db.expire(updated_product, ["stock_qty"])
                     db.add(
                         StockMovement(
                             store_id=store_id,
@@ -500,7 +513,7 @@ def finalize_invoice(
                             actor_user_id=actor_user_id,
                             movement_type="restock",
                             delta_qty=item.qty,
-                            balance_after=updated_product.stock_qty,
+                            balance_after=new_balance,
                             reference_type="invoice",
                             reference_id=invoice.id,
                             note=f"Purchase {invoice.invoice_number}",
@@ -800,30 +813,33 @@ def void_or_return_invoice(
                             status_code=status.HTTP_409_CONFLICT,
                             detail=f"Insufficient stock to reverse purchase for '{item.product_name_snapshot}'",
                         )
+                    updated_product = db.get(Product, item.product_id)
+                    assert updated_product is not None
+                    db.expire(updated_product, ["stock_qty"])
+                    new_balance = updated_product.stock_qty
                 else:
                     delta = item.qty
-                    db.execute(
-                        update(Product)
-                        .where(Product.id == item.product_id, Product.store_id == store_id)
-                        .values(stock_qty=Product.stock_qty + item.qty)
+                    new_balance = increment_product_stock(
+                        db,
+                        store_id=store_id,
+                        product_id=item.product_id,
+                        qty=item.qty,
+                        product_name=item.product_name_snapshot,
                     )
 
-                updated_product = db.get(Product, item.product_id)
-                if updated_product is not None:
-                    db.expire(updated_product, ["stock_qty"])
-                    db.add(
-                        StockMovement(
-                            store_id=store_id,
-                            product_id=item.product_id,
-                            actor_user_id=actor_user_id,
-                            movement_type="return" if target_status == "refunded" else "adjustment",
-                            delta_qty=delta,
-                            balance_after=updated_product.stock_qty,
-                            reference_type="invoice",
-                            reference_id=invoice.id,
-                            note=f"{target_status.title()} {invoice.invoice_number}: {reason or ''}".strip(),
-                        )
+                db.add(
+                    StockMovement(
+                        store_id=store_id,
+                        product_id=item.product_id,
+                        actor_user_id=actor_user_id,
+                        movement_type="return" if target_status == "refunded" else "adjustment",
+                        delta_qty=delta,
+                        balance_after=new_balance,
+                        reference_type="invoice",
+                        reference_id=invoice.id,
+                        note=f"{target_status.title()} {invoice.invoice_number}: {reason or ''}".strip(),
                     )
+                )
         else:
             payments = (
                 db.query(Payment)

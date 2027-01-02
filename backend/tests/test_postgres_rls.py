@@ -3337,3 +3337,124 @@ def test_rls_pos_finalize_and_void_syncs_cash_account_and_payment_method(pg_conn
     ).scalar_one()
     assert reversed_status == "refunded"
     assert init_reversed_status == "failed"
+
+
+def test_rls_parties_summary_and_purchase_overflow_migration(pg_conn):
+    """Verify parties summary aggregation is tenant-isolated under pasaley_app RLS and migration guards stock overflow."""
+    from sqlalchemy.exc import DBAPIError
+
+    owner_a, store_a, _, _ = _provision_tenant(pg_conn, "rls_party_sum_a")
+    owner_b, store_b, _, _ = _provision_tenant(pg_conn, "rls_party_sum_b")
+
+    _set_rls_user(pg_conn, owner_a)
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.parties (id, store_id, party_type, name, receivable_balance, payable_balance)
+            VALUES
+              (:id1, :sid, 'customer', 'Cust A', 150.25, 0.00),
+              (:id2, :sid, 'supplier', 'Supp A', 0.00, 320.50)
+            """
+        ),
+        {"id1": uuid.uuid4(), "id2": uuid.uuid4(), "sid": store_a},
+    )
+
+    _set_rls_user(pg_conn, owner_b)
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.parties (id, store_id, party_type, name, receivable_balance, payable_balance)
+            VALUES (:id1, :sid, 'customer', 'Cust B', 9999.00, 0.00)
+            """
+        ),
+        {"id1": uuid.uuid4(), "sid": store_b},
+    )
+
+    # Under pasaley_app + owner_a context, aggregation must only see store_a rows
+    pg_conn.execute(text("SET LOCAL ROLE pasaley_app"))
+    _set_rls_user(pg_conn, owner_a)
+    row_a = pg_conn.execute(
+        text(
+            """
+            SELECT
+                COALESCE(SUM(receivable_balance), 0),
+                COALESCE(SUM(payable_balance), 0)
+            FROM public.parties
+            """
+        )
+    ).one()
+    assert float(row_a[0]) == 150.25
+    assert float(row_a[1]) == 320.50
+
+    # Verify purchase stock overflow inside finalize_verified_invoice raises DBAPIError (P0006 or 22003)
+    pg_conn.execute(text("RESET ROLE"))
+    _set_rls_user(pg_conn, owner_a)
+    prod_id = uuid.uuid4()
+    inv_id = uuid.uuid4()
+    pay_id = uuid.uuid4()
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.products (id, store_id, name, category, unit_type, price, cost_price, stock, low_stock_threshold)
+            VALUES (:pid, :sid, 'Overflow Item', 'General', 'pcs', 10.00, 5.00, 2147483646, 5)
+            """
+        ),
+        {"pid": prod_id, "sid": store_a},
+    )
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.invoices (id, store_id, cashier_user_id, invoice_number, status, order_type, payment_method, subtotal, discount, total)
+            VALUES (:iid, :sid, :uid, :inum, 'draft', 'purchase', 'cash', 50.00, 0.00, 50.00)
+            """
+        ),
+        {"iid": inv_id, "sid": store_a, "uid": owner_a, "inum": f"PUR-{uuid.uuid4().hex[:8]}"},
+    )
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.items (id, store_id, invoice_id, product_id, product_name_snapshot, unit_type_snapshot, cost_price_snapshot, qty, unit_price, line_total)
+            VALUES (:itid, :sid, :iid, :pid, 'Overflow Item', 'pcs', 5.00, 5, 10.00, 50.00)
+            """
+        ),
+        {"itid": uuid.uuid4(), "sid": store_a, "iid": inv_id, "pid": prod_id},
+    )
+    pg_conn.execute(
+        text(
+            """
+            INSERT INTO public.payments (id, store_id, invoice_id, provider_ref, amount, payment_method, status)
+            VALUES (:pid, :sid, :iid, :pref, 50.00, 'cash', 'pending')
+            """
+        ),
+        {"pid": pay_id, "sid": store_a, "iid": inv_id, "pref": f"CASH-{uuid.uuid4().hex[:8]}"},
+    )
+    pg_conn.execute(
+        text("SELECT public.mark_payment_verified(:sid, :pid, NULL)"),
+        {"sid": store_a, "pid": pay_id},
+    )
+    pg_conn.execute(text("SET LOCAL ROLE pasaley_app"))
+    with pytest.raises(DBAPIError) as exc_info:
+        with pg_conn.begin_nested():
+            pg_conn.execute(
+                text("SELECT public.finalize_verified_invoice(:sid, :iid)"),
+                {"sid": store_a, "iid": inv_id},
+            )
+    sqlstate = getattr(exc_info.value.orig, "sqlstate", None) or getattr(
+        exc_info.value.orig, "pgcode", None
+    )
+    assert sqlstate == "P0006"
+    pg_conn.execute(text("RESET ROLE"))
+
+    # Static check on the new migration file
+    mig_path = (
+        BACKEND_DIR
+        / "migrations"
+        / "versions"
+        / "g3b8e5a1c4d9_guard_finalize_purchase_stock_overflow.py"
+    )
+    mig_text = mig_path.read_text(encoding="utf-8")
+    assert "stock <= 2147483647 - v_item.qty" in mig_text
+    assert "ERRCODE = 'P0006'" in mig_text
+    assert "ALTER FUNCTION public.finalize_verified_invoice(uuid, uuid) OWNER TO postgres" in mig_text
+    assert "REVOKE ALL ON FUNCTION public.finalize_verified_invoice(uuid, uuid) FROM PUBLIC" in mig_text
+    assert "GRANT EXECUTE ON FUNCTION public.finalize_verified_invoice(uuid, uuid) TO pasaley_app" in mig_text

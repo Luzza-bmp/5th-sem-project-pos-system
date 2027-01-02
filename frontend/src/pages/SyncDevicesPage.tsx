@@ -185,6 +185,7 @@ export function SyncDevicesPage() {
               className="input"
               style={{ flex: "1 1 200px" }}
               placeholder="Device Name (e.g., Counter Terminal 1)"
+              maxLength={120}
               value={deviceName}
               onChange={(e) => setDeviceName(e.target.value)}
               required

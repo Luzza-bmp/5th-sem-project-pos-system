@@ -29,7 +29,7 @@ def _money(value: Decimal) -> float:
 class CategoryCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     kind: Literal["income", "expense"]
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=500)
 
     @field_validator("name")
     @classmethod

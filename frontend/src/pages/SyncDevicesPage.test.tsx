@@ -294,5 +294,6 @@ describe("SyncDevicesPage devices:manage gating and cloud copy", () => {
     await waitFor(() => {
       expect(screen.queryByText("Stale Store 1 Terminal")).not.toBeInTheDocument();
     });
+    expect((screen.getByPlaceholderText(/Device Name/i) as HTMLInputElement).maxLength).toBe(120);
   });
 });

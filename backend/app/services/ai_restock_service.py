@@ -18,6 +18,7 @@ from app.models.product import Product
 from app.models.restock import RestockBatch, RestockLine
 from app.models.stock_movement import StockMovement
 from app.schemas.ai import ParsedRestockItem, ParsedRestockPayload, RestockBatchReviewRequest
+from app.services.stock_service import increment_product_stock
 
 MATCH_CONFIDENCE_THRESHOLD = 65.0
 logger = logging.getLogger("pasaley.ai_restock")
@@ -279,13 +280,13 @@ def review_restock_batch(
 
         qty_to_add = decision.final_quantity or line.requested_qty
 
-        db.execute(
-            update(Product)
-            .where(Product.id == line.matched_product_id, Product.store_id == store_id)
-            .values(stock_qty=Product.stock_qty + qty_to_add)
+        new_balance = increment_product_stock(
+            db,
+            store_id=store_id,
+            product_id=line.matched_product_id,
+            qty=qty_to_add,
+            product_name=line.raw_item_name,
         )
-        updated_product = db.get(Product, line.matched_product_id)
-        assert updated_product is not None
 
         db.add(
             StockMovement(
@@ -294,7 +295,7 @@ def review_restock_batch(
                 actor_user_id=reviewer_user_id,
                 movement_type="restock",
                 delta_qty=qty_to_add,
-                balance_after=updated_product.stock_qty,
+                balance_after=new_balance,
                 reference_type="restock_batch",
                 reference_id=batch.id,
                 note=f"AI restock approved: {line.raw_item_name}",
